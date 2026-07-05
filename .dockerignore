@@ -1,0 +1,14 @@
+.git
+.gitignore
+.idea/
+*.iml
+__pycache__/
+*.pyc
+*.md
+.dockerignore
+docker-compose.yml
+deploy.sh
+docker/
+target/
+web/node_modules/
+web/dist/
