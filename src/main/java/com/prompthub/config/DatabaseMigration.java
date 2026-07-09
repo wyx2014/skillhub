@@ -43,6 +43,17 @@ public class DatabaseMigration implements CommandLineRunner {
                 "UNIQUE KEY `uk_skill_version_files_path` (`version_id`, `path`)," +
                 "KEY `idx_skill_version_files_version` (`version_id`)" +
                 ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+        jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS `feedback` (" +
+                "`id` VARCHAR(64) PRIMARY KEY," +
+                "`username` VARCHAR(128)," +
+                "`content` VARCHAR(300) NOT NULL," +
+                "`images_json` LONGTEXT," +
+                "`include_logs` BIGINT DEFAULT 0," +
+                "`app_version` VARCHAR(64)," +
+                "`platform` VARCHAR(64)," +
+                "`created_at` BIGINT NOT NULL," +
+                "KEY `idx_feedback_created_at` (`created_at`)" +
+                ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
     }
 
     private void ensureColumn(String table, String column, String definition) {

@@ -301,7 +301,7 @@
                           type="button" 
                           class="btn btn-danger"
                           style="width: 100%; height: 36px; border: 1px solid #d4453a; color: #ff6b6b; background: rgba(212,69,58,0.1); border-radius: 8px; font-weight: 600; cursor: pointer;"
-                          @click="deleteSkill"
+                          @click="showDeleteConfirm = true"
                           :disabled="deleting"
                         >
                           {{ deleting ? '删除中...' : '删除技能包' }}
@@ -322,6 +322,46 @@
 
     </div>
   </main>
+
+  <!-- 确认删除弹窗 -->
+  <div v-if="showDeleteConfirm" class="confirm-dialog-mask" @click.self="showDeleteConfirm = false">
+    <div class="confirm-dialog">
+      <div class="confirm-dialog-header">
+        <div class="confirm-dialog-title-wrapper">
+          <div class="confirm-dialog-warning-icon">
+            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+              <line x1="12" y1="9" x2="12" y2="13"/>
+              <line x1="12" y1="17" x2="12.01" y2="17"/>
+            </svg>
+          </div>
+          <h3>删除技能包</h3>
+        </div>
+        <button class="confirm-dialog-close" @click="showDeleteConfirm = false">
+          <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="confirm-dialog-body">
+        <p class="confirm-dialog-alert-text">
+          您确定要永久删除技能包 <strong>{{ skill?.displayName }}</strong> 吗？
+        </p>
+        <div class="confirm-dialog-warning-box">
+          <p class="warning-title">此操作不可逆，删除后将产生以下影响：</p>
+          <ul>
+            <li>该技能包及其关联的所有版本文件都将被永久清除</li>
+            <li>其他用户将无法在平台中搜索、查看或下载该技能包</li>
+            <li>已下载/安装此技能包的本地客户端将无法获取后续版本更新</li>
+          </ul>
+        </div>
+      </div>
+      <div class="confirm-dialog-footer">
+        <button class="confirm-dialog-cancel" @click="showDeleteConfirm = false">取消</button>
+        <button class="confirm-dialog-confirm" @click="confirmDelete" :disabled="deleting">
+          {{ deleting ? '正在删除...' : '确定删除' }}
+        </button>
+      </div>
+    </div>
+  </div>
 </template>
 
 <script setup lang="ts">
@@ -360,6 +400,7 @@ interface Skill {
   summary: string;
   updatedAt: number;
   tags: string[];
+  approvalStatus?: string;
 }
 
 interface TreeNode {
@@ -631,9 +672,9 @@ const loadFileContent = async (filePath: string) => {
   }
 }
 
-const deleteSkill = async () => {
-  if (!confirm('Are you sure you want to delete this skill permanently?')) return
-  
+const showDeleteConfirm = ref(false)
+
+const confirmDelete = async () => {
   deleting.value = true
   try {
     const res = await fetch('/api/convex/mutation', {
@@ -648,13 +689,14 @@ const deleteSkill = async () => {
       })
     })
     if (res.ok) {
+      showDeleteConfirm.value = false
       router.push('/')
     } else {
-      alert('Delete failed.')
+      alert('删除失败，请稍后重试。')
     }
   } catch (err) {
     console.error(err)
-    alert('Delete error occurred.')
+    alert('删除过程中发生错误，请稍后重试。')
   } finally {
     deleting.value = false
   }
@@ -806,5 +848,191 @@ const formatBytes = (bytes: number) => {
   background: #fee2e2;
   color: #991b1b;
   border: 1px solid #fecaca;
+}
+
+/* Custom Confirmation Dialog */
+.confirm-dialog-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: rgba(0, 0, 0, 0.5);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  backdrop-filter: blur(4px);
+  animation: fade-in 0.2s ease-out;
+}
+
+.confirm-dialog {
+  width: 100%;
+  max-width: 480px;
+  background: var(--surface, #fff);
+  border: 1px solid var(--line, rgba(0, 0, 0, 0.08));
+  border-radius: 16px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.25);
+  overflow: hidden;
+  animation: dialog-in 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.confirm-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 20px 24px 16px;
+  border-bottom: 1px solid var(--line, rgba(0, 0, 0, 0.08));
+}
+
+.confirm-dialog-title-wrapper {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.confirm-dialog-warning-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: rgba(239, 68, 68, 0.12);
+  color: #ef4444;
+}
+
+.confirm-dialog-header h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ink, #111);
+}
+
+.confirm-dialog-close {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  background: transparent;
+  color: var(--ink-soft, #888);
+  cursor: pointer;
+  border-radius: 6px;
+  transition: background 0.15s, color 0.15s;
+}
+
+.confirm-dialog-close:hover {
+  background: var(--hover-bg, #f3f3f3);
+  color: var(--ink, #111);
+}
+
+.confirm-dialog-body {
+  padding: 20px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.confirm-dialog-alert-text {
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--ink, #333);
+  margin: 0;
+}
+
+.confirm-dialog-alert-text strong {
+  color: #ef4444;
+  font-weight: 600;
+}
+
+.confirm-dialog-warning-box {
+  background: var(--surface-muted, #f8f9fa);
+  border-radius: 12px;
+  padding: 14px 18px;
+  border: 1px solid var(--line, rgba(0, 0, 0, 0.04));
+}
+
+.confirm-dialog-warning-box .warning-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink, #444);
+  margin: 0 0 8px 0;
+}
+
+.confirm-dialog-warning-box ul {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.confirm-dialog-warning-box li {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ink-soft, #666);
+}
+
+.confirm-dialog-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  padding: 16px 24px 20px;
+  border-top: 1px solid var(--line, rgba(0, 0, 0, 0.08));
+}
+
+.confirm-dialog-cancel {
+  height: 36px;
+  padding: 0 16px;
+  border: 1px solid var(--line, rgba(0, 0, 0, 0.12));
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-soft, #555);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.confirm-dialog-cancel:hover {
+  background: var(--hover-bg, #f3f3f3);
+  border-color: var(--line-active, rgba(0, 0, 0, 0.2));
+}
+
+.confirm-dialog-confirm {
+  height: 36px;
+  padding: 0 16px;
+  border: none;
+  border-radius: 8px;
+  background: #ef4444;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 4px rgba(239, 68, 68, 0.2);
+}
+
+.confirm-dialog-confirm:hover:not(:disabled) {
+  background: #dc2626;
+}
+
+.confirm-dialog-confirm:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes dialog-in {
+  from { opacity: 0; transform: scale(0.96) translateY(8px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
 }
 </style>
