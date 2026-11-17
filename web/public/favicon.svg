@@ -1,4 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
-  <rect width="32" height="32" rx="8" fill="#111111"/>
-  <text x="16" y="16" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-weight="900" font-size="18" fill="#ffffff" text-anchor="middle" dominant-baseline="central">如</text>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><rect width="40" height="40" rx="12" fill="#ece8ff"/><g fill="none" stroke="#6553e8" stroke-width="2.4" stroke-linejoin="round"><path d="M9 19h10v12H9zM21 19h10v12H21zM15 7h10v10H15z"/><path d="M9 23h10M21 23h10M15 11h10"/></g></svg>

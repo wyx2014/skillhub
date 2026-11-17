@@ -1,4 +1,12 @@
-# 构建阶段
+# 技能站 Web 构建阶段
+FROM node:20-alpine AS web-builder
+WORKDIR /web
+COPY web/package*.json ./
+RUN npm install --legacy-peer-deps
+COPY web .
+RUN npm run build
+
+# Java 构建阶段
 FROM maven:3.8-openjdk-8 AS builder
 WORKDIR /build
 
@@ -13,14 +21,15 @@ RUN mkdir -p /root/.m2 && echo '<?xml version="1.0" encoding="UTF-8"?>\
 COPY pom.xml .
 RUN mvn dependency:go-offline -B
 COPY src ./src
+COPY --from=web-builder /web/dist ./src/main/resources/static
 RUN mvn clean package -DskipTests -B
 
 # 运行阶段
 FROM eclipse-temurin:8-jre
-LABEL maintainer="prompthub"
+LABEL maintainer="tpcoworkhub"
 WORKDIR /app
 
-COPY --from=builder /build/target/prompthub-1.0.0.jar app.jar
+COPY --from=builder /build/target/tpcoworkhub-1.0.0.jar app.jar
 
 EXPOSE 8080
 

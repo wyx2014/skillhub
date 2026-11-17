@@ -6,13 +6,13 @@
       <div class="admin-review-header">
         <div class="admin-review-header-left">
 
-          <h1 class="admin-review-title">技能审核</h1>
-          <p class="admin-review-subtitle">审核用户提交的技能，通过后将对外公开展示</p>
+          <h1 class="admin-review-title">{{ t('技能审核') }}</h1>
+          <p class="admin-review-subtitle">{{ t('审核用户提交的技能，通过后将对外公开展示') }}</p>
         </div>
-        <button class="admin-refresh-btn" @click="loadList" :disabled="loading">
+        <button class="admin-refresh-btn" @click="loadList" :disabled="loading || processingId !== null">
           <svg v-if="!loading" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
           <svg v-else xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="spin"><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="4.93" y1="4.93" x2="7.76" y2="7.76"/><line x1="16.24" y1="16.24" x2="19.07" y2="19.07"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/><line x1="4.93" y1="19.07" x2="7.76" y2="16.24"/><line x1="16.24" y1="7.76" x2="19.07" y2="4.93"/></svg>
-          刷新
+          {{ t('刷新') }}
         </button>
       </div>
 
@@ -20,37 +20,39 @@
       <div class="admin-stats-row">
         <div class="admin-stat-card">
           <span class="admin-stat-num">{{ pendingList.length }}</span>
-          <span class="admin-stat-label">待审核</span>
+          <span class="admin-stat-label">{{ t('待审核') }}</span>
         </div>
         <div class="admin-stat-card approved">
           <span class="admin-stat-num">{{ approvedCount }}</span>
-          <span class="admin-stat-label">本次已通过</span>
+          <span class="admin-stat-label">{{ t('本次已通过') }}</span>
         </div>
         <div class="admin-stat-card rejected">
           <span class="admin-stat-num">{{ rejectedCount }}</span>
-          <span class="admin-stat-label">本次已拒绝</span>
+          <span class="admin-stat-label">{{ t('本次已拒绝') }}</span>
         </div>
       </div>
+
+      <div v-if="isAdmin && error" class="notice error admin-error" role="alert">{{ t(error) }}</div>
 
       <!-- 无权限提示 -->
       <div v-if="!isAdmin" class="admin-no-permission">
         <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
-        <p>您没有访问此页面的权限</p>
-        <span>仅管理员可进行技能审核操作</span>
+        <p>{{ t('您没有访问此页面的权限') }}</p>
+        <span>{{ t('仅管理员可进行技能审核操作') }}</span>
       </div>
 
       <template v-else>
         <!-- 加载中 -->
         <div v-if="loading && pendingList.length === 0" class="admin-loading">
           <div class="admin-loading-spinner"></div>
-          <span>加载待审核技能...</span>
+          <span>{{ t('加载待审核技能...') }}</span>
         </div>
 
         <!-- 空状态 -->
-        <div v-else-if="!loading && pendingList.length === 0" class="admin-empty">
+        <div v-else-if="!loading && !error && pendingList.length === 0" class="admin-empty">
           <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
-          <p>暂无待审核技能</p>
-          <span>所有技能都已审核完毕</span>
+          <p>{{ t('暂无待审核技能') }}</p>
+          <span>{{ t('所有技能都已审核完毕') }}</span>
         </div>
 
         <!-- 技能列表 -->
@@ -66,11 +68,11 @@
               <div class="admin-skill-info">
                 <div class="admin-skill-meta-row">
                   <span class="admin-skill-status-dot pending"></span>
-                  <span class="admin-skill-status-text">待审核</span>
+                  <span class="admin-skill-status-text">{{ t('待审核') }}</span>
                   <span class="admin-skill-sep">·</span>
                   <span class="admin-skill-owner">
                     <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-                    {{ item.ownerHandle || '未知用户' }}
+                    {{ item.ownerHandle || t('未知用户') }}
                   </span>
                   <span class="admin-skill-sep">·</span>
                   <span class="admin-skill-time">{{ timeAgo(item.skill.updatedAt) }}</span>
@@ -79,12 +81,21 @@
                 <div class="admin-skill-title-row">
                   <h3 class="admin-skill-name">{{ item.skill.displayName || item.skill.slug }}</h3>
                   <code class="admin-skill-slug">{{ item.ownerHandle }}/{{ item.skill.slug }}</code>
+                  <span v-if="item.skill.version" class="version-badge">v{{ item.skill.version }}</span>
+                  <a
+                    :href="`/${item.ownerHandle}/skills/${item.skill.slug}`"
+                    target="_blank"
+                    :class="['status-badge', safetyBadgeClass(item.skill.safetyLevel)]"
+                    :title="t('查看安全扫描报告')"
+                    >{{ safetyLabel(item.skill.safetyLevel)
+                    }}<template v-if="item.skill.safetyScore != null"> · {{ item.skill.safetyScore }}</template></a
+                  >
                 </div>
 
-                <p class="admin-skill-summary">{{ item.skill.summary || '暂无描述' }}</p>
+                <p class="admin-skill-summary">{{ cleanSummary(item.skill.summary) }}</p>
 
-                <div class="admin-skill-tags" v-if="item.skill.tags && item.skill.tags.length">
-                  <span v-for="tag in item.skill.tags" :key="tag" class="admin-skill-tag">{{ tag }}</span>
+                <div class="admin-skill-tags" v-if="skillTags(item.skill).length">
+                  <span v-for="tag in skillTags(item.skill)" :key="tag" class="admin-skill-tag">{{ tag }}</span>
                 </div>
               </div>
 
@@ -94,26 +105,27 @@
                   :href="`/${item.ownerHandle}/skills/${item.skill.slug}`"
                   target="_blank"
                   class="admin-action-btn view"
-                  title="查看详情"
+                  :title="t('查看详情')"
                 >
                   <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 0 1-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-                  查看
+                  {{ t('查看') }}
                 </a>
                 <button
                   class="admin-action-btn approve"
+                  :title="t('通过后将立即对外公开')"
                   @click="approve(item)"
-                  :disabled="processingId === item.skill._id"
+                  :disabled="loading || processingId !== null"
                 >
                   <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
-                  通过
+                  {{ t('通过') }}
                 </button>
                 <button
                   class="admin-action-btn reject"
                   @click="openRejectDialog(item)"
-                  :disabled="processingId === item.skill._id"
+                  :disabled="loading || processingId !== null"
                 >
                   <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-                  拒绝
+                  {{ t('拒绝') }}
                 </button>
               </div>
             </div>
@@ -123,28 +135,32 @@
     </div>
 
     <!-- 拒绝弹窗 -->
-    <div v-if="rejectDialog.visible" class="admin-dialog-mask" @click.self="closeRejectDialog">
-      <div class="admin-dialog">
+    <div v-if="rejectDialog.visible" class="admin-dialog-mask" @click.self="closeRejectDialog" @keydown.esc="closeRejectDialog">
+      <div class="admin-dialog" role="dialog" aria-modal="true" aria-labelledby="reject-title">
         <div class="admin-dialog-header">
-          <h3>拒绝技能</h3>
+          <h3 id="reject-title">{{ t('拒绝技能') }}</h3>
           <button class="admin-dialog-close" @click="closeRejectDialog">
             <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
           </button>
         </div>
         <div class="admin-dialog-body">
           <p class="admin-dialog-skill-name">{{ rejectDialog.item?.skill.displayName }}</p>
-          <label class="admin-dialog-label">拒绝理由（可选）</label>
+          <p v-if="error" class="notice error" role="alert">{{ t(error) }}</p>
+          <label class="admin-dialog-label" for="reject-reason">{{ t('拒绝理由') }}</label>
           <textarea
+            id="reject-reason"
+            ref="rejectReason"
             v-model="rejectDialog.reason"
             class="admin-dialog-textarea"
-            placeholder="请填写拒绝原因，帮助作者改进..."
+            :placeholder="t('请填写拒绝原因，帮助作者改进...')"
             rows="4"
+            maxlength="512"
           ></textarea>
         </div>
         <div class="admin-dialog-footer">
-          <button class="admin-dialog-cancel" @click="closeRejectDialog">取消</button>
-          <button class="admin-dialog-confirm" @click="confirmReject" :disabled="processingId !== null">
-            确认拒绝
+          <button class="admin-dialog-cancel" @click="closeRejectDialog">{{ t('取消') }}</button>
+          <button class="admin-dialog-confirm" @click="confirmReject" :disabled="processingId !== null || !rejectDialog.reason.trim()">
+            {{ t('确认拒绝') }}
           </button>
         </div>
       </div>
@@ -153,8 +169,10 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
-import { currentUser, token } from '../lib/auth'
+import { formatRelativeTime, t } from '../lib/i18n'
+import { ref, computed, nextTick, watch } from 'vue'
+import { currentUser } from '../lib/auth'
+import { api, cleanSummary, safetyBadgeClass, safetyLabel, skillTags, type SafetyLevel } from '../lib/api'
 
 interface SkillItem {
   skill: {
@@ -164,15 +182,21 @@ interface SkillItem {
     summary: string
     visibility: string
     approvalStatus?: string
+    version?: string
     tags?: string[]
     updatedAt: number
+    safetyLevel?: SafetyLevel | null
+    safetyScore?: number | null
   }
   ownerHandle: string
   owner?: { _id: string; username: string }
 }
 
 const pendingList = ref<SkillItem[]>([])
+const rejectReason = ref<HTMLTextAreaElement | null>(null)
 const loading = ref(false)
+const error = ref('')
+let listRequest = 0
 const processingId = ref<string | null>(null)
 const approvedCount = ref(0)
 const rejectedCount = ref(0)
@@ -187,50 +211,55 @@ const isAdmin = computed(() => currentUser.value?.role === 'admin')
 
 const loadList = async () => {
   if (!isAdmin.value) return
+  const request = ++listRequest
   loading.value = true
+  error.value = ''
   try {
-    const res = await fetch('/api/convex/query', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${token.value || ''}`
-      },
-      body: JSON.stringify({ path: 'skills:listPendingReview', args: {} })
-    })
-    if (res.ok) {
-      pendingList.value = await res.json()
-    }
+    const items = await api<SkillItem[]>('query', 'skills:listPendingReview')
+    if (request === listRequest) pendingList.value = items
   } catch (err) {
-    console.error('Load review list error:', err)
+    if (request === listRequest) {
+      error.value = err instanceof Error ? err.message : '加载审核列表失败，请重试。'
+    }
   } finally {
-    loading.value = false
+    if (request === listRequest) loading.value = false
   }
 }
 
-const approve = async (item: SkillItem) => {
+const review = async (item: SkillItem, approved: boolean, reason = '') => {
+  if (!isAdmin.value || processingId.value !== null) return
+  // The server refuses to approve high-risk skills unless the reviewer explicitly accepts the risk.
+  const acknowledgeRisk = approved && item.skill.safetyLevel === 'danger'
+  if (acknowledgeRisk && !window.confirm(t('该技能当前版本的安全扫描结果为高风险。确认已查看扫描报告，仍要通过审核？'))) return
+  const reviewer = currentUser.value?._id
   processingId.value = item.skill._id
+  error.value = ''
   try {
-    const res = await fetch('/api/convex/mutation', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${token.value || ''}`
-      },
-      body: JSON.stringify({ path: 'skills:approve', args: { skillId: item.skill._id } })
+    await api('mutation', approved ? 'skills:approve' : 'skills:reject', {
+      skillId: item.skill._id,
+      ...(approved ? { acknowledgeRisk } : { reason }),
     })
-    if (res.ok) {
-      pendingList.value = pendingList.value.filter(i => i.skill._id !== item.skill._id)
-      approvedCount.value++
+    if (!isAdmin.value || reviewer !== currentUser.value?._id) return
+    pendingList.value = pendingList.value.filter(i => i.skill._id !== item.skill._id)
+    if (approved) approvedCount.value++
+    else {
+      rejectedCount.value++
+      closeRejectDialog()
     }
   } catch (err) {
-    console.error('Approve error:', err)
+    if (isAdmin.value && reviewer === currentUser.value?._id) {
+      error.value = err instanceof Error ? err.message : '审核操作失败，请重试。'
+    }
   } finally {
-    processingId.value = null
+    if (reviewer === currentUser.value?._id) processingId.value = null
   }
 }
+
+const approve = (item: SkillItem) => review(item, true)
 
 const openRejectDialog = (item: SkillItem) => {
   rejectDialog.value = { visible: true, item, reason: '' }
+  void nextTick(() => rejectReason.value?.focus())
 }
 
 const closeRejectDialog = () => {
@@ -239,50 +268,26 @@ const closeRejectDialog = () => {
 
 const confirmReject = async () => {
   if (!rejectDialog.value.item) return
-  const item = rejectDialog.value.item
-  processingId.value = item.skill._id
-  try {
-    const res = await fetch('/api/convex/mutation', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${token.value || ''}`
-      },
-      body: JSON.stringify({
-        path: 'skills:reject',
-        args: { skillId: item.skill._id, reason: rejectDialog.value.reason }
-      })
-    })
-    if (res.ok) {
-      pendingList.value = pendingList.value.filter(i => i.skill._id !== item.skill._id)
-      rejectedCount.value++
-      closeRejectDialog()
-    }
-  } catch (err) {
-    console.error('Reject error:', err)
-  } finally {
-    processingId.value = null
-  }
+  await review(rejectDialog.value.item, false, rejectDialog.value.reason)
 }
 
-const timeAgo = (ts?: number) => {
-  if (!ts) return ''
-  const s = Math.floor((Date.now() - ts) / 1000)
-  if (s < 60) return '刚刚'
-  const m = Math.floor(s / 60)
-  if (m < 60) return `${m} 分钟前`
-  const h = Math.floor(m / 60)
-  if (h < 24) return `${h} 小时前`
-  const d = Math.floor(h / 24)
-  return `${d} 天前`
-}
+const timeAgo = formatRelativeTime
 
-onMounted(() => {
-  loadList()
-})
+watch(() => `${currentUser.value?._id || ''}:${currentUser.value?.role || ''}`, () => {
+  ++listRequest
+  pendingList.value = []
+  loading.value = false
+  processingId.value = null
+  approvedCount.value = 0
+  rejectedCount.value = 0
+  error.value = ''
+  closeRejectDialog()
+  if (isAdmin.value) loadList()
+}, { immediate: true })
 </script>
 
 <style scoped>
+.admin-error { margin-bottom: 20px; }
 .admin-review-page {
   min-height: calc(100vh - 56px);
   background: var(--surface-muted, #f7f7f7);
@@ -523,7 +528,7 @@ onMounted(() => {
 }
 
 .admin-skill-slug {
-  font-size: 11px;
+  font-size: 12px;
   font-family: var(--font-mono, monospace);
   color: var(--ink-soft, #888);
   background: var(--surface-muted, #f3f3f3);
@@ -549,7 +554,7 @@ onMounted(() => {
 }
 
 .admin-skill-tag {
-  font-size: 11px;
+  font-size: 12px;
   padding: 2px 8px;
   border-radius: 99px;
   background: color-mix(in srgb, var(--accent, #6366f1) 10%, transparent);

@@ -1,0 +1,143 @@
+package com.tpcoworkhub.auth;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.tpcoworkhub.entity.Users;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Base64;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
+
+@Service
+public class TokenService {
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final long DEFAULT_TTL_MS = 7L * 24 * 60 * 60 * 1000;
+
+    @Value("${tpcoworkhub.auth.secret:change-me}")
+    private String secret;
+
+    @Value("${tpcoworkhub.auth.ttl-ms:" + DEFAULT_TTL_MS + "}")
+    private long ttlMs;
+
+    @Value("${tpcoworkhub.auth.refresh-ttl-ms:2592000000}")
+    private long refreshTtlMs;
+
+    @Value("${tpcoworkhub.auth.client-id:skillhub}")
+    private String clientId;
+
+    @Value("${tpcoworkhub.auth.issuer:skillhub}")
+    private String issuer;
+
+    @Value("${tpcoworkhub.auth.license:${tpcoworkhub.auth.issuer:skillhub}}")
+    private String license;
+
+    public String issue(Users user) {
+        return issue(user, System.currentTimeMillis(), ttlMs, "access", UUID.randomUUID().toString());
+    }
+
+    public LoginResponse issueSession(Users user) {
+        long now = System.currentTimeMillis();
+        String jti = UUID.randomUUID().toString();
+        LoginResponse response = new LoginResponse();
+        response.setSub(user.getUsername());
+        response.setClientId(clientId);
+        response.setIss(issuer);
+        response.setAccessToken(issue(user, now, ttlMs, "access", jti));
+        response.setRefreshToken(issue(user, now, refreshTtlMs, "refresh", UUID.randomUUID().toString()));
+        response.setAud(Collections.singletonList(clientId));
+        response.setLicense(license);
+        response.setNbf(now / 1000);
+        response.setUserInfo(new LoginResponse.UserInfo(user));
+        response.setExp((now + ttlMs) / 1000);
+        response.setExpiresIn(response.getExp() - now / 1000);
+        response.setIat(now / 1000);
+        response.setJti(jti);
+        return response;
+    }
+
+    private String issue(Users user, long now, long lifetimeMs, String type, String jti) {
+        Map<String, Object> payload = new HashMap<>();
+        payload.put("sub", user.getId());
+        payload.put("username", user.getUsername());
+        payload.put("role", user.getRole());
+        payload.put("iat", now);
+        payload.put("exp", now + lifetimeMs);
+        payload.put("type", type);
+        payload.put("jti", jti);
+        String body = base64Url(writeJson(payload));
+        return body + "." + sign(body);
+    }
+
+    public AuthUser verify(String token) {
+        return verify(token, "access");
+    }
+
+    public AuthUser verifyRefresh(String token) {
+        return verify(token, "refresh");
+    }
+
+    private AuthUser verify(String token, String expectedType) {
+        if (token == null || token.trim().isEmpty()) {
+            return null;
+        }
+        String[] parts = token.split("\\.", 2);
+        if (parts.length != 2 || !constantEquals(sign(parts[0]), parts[1])) {
+            return null;
+        }
+        try {
+            Map<?, ?> payload = MAPPER.readValue(Base64.getUrlDecoder().decode(parts[0]), Map.class);
+            Object type = payload.get("type");
+            // Tokens issued before the response migration are access tokens.
+            if (!(expectedType.equals(type) || (type == null && "access".equals(expectedType)))) {
+                return null;
+            }
+            Object exp = payload.get("exp");
+            if (!(exp instanceof Number) || ((Number) exp).longValue() <= System.currentTimeMillis()) {
+                return null;
+            }
+            return new AuthUser(
+                    String.valueOf(payload.get("sub")),
+                    String.valueOf(payload.get("username")),
+                    String.valueOf(payload.get("role"))
+            );
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private String sign(String body) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            return base64Url(mac.doFinal(body.getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception e) {
+            throw new IllegalStateException("failed to sign token", e);
+        }
+    }
+
+    private static byte[] writeJson(Map<String, Object> payload) {
+        try {
+            return MAPPER.writeValueAsBytes(payload);
+        } catch (Exception e) {
+            throw new IllegalStateException("failed to encode token", e);
+        }
+    }
+
+    private static String base64Url(byte[] bytes) {
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+
+    private static boolean constantEquals(String a, String b) {
+        return MessageDigest.isEqual(
+                a.getBytes(StandardCharsets.UTF_8),
+                b.getBytes(StandardCharsets.UTF_8)
+        );
+    }
+}

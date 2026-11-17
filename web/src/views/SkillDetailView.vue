@@ -1,1038 +1,1366 @@
 <template>
-  <div v-if="loading" style="display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 100px 0; color: var(--ink-soft); font-size: 1.1rem; gap: var(--space-3);">
-    <div class="spinner"></div>
-    <p>正在加载技能详情...</p>
+  <div v-if="loading" class="center-state">
+    <div class="spinner" />
+    <p>{{ t('正在打开这个 Skill…') }}</p>
   </div>
-
-  <div v-else-if="error" style="display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 100px 0; color: var(--ink-soft); text-align: center;">
-    <h2 style="font-size: var(--fs-lg); font-weight: 600; color: var(--ink); margin-bottom: var(--space-2);">加载技能失败</h2>
-    <p>{{ error }}</p>
-    <router-link to="/" class="github-sign-in-button mt-4" style="text-decoration: none; height: 36px; display: inline-flex; align-items: center;">返回首页</router-link>
+  <div v-else-if="error || !item" class="center-state">
+    <PackageSearch :size="38" />
+    <h2>{{ t('暂时无法查看这个 Skill') }}</h2>
+    <p>{{ t(error) || t('技能不存在或尚未公开') }}</p>
+    <router-link to="/" class="button button-outline">{{ t('返回技能广场') }}</router-link>
   </div>
-
-  <main v-else class="section detail-page-section skill-detail-page">
-    <div class="skill-detail-stack">
-
-      <!-- 审核状态提示条 -->
-      <div v-if="skill?.approvalStatus === 'pending'" class="approval-banner pending">
-        <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-        <span><strong>审核中</strong> — 该技能正在等待管理员审核，审核通过后将对所有用户公开展示。</span>
-      </div>
-      <div v-else-if="skill?.approvalStatus === 'rejected'" class="approval-banner rejected">
-        <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
-        <span><strong>已拒绝</strong> — 该技能未通过审核，请修改后重新发布。</span>
-      </div>
-
-      <!-- Skill Hero Section -->
-      <div class="skill-hero">
-        <div class="skill-hero-top">
-          <div class="skill-hero-layout has-sidebar">
-            
-            <!-- Left Side: Main Info Header -->
-            <div class="skill-hero-main">
-              <div class="skill-hero-title">
-                
-                <!-- Breadcrumbs -->
-                <nav class="skill-hero-breadcrumbs" aria-label="Skill breadcrumbs">
-                  <router-link to="/">skills</router-link>
-                  <span aria-hidden="true">/</span>
-                  <a href="#">{{ owner }}</a>
-                  <span aria-hidden="true">/</span>
-                  <a href="#" aria-current="page">{{ skill?.slug }}</a>
-                </nav>
-
-                <div class="skill-hero-heading-stack">
-                  
-                  <!-- Display Title -->
-                  <div class="skill-hero-title-row">
-                    <h1 class="skill-page-title">{{ skill?.displayName }}</h1>
-                    <span class="skill-title-badges">
-                      <span class="badge compact" style="font-family: var(--font-mono); margin-left: 8px;">
-                        v{{ selectedVersion?.version || '1.0.0' }}
-                      </span>
-                    </span>
-                  </div>
-
-                  <!-- Tags -->
-                  <div v-if="skill?.tags?.length" class="skill-hero-topic-list" aria-label="标签" style="margin-top: 6px; display: flex; flex-wrap: wrap; gap: 6px;">
-                    <span v-for="tag in skill.tags" :key="tag" class="skill-hero-topic">{{ tag }}</span>
-                  </div>
-
-                </div><!-- /skill-hero-heading-stack -->
-              </div><!-- /skill-hero-title -->
-            </div><!-- /skill-hero-main -->
-
-            <!-- Lower Layout Main + Sidebar -->
-            <div class="skill-hero-lower has-sidebar">
-              
-              <!-- Left Content Workspace (Documentation, Skill Card, Files, Versions) -->
-              <div class="skill-hero-main-extra">
-                <div class="tab-card detail-mobile-tabs skill-detail-tabs-card">
-                  
-                  <div class="tab-header" role="tablist">
-                    <!-- Tab 1: SKILL.md -->
-                    <button 
-                      type="button"
-                      :class="['tab-button', activeTab === 'readme' ? 'is-active' : '']"
-                      @click="selectTab('readme')"
-                    >
-                      SKILL.md
-                    </button>
-
-
-                    <!-- Tab 3: Files -->
-                    <button 
-                      type="button"
-                      :class="['tab-button', activeTab === 'files' ? 'is-active' : '']"
-                      @click="selectTab('files')"
-                    >
-                      Files
-                    </button>
-
-                    <!-- Tab 4: Versions -->
-                    <button 
-                      type="button"
-                      :class="['tab-button', activeTab === 'versions' ? 'is-active' : '']"
-                      @click="selectTab('versions')"
-                    >
-                      Versions
-                    </button>
-                  </div>
-
-                  <div class="tab-body-container" style="margin-top: 10px;">
-                    
-                    <!-- Tab Body 1: SKILL.md (Documentation) -->
-                    <div v-if="activeTab === 'readme'" class="tab-body skill-readme-body" role="tabpanel">
-                      <div v-if="readmeLoading" style="display: flex; align-items: center; justify-content: center; padding: 40px; color: var(--ink-soft);">
-                        正在加载 SKILL.md...
-                      </div>
-                      <div v-else-if="readmeContent" class="markdown" v-html="renderedMarkdown"></div>
-                      <div v-else class="empty-state" style="padding: var(--space-6) var(--space-4); text-align: center; color: var(--ink-soft);">
-                        <p class="empty-state-title" style="font-weight: 600; color: var(--ink); margin-bottom: 4px;">暂无 SKILL.md</p>
-                        <p class="empty-state-body">该技能尚未包含说明文档。</p>
-                      </div>
-                    </div>
-
-
-                    <!-- Tab Body 3: Files Browser -->
-                    <div v-if="activeTab === 'files'" class="tab-body skill-files-panel" role="tabpanel">
-                      <div :class="['file-browser', activeFilePath ? 'is-viewing-file' : '']">
-                        
-                        <!-- File Viewer -->
-                        <div v-if="activeFilePath" class="file-viewer" style="min-height: 380px;">
-                          <div class="file-viewer-header">
-                            <button class="file-viewer-back" type="button" @click="activeFilePath = ''">
-                              ← 返回
-                            </button>
-                            <div class="file-viewer-title">
-                              <span class="file-viewer-filename">{{ activeFilePath.split('/').pop() }}</span>
-                              <span class="file-viewer-title-sep">·</span>
-                              <span class="file-viewer-size">{{ formatBytes(activeFileMeta?.size || 0) }}</span>
-                            </div>
-                          </div>
-                          
-                          <div class="file-viewer-body" style="max-height: 520px; overflow-y: auto;">
-                            <div v-if="fileLoading" style="display: flex; align-items: center; justify-content: center; padding: 40px; color: var(--ink-soft);">
-                              正在加载文件内容...
-                            </div>
-                            <pre v-else class="file-viewer-code" style="margin: 0; padding: 16px; font-family: var(--font-mono); font-size: 13px; line-height: 1.5; overflow-x: auto; color: var(--ink);">{{ fileContent }}</pre>
-                          </div>
-                          
-                          <div v-if="activeFileMeta" class="file-viewer-meta">
-                            <span class="file-viewer-hash">SHA-256: {{ activeFileMeta.sha256 }}</span>
-                          </div>
-                        </div>
-
-                        <!-- Files list tree -->
-                        <div v-else class="file-list">
-                          <div class="file-list-header">
-                            <h3 class="section-title" style="margin: 0; font-size: 15px; font-weight: 700;">文件列表</h3>
-                            <span class="file-list-count">共 {{ selectedVersion?.files?.length || 0 }} 个文件</span>
-                          </div>
-                          <div class="file-list-body" style="margin-top: 12px; display: grid; gap: 1px;">
-                            <div v-for="node in flattenedFileTree" :key="node.path">
-                              <!-- Directory Node -->
-                              <div 
-                                v-if="node.isDir" 
-                                class="file-tree-directory"
-                                :style="{ '--file-tree-level': node.level }"
-                              >
-                                <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-folder" style="margin-top: 2px;"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z"/></svg>
-                                <span class="file-tree-name">{{ node.name }}</span>
-                              </div>
-
-                              <!-- File Node -->
-                              <button
-                                v-else
-                                type="button"
-                                :class="['file-tree-file', node.path.toLowerCase() === 'skill.md' ? 'is-primary' : '']"
-                                :style="{ '--file-tree-level': node.level }"
-                                @click="loadFileContent(node.path)"
-                              >
-                                <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-file-text" style="margin-top: 2px;"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
-                                <span class="file-tree-name-wrap">
-                                  <span class="file-tree-name">{{ node.name }}</span>
-                                  <span v-if="node.path.toLowerCase() === 'skill.md'" class="file-tree-main-badge" style="margin-left: 6px;">main</span>
-                                </span>
-                                <span class="file-meta" style="font-family: var(--font-mono); font-size: 12px; color: var(--ink-soft);">
-                                  {{ formatBytes(node.size) }}
-                                </span>
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-
-                      </div>
-                    </div>
-
-                    <!-- Tab Body 4: Versions list -->
-                    <div v-if="activeTab === 'versions'" class="tab-body skill-versions-panel" role="tabpanel">
-                      <div class="skill-versions-header">
-                        <h2>版本历史</h2>
-                      </div>
-                      <div class="skill-versions-scroll">
-                        <div class="skill-versions-list skill-versions-list-without-checks">
-                          <div class="skill-versions-column-header" aria-hidden="true">
-                            <span>版本号</span>
-                            <span>发布时间</span>
-                            <span class="skill-versions-column-header-download">下载</span>
-                          </div>
-                          
-                          <div v-for="v in versions" :key="v._id" class="skill-version-release">
-                            <div class="skill-version-release-summary" style="display: grid; grid-template-columns: 100px 1fr auto; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line);">
-                              <span class="skill-version-release-version" style="font-family: var(--font-mono); font-weight: 700; color: var(--ink);">v{{ v.version }}</span>
-                              <span class="skill-version-release-meta" style="font-size: 12px; color: var(--ink-soft);">发布于 {{ formatDate(v.createdAt) }}</span>
-                              <div class="skill-version-release-cell" style="display:flex;align-items:center;gap:8px;">
-                                <span v-if="v._id === selectedVersionId" class="version-release-channel-badge" style="background: var(--accent); color: white; padding: 2px 8px; border-radius: 99px; font-size: 11px;">当前版本</span>
-                                <button class="version-download-link" type="button" @click="downloadVersion(v)">下载</button>
-                              </div>
-                            </div>
-                          </div>
-
-                        </div>
-                      </div>
-                    </div>
-
-                  </div>
-
-                </div>
-              </div>
-
-              <!-- Right Content Sidebar -->
-              <aside class="skill-hero-sidebar">
-                <div class="skill-hero-sidebar-stack" style="display: grid; gap: 16px;">
-                  
-                  <!-- Star band action -->
-                  <div class="skill-sidebar-star-band detail-hero-summary-row">
-                    <button type="button" class="skill-sidebar-action-link skill-sidebar-star-action" disabled style="cursor: default;">
-                      ⭐ 收藏 <span class="skill-action-count">1</span>
-                    </button>
-                  </div>
-
-                  <!-- Sidebar stats grid -->
-                  <div class="detail-sidebar-stats">
-                    <dl class="sidebar-metadata sidebar-metadata-compact skill-sidebar-deferred-metadata" aria-label="Skill metadata">
-                      
-                      <!-- Downloads -->
-                      <div class="sidebar-metadata-row sidebar-metadata-row-large">
-                        <dt class="sidebar-metadata-label">下载量</dt>
-                        <dd class="sidebar-metadata-value">0</dd>
-                      </div>
-
-                      <!-- Repository -->
-                      <div class="sidebar-metadata-row">
-                        <dt class="sidebar-metadata-label">代码仓库</dt>
-                        <dd class="sidebar-metadata-value">暂无</dd>
-                      </div>
-
-                      <!-- Creator -->
-                      <div class="sidebar-metadata-row">
-                        <dt class="sidebar-metadata-label">发布者</dt>
-                        <dd class="sidebar-metadata-value">
-                          <div class="user-badge" style="display: flex; align-items: center; gap: 8px;">
-                            <span class="user-badge-avatar" style="width: 20px; height: 20px; border-radius: 50%; background: var(--accent); color: white; display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 700;">
-                              {{ owner.slice(0, 2).toUpperCase() }}
-                            </span>
-                            <span class="user-badge-name">@{{ owner }}</span>
-                          </div>
-                        </dd>
-                      </div>
-
-                      <!-- Grid: Last updated / current version -->
-                      <div class="sidebar-metadata-grid">
-                        <div class="sidebar-metadata-row">
-                          <dt class="sidebar-metadata-label">最近更新</dt>
-                          <dd class="sidebar-metadata-value">{{ timeAgo(skill?.updatedAt) }}</dd>
-                        </div>
-                        <div class="sidebar-metadata-row">
-                          <dt class="sidebar-metadata-label">当前版本</dt>
-                          <dd class="sidebar-metadata-value">
-                            v{{ selectedVersion?.version || '1.0.0' }}
-                          </dd>
-                        </div>
-                      </div>
-
-                      <!-- License -->
-                      <div class="sidebar-metadata-row">
-                        <dt class="sidebar-metadata-label">开源协议</dt>
-                        <dd class="sidebar-metadata-value">MIT-0</dd>
-                      </div>
-
-                    </dl>
-
-                    <!-- Version Select Dropdown & Actions -->
-                    <div style="margin-top: 16px; border-top: 1px solid var(--line); padding-top: 16px;">
-                      <label style="display: block; font-size: 11px; font-weight: 700; text-transform: uppercase; color: var(--ink-soft); margin-bottom: 6px;">
-                        切换版本
-                      </label>
-                      <select 
-                        v-model="selectedVersionId" 
-                        class="select" 
-                        @change="onVersionChange"
-                        style="width: 100%; padding: 8px 12px; font-size: 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface-muted); color: var(--ink); outline: none; cursor: pointer;"
-                      >
-                        <option v-for="v in versions" :key="v._id" :value="v._id">
-                          v{{ v.version }}
-                        </option>
-                      </select>
-
-                      <div v-if="isOwner" style="margin-top: 16px;">
-                        <button 
-                          type="button" 
-                          class="btn btn-danger"
-                          style="width: 100%; height: 36px; border: 1px solid #d4453a; color: #ff6b6b; background: rgba(212,69,58,0.1); border-radius: 8px; font-weight: 600; cursor: pointer;"
-                          @click="showDeleteConfirm = true"
-                          :disabled="deleting"
-                        >
-                          {{ deleting ? '删除中...' : '删除技能包' }}
-                        </button>
-                      </div>
-                    </div>
-
-                  </div>
-
-                </div>
-              </aside>
-
-            </div>
-
-          </div>
-        </div>
-      </div>
-
-    </div>
-  </main>
-
-  <!-- 确认删除弹窗 -->
-  <div v-if="showDeleteConfirm" class="confirm-dialog-mask" @click.self="showDeleteConfirm = false">
-    <div class="confirm-dialog">
-      <div class="confirm-dialog-header">
-        <div class="confirm-dialog-title-wrapper">
-          <div class="confirm-dialog-warning-icon">
-            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
-              <line x1="12" y1="9" x2="12" y2="13"/>
-              <line x1="12" y1="17" x2="12.01" y2="17"/>
-            </svg>
-          </div>
-          <h3>删除技能包</h3>
-        </div>
-        <button class="confirm-dialog-close" @click="showDeleteConfirm = false">
-          <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-        </button>
-      </div>
-      <div class="confirm-dialog-body">
-        <p class="confirm-dialog-alert-text">
-          您确定要永久删除技能包 <strong>{{ skill?.displayName }}</strong> 吗？
+  <div v-else class="detail-page page-container">
+    <nav class="breadcrumb">
+      <router-link to="/">{{ t('技能广场') }}</router-link><ChevronRight :size="12" /><router-link
+        :to="{ path: '/', query: { q: item.ownerHandle } }"
+        >{{ item.ownerHandle }}</router-link
+      ><ChevronRight :size="12" /><span>{{ item.skill.slug }}</span>
+    </nav>
+    <div
+      v-if="item.skill.approvalStatus !== 'approved'"
+      :class="['notice', item.skill.approvalStatus === 'rejected' ? 'error' : 'warning']"
+    >
+      <Clock3 :size="16" />
+      <div>
+        <span>{{
+          item.skill.approvalStatus === 'rejected'
+            ? t('当前技能未通过审核，请修改后发布新版本。')
+            : t('当前技能正在等待审核，通过后将公开展示。')
+        }}</span>
+        <p v-if="item.skill.approvalStatus === 'rejected' && item.skill.rejectionReason" class="rejection-reason">
+          {{ t('拒绝理由：{reason}', { reason: item.skill.rejectionReason }) }}
         </p>
-        <div class="confirm-dialog-warning-box">
-          <p class="warning-title">此操作不可逆，删除后将产生以下影响：</p>
-          <ul>
-            <li>该技能包及其关联的所有版本文件都将被永久清除</li>
-            <li>其他用户将无法在平台中搜索、查看或下载该技能包</li>
-            <li>已下载/安装此技能包的本地客户端将无法获取后续版本更新</li>
-          </ul>
+      </div>
+    </div>
+    <div v-if="viewingOldVersion" class="notice warning old-version-notice">
+      <GitBranch :size="16" />
+      <span>{{ t('你正在查看历史版本 {version}。', { version: `v${selectedVersion?.version}` }) }}</span>
+      <button type="button" @click="selectVersion(latestVersionId)">{{ t('查看最新版本') }}</button>
+    </div>
+    <div class="detail-hero">
+      <div class="detail-heading">
+        <span class="skill-icon detail-icon"><Blocks :size="30" /></span>
+        <div>
+          <div class="detail-title">
+            <h1>{{ item.skill.displayName }}</h1>
+            <span v-if="selectedVersion" class="version-badge">v{{ selectedVersion.version }}</span
+            ><button
+              v-if="selectedVersion"
+              type="button"
+              :class="['status-badge', 'safety-badge', safetyBadgeClass(selectedVersion.safetyLevel)]"
+              @click="activeTab = 'security'"
+            >
+              <component :is="safetyIcon(selectedVersion.safetyLevel)" :size="12" />{{ safetyLabel(selectedVersion.safetyLevel) }}
+            </button>
+          </div>
+          <div class="detail-byline">
+            <span class="tiny-avatar">{{ item.ownerHandle.slice(0, 1).toUpperCase() }}</span
+            >{{ item.ownerHandle }}<span>·</span>{{ categoryLabel(item.skill.categories?.[0]) }}<span>·</span
+            >{{ t('{date} 更新', { date: formatDate(item.skill.updatedAt) }) }}
+          </div>
         </div>
       </div>
-      <div class="confirm-dialog-footer">
-        <button class="confirm-dialog-cancel" @click="showDeleteConfirm = false">取消</button>
-        <button class="confirm-dialog-confirm" @click="confirmDelete" :disabled="deleting">
-          {{ deleting ? '正在删除...' : '确定删除' }}
+      <router-link
+        v-if="isOwner"
+        :to="{ name: 'publish', query: { owner: item.ownerHandle, slug: item.skill.slug } }"
+        class="button button-dark"
+        ><Plus :size="15" /> {{ t('发布新版本') }}</router-link
+      >
+    </div>
+    <p class="detail-summary">
+      {{ cleanSummary(item.skill.summary || item.skill.description) }}
+    </p>
+    <div v-if="skillTags(item.skill).length" class="detail-tags">
+      <span v-for="tag in skillTags(item.skill)" :key="tag">{{ tag }}</span>
+    </div>
+    <div class="detail-layout">
+      <section class="panel detail-workspace">
+        <div class="detail-tabs" role="tablist" :aria-label="t('技能内容')">
+          <button
+            v-for="tab in tabs"
+            :key="tab.id"
+            role="tab"
+            :aria-selected="activeTab === tab.id"
+            :class="{ active: activeTab === tab.id }"
+            @click="activeTab = tab.id"
+          >
+            <component :is="tab.icon" :size="15" />{{ t(tab.label)
+            }}<span v-if="tab.id === 'versions'">{{ versions.length }}</span
+            ><span v-if="tab.id === 'files'">{{ selectedVersion?.files?.length || 0 }}</span>
+          </button>
+        </div>
+        <div v-if="activeTab === 'readme'" class="detail-content" role="tabpanel">
+          <div v-if="readmeLoading" class="empty-panel">
+            <div class="spinner" />
+            {{ t('正在读取说明文档…') }}
+          </div>
+          <div v-else-if="readmeError" class="notice error" role="alert">{{ t(readmeError) }}</div>
+          <article v-else-if="readme" class="markdown" v-html="renderedMarkdown" @click="openReadmeLink" />
+          <div v-else class="empty-panel">
+            <FileText :size="30" />
+            <h3>{{ t('这个版本暂无说明文档') }}</h3>
+          </div>
+        </div>
+        <div v-else-if="activeTab === 'files'" class="detail-content" role="tabpanel">
+          <div class="file-section-heading">
+            <span>{{ t('{version} 的文件快照', { version: selectedVersion ? `v${selectedVersion.version}` : t('尚未发布') }) }}</span
+            ><span>{{ formatBytes(totalSize) }}</span>
+          </div>
+          <div v-if="!selectedVersion?.files?.length" class="empty-panel">
+            <FolderOpen :size="28" />
+            <p>{{ t('这个版本暂无文件') }}</p>
+          </div>
+          <template v-for="file in selectedVersion?.files || []" v-else :key="file.path">
+            <button
+              class="detail-file"
+              :class="{ active: activeFile === file.path }"
+              :aria-expanded="activeFile === file.path"
+              @click="activeFile === file.path ? closeFile() : openFile(file.path)"
+            >
+              <FileText :size="16" /><span>{{ file.path }}</span
+              ><small>{{ formatBytes(file.size) }}</small
+              ><ChevronRight :size="13" />
+            </button>
+            <div v-if="activeFile === file.path" class="file-preview">
+              <div class="file-preview-heading">
+                <code>{{ activeFile }}</code
+                ><button :aria-label="t('关闭文件预览')" @click="closeFile">
+                  <X :size="15" />
+                </button>
+              </div>
+              <p v-if="fileLoading" class="muted">{{ t('正在加载…') }}</p>
+              <p v-else-if="fileError" class="notice error" role="alert">{{ t(fileError) }}</p>
+              <pre v-else>{{ fileText }}</pre>
+            </div>
+          </template>
+        </div>
+        <div v-else-if="activeTab === 'security'" class="detail-content security-content" role="tabpanel">
+          <div v-if="scanLoading" class="empty-panel">
+            <div class="spinner" />
+            {{ t('正在扫描…') }}
+          </div>
+          <div v-else-if="scanError" class="notice error" role="alert">{{ t(scanError) }}</div>
+          <template v-else-if="scanReport">
+            <div :class="['scan-summary', scanReport.level]">
+              <component :is="safetyIcon(scanReport.level)" :size="26" />
+              <div>
+                <h2>{{ safetyLabel(scanReport.level) }} · {{ t('{score} 分', { score: scanReport.score }) }}</h2>
+                <p>
+                  {{
+                    t('{version} 共扫描 {files} 个文件，发现 {count} 个问题。', {
+                      version: `v${selectedVersion?.version}`,
+                      files: scanReport.fileCount,
+                      count: scanReport.findings.length,
+                    })
+                  }}
+                </p>
+                <small>{{ t('扫描时间：{date}', { date: formatDate(scanReport.scannedAt) }) }}</small>
+              </div>
+              <button v-if="canManage" class="button button-outline" :disabled="scanLoading" @click="loadScan(true)">
+                <RefreshCw :size="13" />{{ t('重新扫描') }}
+              </button>
+            </div>
+            <div class="scan-counts">
+              <span v-for="severity in severities" :key="severity" :class="['severity-pill', severity]"
+                >{{ severityLabel(severity) }} {{ scanReport.counts[severity] || 0 }}</span
+              >
+            </div>
+            <div v-if="!scanReport.findings.length" class="empty-panel">
+              <ShieldCheck :size="28" />
+              <p>{{ t('未发现已知的安全风险。') }}</p>
+            </div>
+            <ul v-else class="scan-findings">
+              <li v-for="(finding, index) in scanReport.findings" :key="index" class="scan-finding">
+                <div class="scan-finding-heading">
+                  <span :class="['severity-pill', finding.severity]">{{ severityLabel(finding.severity) }}</span
+                  ><strong>{{ t(finding.title) }}</strong
+                  ><button type="button" class="scan-location" @click="openFinding(finding)">
+                    <code>{{ finding.path }}:{{ finding.line }}</code>
+                  </button>
+                </div>
+                <pre v-if="finding.snippet">{{ finding.snippet }}</pre>
+                <small class="muted">{{ finding.ruleId }}</small>
+              </li>
+            </ul>
+            <p v-if="scanReport.truncated" class="muted">{{ t('问题过多，仅显示前 200 条。') }}</p>
+            <p class="scan-disclaimer">
+              <Info :size="13" /> {{ t('自动扫描基于规则匹配，可能存在误报或漏报，使用前请自行审阅脚本内容。') }}
+            </p>
+          </template>
+        </div>
+        <div v-else class="detail-content versions-content" role="tabpanel">
+          <div class="versions-intro">
+            <div>
+              <h2>{{ t('每一次进化，都有迹可循。') }}</h2>
+              <p>{{ t('查看更新记录，或选择任一历史版本浏览和下载。') }}</p>
+            </div>
+            <GitBranch :size="28" />
+          </div>
+          <div v-if="!versions.length" class="empty-panel">
+            <GitBranch :size="28" />
+            <p>{{ t('还没有发布版本') }}</p>
+          </div>
+          <article
+            v-for="version in versions"
+            :key="version._id"
+            class="release-item"
+            :class="{ selected: selectedVersionId === version._id }"
+          >
+            <div class="release-dot" />
+            <div class="release-heading">
+              <h3>v{{ version.version }}</h3>
+              <span v-if="version._id === latestVersionId" class="status-badge approved">{{ t('最新版本') }}</span
+              ><span v-if="version._id === selectedVersionId" class="status-badge">{{ t('当前查看') }}</span
+              ><span v-if="version.safetyLevel" :class="['status-badge', safetyBadgeClass(version.safetyLevel)]">{{
+                safetyLabel(version.safetyLevel)
+              }}</span
+              ><time>{{ formatDate(version.createdAt) }}</time>
+            </div>
+            <p class="release-changelog">{{ version.changelog || t('此版本暂无更新说明。') }}</p>
+            <div class="release-footer">
+              <span><Files :size="13" /> {{ t('{count} 个文件', { count: version.files?.length || 0 }) }}</span
+              ><button
+                class="button button-outline"
+                :disabled="version._id === selectedVersionId"
+                @click="selectVersion(version._id)"
+              >
+                {{ t('查看此版本') }}</button
+              ><button v-if="version._id !== latestVersionId" class="button button-outline" @click="toggleDiff(version)">
+                <GitCompare :size="12" />{{ diffFor === version._id ? t('收起对比') : t('与当前版本对比') }}</button
+              ><button class="button button-outline" :disabled="!!downloadingId" @click="download(version)">
+                <Download :size="12" />{{ downloadingId === version._id ? t('打包中…') : t('下载') }}
+              </button>
+            </div>
+            <div v-if="canManage" class="release-manage">
+              <button
+                v-if="version._id !== latestVersionId"
+                class="button button-outline"
+                :disabled="!!versionBusy"
+                @click="setCurrent(version)"
+              >
+                <RotateCcw :size="12" />{{ versionBusy === version._id ? t('切换中…') : t('设为当前版本') }}</button
+              ><button
+                v-if="versions.length > 1"
+                class="button button-outline withdraw-button"
+                :disabled="!!versionBusy"
+                @click="withdrawTarget = version"
+              >
+                <Undo2 :size="12" />{{ t('撤回此版本') }}
+              </button>
+            </div>
+            <div v-if="diffFor === version._id" class="version-diff">
+              <p v-if="diffLoading" class="muted">{{ t('正在对比…') }}</p>
+              <p v-else-if="diffError" class="notice error" role="alert">{{ t(diffError) }}</p>
+              <template v-else-if="diff">
+                <p class="version-diff-title">
+                  {{
+                    t('v{from} → v{to}：新增 {added}，删除 {removed}，修改 {modified}，未变 {unchanged}', {
+                      from: diff.from.version,
+                      to: diff.to.version,
+                      added: diff.added.length,
+                      removed: diff.removed.length,
+                      modified: diff.modified.length,
+                      unchanged: diff.unchangedCount,
+                    })
+                  }}
+                </p>
+                <ul>
+                  <li v-for="file in diff.added" :key="'a' + file.path" class="diff-added">+ <code>{{ file.path }}</code></li>
+                  <li v-for="file in diff.removed" :key="'r' + file.path" class="diff-removed">− <code>{{ file.path }}</code></li>
+                  <li v-for="file in diff.modified" :key="'m' + file.path" class="diff-modified">
+                    ~ <code>{{ file.path }}</code> <small>{{ formatBytes(file.fromSize) }} → {{ formatBytes(file.toSize) }}</small>
+                  </li>
+                </ul>
+                <p v-if="!diff.added.length && !diff.removed.length && !diff.modified.length" class="muted">
+                  {{ t('两个版本的文件完全相同。') }}
+                </p>
+              </template>
+            </div>
+          </article>
+        </div>
+      </section>
+      <aside class="detail-sidebar">
+        <section class="panel">
+          <div class="panel-heading"><PackageOpen :size="16" /> {{ t('获取这个 Skill') }}</div>
+          <div class="panel-body download-panel">
+            <template v-if="versions.length > 1">
+              <label for="version-select">{{ t('选择版本') }}</label
+              ><select id="version-select" v-model="selectedVersionId" @change="changeVersion">
+                <option v-for="version in versions" :key="version._id" :value="version._id">
+                  v{{ version.version }}{{ version._id === latestVersionId ? t(' · 最新版本') : '' }}
+                </option>
+              </select>
+            </template>
+            <div class="download-facts">
+              <span>{{ t('发布时间') }}</span><strong>{{ formatDate(selectedVersion?.createdAt || 0) }}</strong
+              ><span>{{ t('文件数量') }}</span><strong>{{ t('{count} 个文件', { count: selectedVersion?.files?.length || 0 }) }}</strong
+              ><span>{{ t('文件大小') }}</span><strong>{{ formatBytes(totalSize) }}</strong>
+            </div>
+            <button
+              class="button button-purple"
+              :disabled="!selectedVersion || !!downloadingId"
+              @click="selectedVersion && download(selectedVersion)"
+            >
+              <Download :size="15" />{{
+                downloadingId
+                  ? t('正在打包…')
+                  : t('下载 {value0}', { value0: selectedVersion ? `v${selectedVersion.version}` : 'Skill' })
+              }}
+            </button>
+            <p><Info :size="13" /> {{ t('解压后放入 AI 工具的 Skills 目录即可使用。') }}</p>
+          </div>
+        </section>
+        <div v-if="operationError" class="notice error" role="alert">{{ t(operationError) }}</div>
+        <div v-if="versions.length > 1" class="version-tip">
+          <GitBranch :size="17" />
+          <div>
+            <strong>{{ t('每个版本，独立保存') }}</strong>
+            <p>{{ t('说明文档与文件随版本切换，历史版本可随时查看和下载。') }}</p>
+            <button @click="activeTab = 'versions'">{{ t('查看版本历史') }} <ArrowRight :size="12" /></button>
+          </div>
+        </div>
+        <button v-if="canManage" class="delete-skill" @click="showDelete = true">
+          <Trash2 :size="13" /> {{ t('删除技能') }}
         </button>
-      </div>
+      </aside>
+    </div>
+    <div
+      v-if="showDelete"
+      class="dialog-mask"
+      @click.self="showDelete = false"
+      @keydown.esc="showDelete = false"
+    >
+      <section class="dialog-panel" role="dialog" aria-modal="true" aria-labelledby="delete-title">
+        <span class="dialog-icon"><Trash2 :size="24" /></span>
+        <h2 id="delete-title">{{ t('删除这个 Skill？') }}</h2>
+        <p>{{ t('「{name}」及其历史版本将从技能广场下架，其他用户将无法查看或下载。', { name: item.skill.displayName }) }}</p>
+        <div class="dialog-actions">
+          <button ref="deleteCancel" class="button button-outline" :disabled="deleting" @click="showDelete = false">{{ t('取消') }}</button
+          ><button class="button button-danger" :disabled="deleting" @click="deleteSkill">
+            {{ deleting ? t('删除中…') : t('确认删除') }}
+          </button>
+        </div>
+      </section>
+    </div>
+    <div
+      v-if="withdrawTarget"
+      class="dialog-mask"
+      @click.self="withdrawTarget = null"
+      @keydown.esc="withdrawTarget = null"
+    >
+      <section class="dialog-panel" role="dialog" aria-modal="true" aria-labelledby="withdraw-title">
+        <span class="dialog-icon"><Undo2 :size="24" /></span>
+        <h2 id="withdraw-title">{{ t('撤回 {version}？', { version: `v${withdrawTarget.version}` }) }}</h2>
+        <p>{{ t('撤回后该版本将无法查看和下载，版本号也不能再次使用。') }}</p>
+        <p v-if="withdrawTarget._id === latestVersionId">
+          {{ t('这是当前版本，撤回后将自动切换到剩余的最高版本。') }}
+        </p>
+        <p v-if="withdrawTarget._id === latestVersionId && !isAdmin">
+          {{ t('当前版本变更后，技能需要重新审核。') }}
+        </p>
+        <div class="dialog-actions">
+          <button ref="withdrawCancel" class="button button-outline" :disabled="!!versionBusy" @click="withdrawTarget = null">
+            {{ t('取消') }}</button
+          ><button class="button button-danger" :disabled="!!versionBusy" @click="withdraw">
+            {{ versionBusy ? t('撤回中…') : t('确认撤回') }}
+          </button>
+        </div>
+      </section>
     </div>
   </div>
 </template>
-
 <script setup lang="ts">
-import { ref, onMounted, computed } from 'vue'
+import { t } from '../lib/i18n'
+import { ref, computed, nextTick, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { currentUser } from '../lib/auth'
 import MarkdownIt from 'markdown-it'
-
-const md = new MarkdownIt({
-  html: true,
-  linkify: true,
-  typographer: true
-})
-
-interface FileMeta {
-  path: string;
-  size: number;
-  sha256: string;
-  contentType?: string;
-}
-
-interface Version {
-  _id: string;
-  skillId: string;
-  version: string;
-  readmePath: string;
-  changelog: string;
-  createdAt: number;
-  files: FileMeta[];
-}
-
-interface Skill {
-  _id: string;
-  slug: string;
-  displayName: string;
-  summary: string;
-  updatedAt: number;
-  tags: string[];
-  approvalStatus?: string;
-}
-
-interface TreeNode {
-  name: string;
-  path: string;
-  isDir: boolean;
-  size: number;
-  children: TreeNode[];
-}
-
-interface FlattenedNode {
-  name: string;
-  path: string;
-  isDir: boolean;
-  size: number;
-  level: number;
-}
-
-const route = useRoute()
-const router = useRouter()
-
-const owner = ref(route.params.owner as string)
-const slug = ref(route.params.slug as string)
-
-const loading = ref(true)
-const error = ref<string | null>(null)
-const skill = ref<Skill | null>(null)
-const versions = ref<Version[]>([])
-const selectedVersionId = ref<string>('')
-const activeTab = ref<'readme' | 'files' | 'versions'>('readme')
-const deleting = ref(false)
-
-const activeFilePath = ref<string>('')
-const fileContent = ref<string | null>(null)
-const fileLoading = ref(false)
-
-const readmeContent = ref<string | null>(null)
-const readmeLoading = ref(false)
-
-
-const isOwner = computed(() => {
-  return currentUser.value && (currentUser.value.username === owner.value || currentUser.value.role === 'admin')
-})
-
-const selectedVersion = computed(() => {
-  return versions.value.find(v => v._id === selectedVersionId.value) || null
-})
-
-const activeFileMeta = computed(() => {
-  if (!selectedVersion.value || !activeFilePath.value) return null
-  return selectedVersion.value.files.find(f => f.path === activeFilePath.value) || null
-})
-
-
-const selectTab = (tab: 'readme' | 'files' | 'versions') => {
-  activeTab.value = tab
-}
-
-
-// Build hierarchical file tree from flat paths
-const buildFileTree = (files: FileMeta[]): TreeNode[] => {
-  const root: TreeNode[] = []
-  
-  for (const file of files) {
-    const parts = file.path.split('/')
-    let currentLevel = root
-    let accumulatedPath = ''
-    
-    for (let i = 0; i < parts.length; i++) {
-      const part = parts[i]
-      accumulatedPath = accumulatedPath ? `${accumulatedPath}/${part}` : part
-      const isLast = i === parts.length - 1
-      
-      let existingNode = currentLevel.find(n => n.name === part)
-      if (!existingNode) {
-        existingNode = {
-          name: part,
-          path: accumulatedPath,
-          isDir: !isLast,
-          size: isLast ? file.size : 0,
-          children: []
-        }
-        currentLevel.push(existingNode)
-      }
-      
-      if (!isLast) {
-        currentLevel = existingNode.children
-      }
-    }
+import {
+  Blocks,
+  ChevronRight,
+  Clock3,
+  Download,
+  FileText,
+  Files,
+  FolderOpen,
+  GitBranch,
+  Info,
+  PackageOpen,
+  PackageSearch,
+  Plus,
+  Trash2,
+  X,
+  ArrowRight,
+  GitCompare,
+  RefreshCw,
+  RotateCcw,
+  ShieldAlert,
+  ShieldCheck,
+  ShieldQuestion,
+  Undo2,
+} from 'lucide-vue-next'
+import { currentUser } from '../lib/auth'
+import {
+  api,
+  categoryLabel,
+  cleanSummary,
+  formatBytes,
+  formatDate,
+  safetyBadgeClass,
+  safetyLabel,
+  severities,
+  severityLabel,
+  skillTags,
+  type ScanFinding,
+  type ScanReport,
+  type SkillItem,
+  type SkillVersion,
+  type VersionChange,
+  type VersionDiff,
+} from '../lib/api'
+import { resolveSkillLink } from '../lib/skill-file'
+const route = useRoute(),
+  router = useRouter()
+const md = new MarkdownIt({ html: false, linkify: true, typographer: true })
+const renderLink = md.renderer.rules.link_open ?? ((tokens, index, options, _env, self) => self.renderToken(tokens, index, options))
+md.renderer.rules.link_open = (tokens, index, options, env, self) => {
+  if (/^https?:/i.test(tokens[index]!.attrGet('href') || '')) {
+    tokens[index]!.attrSet('target', '_blank')
+    tokens[index]!.attrSet('rel', 'noopener noreferrer')
   }
-  
-  // Sort: directories first, then files alphabetically
-  const sortTree = (nodes: TreeNode[]) => {
-    nodes.sort((a, b) => {
-      if (a.isDir && !b.isDir) return -1
-      if (!a.isDir && b.isDir) return 1
-      return a.name.localeCompare(b.name)
-    })
-    for (const node of nodes) {
-      if (node.isDir) {
-        sortTree(node.children)
-      }
-    }
-  }
-  
-  sortTree(root)
-  return root
+  return renderLink(tokens, index, options, env, self)
 }
-
-// Flatten file tree to linear representation with level markers
-const flattenFileTree = (nodes: TreeNode[], level = 0): FlattenedNode[] => {
-  const result: FlattenedNode[] = []
-  for (const node of nodes) {
-    result.push({
-      name: node.name,
-      path: node.path,
-      isDir: node.isDir,
-      size: node.size,
-      level
-    })
-    if (node.isDir && node.children.length > 0) {
-      result.push(...flattenFileTree(node.children, level + 1))
-    }
-  }
-  return result
+const item = ref<SkillItem | null>(null),
+  versions = ref<SkillVersion[]>([]),
+  selectedVersionId = ref(''),
+  latestVersionId = ref('')
+const loading = ref(true),
+  error = ref(''),
+  operationError = ref(''),
+  readme = ref(''),
+  readmeError = ref(''),
+  readmeLoading = ref(false)
+const activeTab = ref('readme'),
+  activeFile = ref(''),
+  fileText = ref(''),
+  fileError = ref(''),
+  fileLoading = ref(false)
+const showDelete = ref(false),
+  deleting = ref(false),
+  downloadingId = ref('')
+const scanReport = ref<ScanReport | null>(null),
+  scanReportFor = ref(''),
+  scanLoading = ref(false),
+  scanError = ref('')
+const diffFor = ref(''),
+  diff = ref<VersionDiff | null>(null),
+  diffLoading = ref(false),
+  diffError = ref('')
+const withdrawTarget = ref<SkillVersion | null>(null),
+  versionBusy = ref('')
+let readmeRequest = 0,
+  fileRequest = 0,
+  scanRequest = 0,
+  diffRequest = 0
+const tabs = [
+  { id: 'readme', label: '技能说明', icon: FileText },
+  { id: 'files', label: '文件', icon: Files },
+  { id: 'versions', label: '版本历史', icon: GitBranch },
+  { id: 'security', label: '安全扫描', icon: ShieldCheck },
+]
+const safetyIcon = (level?: string | null) =>
+  level === 'safe' ? ShieldCheck : level === 'warning' || level === 'danger' ? ShieldAlert : ShieldQuestion
+const selectedVersion = computed(() => versions.value.find((v) => v._id === selectedVersionId.value))
+const viewingOldVersion = computed(() => !!selectedVersion.value && selectedVersionId.value !== latestVersionId.value)
+const deleteCancel = ref<HTMLButtonElement | null>(null)
+watch(showDelete, (open) => {
+  if (open) void nextTick(() => deleteCancel.value?.focus())
+})
+const isOwner = computed(() => currentUser.value?.username === item.value?.ownerHandle)
+const isAdmin = computed(() => currentUser.value?.role === 'admin')
+/** Owner or admin: may delete the skill and manage its versions. */
+const canManage = computed(() => isOwner.value || isAdmin.value)
+const withdrawCancel = ref<HTMLButtonElement | null>(null)
+watch(withdrawTarget, (target) => {
+  if (target) void nextTick(() => withdrawCancel.value?.focus())
+})
+// Version switches reload the report in changeVersion(); this covers opening the tab.
+watch(activeTab, (tab) => {
+  if (tab === 'security') void loadScan()
+})
+const totalSize = computed(() => selectedVersion.value?.files?.reduce((sum, file) => sum + file.size, 0) || 0)
+const renderedMarkdown = computed(() =>
+  md.render(readme.value.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '')),
+)
+/** Loads the skill and its versions; keeps the selected version if it still exists. */
+async function loadSkill(preferredVersion?: string) {
+  const result = await api<SkillItem | null>('query', 'skills:getBySlug', {
+    ownerHandle: route.params.owner,
+    slug: route.params.slug,
+  })
+  if (!result) throw new Error('技能不存在，或当前账号没有查看权限。')
+  item.value = result
+  versions.value = await api<SkillVersion[]>('query', 'skills:listVersions', { skillId: result.skill._id })
+  latestVersionId.value =
+    result.latestVersion?._id || result.skill.latestVersionId || versions.value[0]?._id || ''
+  selectedVersionId.value =
+    versions.value.find((v) => v.version === preferredVersion)?._id || latestVersionId.value
+  await changeVersion()
 }
-
-const flattenedFileTree = computed(() => {
-  if (!selectedVersion.value || !selectedVersion.value.files) return []
-  const tree = buildFileTree(selectedVersion.value.files)
-  return flattenFileTree(tree)
-})
-
-const renderedMarkdown = computed(() => {
-  if (!readmeContent.value) return ''
-  return md.render(readmeContent.value)
-})
-
-
-const fetchSkillData = async () => {
-  loading.value = true
-  error.value = null
+onMounted(async () => {
   try {
-    const t = localStorage.getItem('prompthub.token')
-    const authHeaders: Record<string, string> = { 'Content-Type': 'application/json' }
-    if (t) authHeaders['Authorization'] = `Bearer ${t}`
-
-    // 1. Fetch skill details
-    const detailRes = await fetch('/api/convex/query', {
-      method: 'POST',
-      headers: authHeaders,
-      body: JSON.stringify({
-        path: 'skills:getBySlug',
-        args: { slug: slug.value, ownerHandle: owner.value }
-      })
-    })
-    if (!detailRes.ok) throw new Error('Skill not found')
-    const detailData = await detailRes.json()
-    if (!detailData || !detailData.skill) {
-      throw new Error('Skill not found')
-    }
-    skill.value = detailData.skill
-
-    // 2. Fetch versions list
-    const versionsRes = await fetch('/api/convex/query', {
-      method: 'POST',
-      headers: authHeaders,
-      body: JSON.stringify({
-        path: 'skills:listVersions',
-        args: { skillId: detailData.skill._id }
-      })
-    })
-    if (versionsRes.ok) {
-      versions.value = await versionsRes.json()
-      // Default to latest version
-      if (versions.value.length > 0) {
-        // Sort descending by creation date
-        versions.value.sort((a, b) => b.createdAt - a.createdAt)
-        selectedVersionId.value = versions.value[0]._id
-        // 不默认打开任何文件，让用户自行点击选择
-        activeFilePath.value = ''
-        fileContent.value = null
-        // 独立加载 readme tab 的内容
-        await loadReadmeContent(versions.value[0]._id, versions.value[0].files || [])
-      }
-    }
-  } catch (err: any) {
-    console.error('Fetch skill details error:', err)
-    error.value = err.message || 'Failed to load skill details.'
+    await loadSkill(route.query.version as string | undefined)
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '加载失败，请稍后重试'
   } finally {
     loading.value = false
   }
-}
-
-const onVersionChange = async () => {
-  // 切换版本时清空已选文件，不默认打开任何文件
-  activeFilePath.value = ''
-  fileContent.value = null
-  // 刷新 readme
-  if (selectedVersion.value) {
-    await loadReadmeContent(selectedVersion.value._id, selectedVersion.value.files || [])
+})
+async function loadScan(force = false) {
+  const version = selectedVersion.value
+  if (!version || (!force && scanReportFor.value === version._id && scanReport.value)) return
+  const requestId = ++scanRequest
+  scanLoading.value = true
+  scanError.value = ''
+  try {
+    const report = force
+      ? await api<ScanReport>('mutation', 'skills:rescanVersion', { versionId: version._id })
+      : await api<ScanReport>('query', 'skills:getScanReport', { versionId: version._id })
+    if (requestId !== scanRequest) return
+    scanReport.value = report
+    scanReportFor.value = version._id
+    // Legacy versions are scanned on first view; reflect the result in badges right away.
+    version.safetyLevel = report.level
+    version.safetyScore = report.score
+  } catch (e) {
+    if (requestId === scanRequest) scanError.value = e instanceof Error ? e.message : '安全扫描失败，请稍后重试'
+  } finally {
+    if (requestId === scanRequest) scanLoading.value = false
   }
 }
-
-const loadReadmeContent = async (versionId: string, files: { path: string }[]) => {
-  readmeLoading.value = true
-  readmeContent.value = null
-  // 找 SKILL.md / skills.md / README.md
-  const readmeFile = files.find(f => {
-    const name = f.path.toLowerCase()
-    return name === 'skill.md' || name === 'skills.md' || name === 'readme.md'
-  })
-  if (!readmeFile) {
-    readmeLoading.value = false
+function openFinding(finding: ScanFinding) {
+  activeTab.value = 'files'
+  void openFile(finding.path)
+  void nextTick(() => document.querySelector('.file-preview')?.scrollIntoView({ block: 'center' }))
+}
+async function toggleDiff(version: SkillVersion) {
+  if (diffFor.value === version._id) {
+    diffFor.value = ''
+    diffRequest++
     return
   }
+  const requestId = ++diffRequest
+  diffFor.value = version._id
+  diff.value = null
+  diffError.value = ''
+  diffLoading.value = true
   try {
-    const t = localStorage.getItem('prompthub.token')
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-    if (t) headers['Authorization'] = `Bearer ${t}`
-
-    const res = await fetch('/api/convex/action', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        path: 'skills:getFileText',
-        args: { versionId, path: readmeFile.path }
-      })
+    const result = await api<VersionDiff>('query', 'skills:diffVersions', {
+      fromVersionId: version._id,
+      toVersionId: latestVersionId.value,
     })
-    if (res.ok) {
-      const body = await res.json()
-      readmeContent.value = body.text
-    }
-  } catch (err) {
-    console.error('Load readme error:', err)
+    if (requestId === diffRequest) diff.value = result
+  } catch (e) {
+    if (requestId === diffRequest) diffError.value = e instanceof Error ? e.message : '版本对比失败'
   } finally {
-    readmeLoading.value = false
+    if (requestId === diffRequest) diffLoading.value = false
   }
 }
-
-const loadFileContent = async (filePath: string) => {
-  activeFilePath.value = filePath
+async function changeCurrentVersion(version: SkillVersion, path: string) {
+  versionBusy.value = version._id
+  operationError.value = ''
+  const keep = selectedVersion.value?.version
+  try {
+    await api<VersionChange>('mutation', path, { versionId: version._id })
+    diffFor.value = ''
+    withdrawTarget.value = null
+    await loadSkill(keep)
+  } catch (e) {
+    withdrawTarget.value = null
+    operationError.value = e instanceof Error ? e.message : '操作失败，请稍后重试'
+  } finally {
+    versionBusy.value = ''
+  }
+}
+function setCurrent(version: SkillVersion) {
+  if (!isAdmin.value && !window.confirm(t('设为当前版本后，技能需要重新审核才会公开展示。确定继续？'))) return
+  void changeCurrentVersion(version, 'skills:setCurrentVersion')
+}
+function withdraw() {
+  if (withdrawTarget.value) void changeCurrentVersion(withdrawTarget.value, 'skills:withdrawVersion')
+}
+async function changeVersion() {
+  const requestId = ++readmeRequest
+  fileRequest++
+  scanRequest++
+  scanReport.value = null
+  scanReportFor.value = ''
+  scanError.value = ''
+  scanLoading.value = false
+  if (activeTab.value === 'security') void loadScan()
+  activeFile.value = ''
+  fileText.value = ''
+  fileError.value = ''
+  readme.value = ''
+  readmeError.value = ''
+  const version = selectedVersion.value
+  if (!version) return
+  void router.replace({ query: { ...route.query, version: version.version } })
+  const path =
+    version.readmePath || version.files?.find((f) => /^(skill|skills|readme)\.md$/i.test(f.path))?.path
+  if (!path) return
+  readmeLoading.value = true
+  try {
+    const body = await api<{ text: string }>('action', 'skills:getFileText', { versionId: version._id, path })
+    if (requestId === readmeRequest) readme.value = body.text
+  } catch (e) {
+    if (requestId === readmeRequest) readmeError.value = e instanceof Error ? e.message : '说明文档加载失败'
+  } finally {
+    if (requestId === readmeRequest) readmeLoading.value = false
+  }
+}
+function selectVersion(id: string) {
+  selectedVersionId.value = id
+  activeTab.value = 'readme'
+  void changeVersion()
+}
+// README links point at files in the skill, which have no page of their own.
+function openReadmeLink(event: MouseEvent) {
+  const href = (event.target as HTMLElement).closest('a')?.getAttribute('href')
+  const version = selectedVersion.value
+  if (!href || !version) return
+  const link = resolveSkillLink(href, version.readmePath || 'SKILL.md', version.files?.map((file) => file.path) || [])
+  if (!link) return
+  event.preventDefault()
+  operationError.value = ''
+  if (!link.exists) {
+    operationError.value = `这个版本中没有找到文件：${link.path}`
+    return
+  }
+  activeTab.value = 'files'
+  void openFile(link.path)
+  void nextTick(() => document.querySelector('.file-preview')?.scrollIntoView({ block: 'center' }))
+}
+function closeFile() {
+  activeFile.value = ''
+  fileRequest++
+}
+async function openFile(path: string) {
+  const requestId = ++fileRequest
+  activeFile.value = path
+  fileText.value = ''
+  fileError.value = ''
   fileLoading.value = true
-  fileContent.value = null
   try {
-    const t = localStorage.getItem('prompthub.token')
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-    if (t) headers['Authorization'] = `Bearer ${t}`
-
-    const res = await fetch('/api/convex/action', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        path: 'skills:getFileText',
-        args: { versionId: selectedVersionId.value, path: filePath }
-      })
+    const body = await api<{ text: string }>('action', 'skills:getFileText', {
+      versionId: selectedVersionId.value,
+      path,
     })
-    if (res.ok) {
-      const body = await res.json()
-      fileContent.value = body.text
-    } else {
-      throw new Error('Failed to load file content')
-    }
-  } catch (err) {
-    console.error('Load file error:', err)
-    fileContent.value = 'Failed to load content for this file.'
+    if (requestId === fileRequest) fileText.value = body.text
+  } catch (e) {
+    if (requestId === fileRequest) fileError.value = e instanceof Error ? e.message : '文件读取失败'
   } finally {
-    fileLoading.value = false
+    if (requestId === fileRequest) fileLoading.value = false
   }
 }
-
-const showDeleteConfirm = ref(false)
-
-const confirmDelete = async () => {
-  deleting.value = true
+async function download(version: SkillVersion) {
+  if (downloadingId.value) return
+  downloadingId.value = version._id
+  operationError.value = ''
   try {
-    const res = await fetch('/api/convex/mutation', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${localStorage.getItem('prompthub.token') || ''}`
-      },
-      body: JSON.stringify({
-        path: 'skills:setOwnedSkillSoftDeleted',
-        args: { skillId: skill.value?._id }
-      })
+    const token = localStorage.getItem('tpcoworkhub.token')
+    const params = new URLSearchParams({ versionId: version._id, name: item.value?.skill.slug || 'skill' })
+    const response = await fetch(`/tpcoworkapi/convex/skill-version-download?${params}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
     })
-    if (res.ok) {
-      showDeleteConfirm.value = false
-      router.push('/')
-    } else {
-      alert('删除失败，请稍后重试。')
-    }
-  } catch (err) {
-    console.error(err)
-    alert('删除过程中发生错误，请稍后重试。')
+    if (!response.ok) throw new Error('下载失败，请稍后重试。')
+    const url = URL.createObjectURL(await response.blob()),
+      link = document.createElement('a')
+    link.href = url
+    link.download = `${item.value?.skill.slug}-v${version.version}.zip`
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 10000)
+  } catch (e) {
+    operationError.value = e instanceof Error ? e.message : '下载失败'
+  } finally {
+    downloadingId.value = ''
+  }
+}
+async function deleteSkill() {
+  deleting.value = true
+  operationError.value = ''
+  try {
+    await api('mutation', 'skills:setOwnedSkillSoftDeleted', { skillId: item.value?.skill._id })
+    await router.push('/')
+  } catch (e) {
+    showDelete.value = false
+    operationError.value = e instanceof Error ? e.message : '删除失败'
   } finally {
     deleting.value = false
   }
 }
-
-const timeAgo = (timestamp?: number) => {
-  if (!timestamp) return ''
-  const seconds = Math.floor((Date.now() - timestamp) / 1000)
-  if (seconds < 60) return 'just now'
-  const minutes = Math.floor(seconds / 60)
-  if (minutes < 60) return `${minutes}m ago`
-  const hours = Math.floor(minutes / 60)
-  if (hours < 24) return `${hours}h ago`
-  const days = Math.floor(hours / 24)
-  if (days < 30) return `${days}d ago`
-  const months = Math.floor(days / 30)
-  return `${months}mo ago`
-}
-
-const formatDate = (timestamp: number) => {
-  if (!timestamp) return ''
-  const date = new Date(timestamp)
-  return date.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', year: 'numeric' })
-}
-
-const downloadVersion = async (version: Version) => {
-  const encoder = new TextEncoder()
-  const chunks: BlobPart[] = []
-  const t = localStorage.getItem('prompthub.token')
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-  if (t) headers['Authorization'] = `Bearer ${t}`
-
-  for (const file of version.files || []) {
-    const res = await fetch('/api/convex/action', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        path: 'skills:getFileText',
-        args: { versionId: version._id, path: file.path }
-      })
-    })
-    if (!res.ok) throw new Error('下载失败')
-    const body = await res.json()
-    addTarFile(chunks, file.path, encoder.encode(body.text || ''))
-  }
-  chunks.push(new Uint8Array(1024))
-  const blob = new Blob(chunks, { type: 'application/x-tar' })
-  const link = document.createElement('a')
-  link.href = URL.createObjectURL(blob)
-  link.download = `${skill.value?.slug || 'skill'}-v${version.version}.tar`
-  link.click()
-  URL.revokeObjectURL(link.href)
-}
-
-const addTarFile = (chunks: BlobPart[], path: string, content: Uint8Array) => {
-  const header = new Uint8Array(512)
-  writeTarText(header, 0, 100, path)
-  writeTarText(header, 100, 8, '0000644')
-  writeTarText(header, 108, 8, '0000000')
-  writeTarText(header, 116, 8, '0000000')
-  writeTarText(header, 124, 12, content.length.toString(8).padStart(11, '0'))
-  writeTarText(header, 136, 12, Math.floor(Date.now() / 1000).toString(8).padStart(11, '0'))
-  header.fill(32, 148, 156)
-  header[156] = '0'.charCodeAt(0)
-  writeTarText(header, 257, 6, 'ustar')
-  writeTarText(header, 263, 2, '00')
-  const checksum = header.reduce((sum, byte) => sum + byte, 0)
-  writeTarText(header, 148, 8, checksum.toString(8).padStart(6, '0') + '\0 ')
-  chunks.push(toArrayBuffer(header), toArrayBuffer(content))
-  const padding = (512 - (content.length % 512)) % 512
-  if (padding) chunks.push(toArrayBuffer(new Uint8Array(padding)))
-}
-
-const writeTarText = (target: Uint8Array, offset: number, length: number, value: string) => {
-  const bytes = new TextEncoder().encode(value)
-  target.set(bytes.slice(0, length), offset)
-}
-
-const toArrayBuffer = (bytes: Uint8Array) => {
-  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
-}
-
-
-onMounted(() => {
-  fetchSkillData()
-})
-
-const formatBytes = (bytes: number) => {
-  if (bytes === 0) return '0 B'
-  const k = 1024
-  const sizes = ['B', 'KB', 'MB']
-  const i = Math.floor(Math.log(bytes) / Math.log(k))
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i]
-}
 </script>
-
 <style scoped>
-.spinner {
-  width: 32px;
-  height: 32px;
-  border: 2px solid var(--line);
-  border-top-color: var(--ink);
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
+.rejection-reason {
+  margin: 8px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
-
-@keyframes spin {
-  to { transform: rotate(360deg); }
+.detail-page {
+  padding-bottom: 65px;
 }
-
-.version-download-link {
-  height: 28px;
-  padding: 0 10px;
-  display: inline-flex;
-  align-items: center;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface);
-  color: var(--ink);
-  text-decoration: none;
-  font-size: 12px;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.version-download-link:hover {
-  background: var(--hover-bg);
-}
-
-.approval-banner {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 12px 16px;
-  border-radius: 10px;
-  font-size: 13px;
-  line-height: 1.5;
-  margin-bottom: 20px;
-}
-.approval-banner svg {
-  flex-shrink: 0;
-}
-.approval-banner.pending {
-  background: #fef3c7;
-  color: #92400e;
-  border: 1px solid #fde68a;
-}
-.approval-banner.rejected {
-  background: #fee2e2;
-  color: #991b1b;
-  border: 1px solid #fecaca;
-}
-
-/* Custom Confirmation Dialog */
-.confirm-dialog-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 1000;
-  background: rgba(0, 0, 0, 0.5);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  backdrop-filter: blur(4px);
-  animation: fade-in 0.2s ease-out;
-}
-
-.confirm-dialog {
-  width: 100%;
-  max-width: 480px;
-  background: var(--surface, #fff);
-  border: 1px solid var(--line, rgba(0, 0, 0, 0.08));
-  border-radius: 16px;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.25);
-  overflow: hidden;
-  animation: dialog-in 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.confirm-dialog-header {
+.detail-hero {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 20px 24px 16px;
-  border-bottom: 1px solid var(--line, rgba(0, 0, 0, 0.08));
+  gap: 20px;
+  margin: 30px 0 18px;
 }
-
-.confirm-dialog-title-wrapper {
+.detail-heading {
+  display: flex;
+  align-items: center;
+  gap: 17px;
+  min-width: 0;
+}
+.detail-icon {
+  width: 64px;
+  height: 64px;
+  border-radius: 17px;
+}
+.detail-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.detail-title h1 {
+  font-size: 29px;
+  font-weight: 650;
+  letter-spacing: -1px;
+  line-height: 1.4;
+  margin: 0 0 6px;
+  overflow-wrap: anywhere;
+}
+.detail-byline {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+.detail-byline > span:not(.tiny-avatar) {
+  color: var(--ink-soft);
+}
+.detail-summary {
+  max-width: 850px;
+  color: var(--ink-soft);
+  font-size: 12px;
+  line-height: 1.9;
+  margin-bottom: 18px;
+}
+.detail-tags {
+  display: flex;
+  gap: 7px;
+  margin-bottom: 25px;
+}
+.detail-tags span {
+  font-size: 12px;
+  background: #f7f3fa;
+  color: var(--ink-soft);
+  padding: 3px 8px;
+  border-radius: 5px;
+}
+.detail-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 286px;
+  gap: 25px;
+  margin-top: 28px;
+}
+.detail-workspace {
+  align-self: start;
+}
+.detail-tabs {
+  display: flex;
+  gap: 27px;
+  padding: 0 24px;
+  border-bottom: 1px solid var(--line);
+}
+.detail-tabs button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  padding: 19px 0;
+  background: none;
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+.detail-tabs button.active {
+  color: var(--ink-soft);
+  border-bottom-color: #a58abb;
+}
+.detail-tabs button span {
+  padding: 0 5px;
+  font: 12px/1.6 var(--font-mono);
+  background: #f7f3fa;
+  border-radius: 4px;
+}
+.detail-content {
+  padding: 28px;
+  min-height: 350px;
+}
+.detail-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  position: sticky;
+  top: 94px;
+  align-self: start;
+}
+.download-panel > .download-facts:first-child {
+  margin-top: 0;
+}
+.old-version-notice button {
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  white-space: nowrap;
+}
+.download-panel {
+  display: flex;
+  flex-direction: column;
+}
+.download-panel label {
+  font-size: 12px;
+  color: var(--ink-soft);
+  margin-bottom: 7px;
+}
+.download-panel select {
+  width: 100%;
+  border: 1px solid #eae3f0;
+  border-radius: 7px;
+  background: white;
+  color: var(--ink-soft);
+  padding: 10px;
+  font: 12px var(--font-mono);
+}
+.download-facts {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 11px;
+  font-size: 12px;
+  color: var(--ink-soft);
+  margin: 21px 0 23px;
+}
+.download-facts strong {
+  font-weight: 400;
+  color: var(--ink-soft);
+  text-align: right;
+}
+.download-panel > p {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 5px;
+  color: var(--ink-soft);
+  font-size: 12px;
+  margin: 12px 0 0;
+}
+.version-tip {
+  display: flex;
+  gap: 11px;
+  padding: 19px 12px;
+  color: var(--ink-soft);
+}
+.version-tip > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.version-tip strong {
+  font-size: 12px;
+  font-weight: 550;
+}
+.version-tip p {
+  font-size: 12px;
+  color: var(--ink-soft);
+  line-height: 1.9;
+  margin: 7px 0;
+}
+.version-tip button {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--ink-soft);
+  border: 0;
+  background: none;
+  padding: 0;
+}
+.delete-skill {
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+  align-items: center;
+  color: var(--ink-soft);
+  background: none;
+  border: 0;
+  font-size: 12px;
+  padding: 10px;
+}
+.delete-skill:hover {
+  color: var(--ink-soft);
+}
+.versions-intro {
+  display: flex;
+  justify-content: space-between;
+  color: var(--ink-soft);
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 22px;
+  margin-bottom: 25px;
+  gap: 15px;
+}
+.versions-intro h2 {
+  font-size: 16px;
+  color: var(--ink-soft);
+  margin-bottom: 5px;
+  font-weight: 550;
+}
+.versions-intro p {
+  font-size: 12px;
+  color: var(--ink-soft);
+  margin: 0;
+}
+.release-item {
+  position: relative;
+  margin-left: 7px;
+  padding: 0 0 28px 25px;
+  border-left: 1px solid #e9e0f1;
+}
+.release-item:last-child {
+  padding-bottom: 8px;
+}
+.release-dot {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #dfd3e9;
+  outline: 5px solid white;
+  left: -4.5px;
+  top: 6px;
+}
+.release-item.selected .release-dot {
+  background: #ad90c3;
+}
+.release-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.release-heading h3 {
+  font: 600 14px var(--font-mono);
+  color: var(--ink-soft);
+  margin: 0;
+}
+.release-heading time {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+.release-changelog {
+  white-space: pre-wrap;
+  font-size: 12px;
+  color: var(--ink-soft);
+  margin: 14px 0;
+}
+.release-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.release-footer > span {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--ink-soft);
+  margin-right: auto;
+}
+.release-footer .button {
+  font-size: 12px;
+  min-height: 29px;
+  padding: 5px 9px;
+}
+.file-section-heading {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--ink-soft);
+  margin-bottom: 15px;
+}
+.detail-file {
   display: flex;
   align-items: center;
   gap: 10px;
+  background: white;
+  padding: 13px 10px;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  border-bottom: 1px solid #f1eaf6;
+  color: var(--ink-soft);
+  font-size: 12px;
 }
-
-.confirm-dialog-warning-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
+.detail-file:hover,
+.detail-file.active {
+  background: #fcf9fe;
+}
+.detail-file > span {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.detail-file small {
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+.file-preview {
+  margin-top: 20px;
+  border: 1px solid #eadff2;
   border-radius: 8px;
-  background: rgba(239, 68, 68, 0.12);
-  color: #ef4444;
+  overflow: hidden;
 }
-
-.confirm-dialog-header h3 {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 700;
-  color: var(--ink, #111);
-}
-
-.confirm-dialog-close {
+.file-preview-heading {
   display: flex;
   align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border: none;
-  background: transparent;
-  color: var(--ink-soft, #888);
-  cursor: pointer;
-  border-radius: 6px;
-  transition: background 0.15s, color 0.15s;
+  justify-content: space-between;
+  padding: 11px 15px;
+  background: #fbf6fe;
+  color: var(--ink-soft);
+  font-size: 12px;
 }
-
-.confirm-dialog-close:hover {
-  background: var(--hover-bg, #f3f3f3);
-  color: var(--ink, #111);
+.file-preview-heading button {
+  border: 0;
+  background: none;
+  color: var(--ink-soft);
 }
-
-.confirm-dialog-body {
-  padding: 20px 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.confirm-dialog-alert-text {
-  font-size: 14px;
-  line-height: 1.5;
-  color: var(--ink, #333);
+.file-preview pre {
+  padding: 18px;
+  max-height: 550px;
+  overflow: auto;
+  font: 12px/1.8 var(--font-mono);
+  color: var(--ink-soft);
   margin: 0;
 }
-
-.confirm-dialog-alert-text strong {
-  color: #ef4444;
-  font-weight: 600;
+.file-preview > p {
+  padding: 15px;
 }
-
-.confirm-dialog-warning-box {
-  background: var(--surface-muted, #f8f9fa);
+.dialog-mask {
+  position: fixed;
+  inset: 0;
+  background: #30213e55;
+  backdrop-filter: blur(5px);
+  z-index: 100;
+  padding: 25px;
+  display: grid;
+  place-items: center;
+}
+.dialog-panel {
+  background: white;
+  border-radius: 18px;
+  padding: 30px;
+  max-width: 430px;
+  box-shadow: 0 20px 90px #35214822;
+}
+.dialog-icon {
+  display: inline-flex;
+  padding: 13px;
   border-radius: 12px;
-  padding: 14px 18px;
-  border: 1px solid var(--line, rgba(0, 0, 0, 0.04));
+  background: #fff0f1;
+  color: var(--ink-soft);
 }
-
-.confirm-dialog-warning-box .warning-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--ink, #444);
-  margin: 0 0 8px 0;
+.dialog-panel h2 {
+  font-size: 21px;
+  margin: 20px 0 12px;
+  color: var(--ink-soft);
 }
-
-.confirm-dialog-warning-box ul {
-  margin: 0;
-  padding-left: 20px;
+.dialog-panel p {
+  font-size: 12px;
+  color: var(--ink-soft);
+  line-height: 1.9;
+}
+.dialog-actions {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.confirm-dialog-warning-box li {
-  font-size: 12.5px;
-  line-height: 1.5;
-  color: var(--ink-soft, #666);
-}
-
-.confirm-dialog-footer {
-  display: flex;
-  align-items: center;
   justify-content: flex-end;
-  gap: 12px;
-  padding: 16px 24px 20px;
-  border-top: 1px solid var(--line, rgba(0, 0, 0, 0.08));
+  gap: 9px;
+  margin-top: 25px;
 }
-
-.confirm-dialog-cancel {
-  height: 36px;
-  padding: 0 16px;
-  border: 1px solid var(--line, rgba(0, 0, 0, 0.12));
-  border-radius: 8px;
-  background: transparent;
-  color: var(--ink-soft, #555);
-  font-size: 13px;
-  font-weight: 500;
+@media (max-width: 850px) {
+  .detail-layout {
+    grid-template-columns: minmax(0, 1fr) 240px;
+    gap: 16px;
+  }
+  .detail-title h1 {
+    font-size: 24px;
+  }
+  .detail-icon {
+    width: 50px;
+    height: 50px;
+  }
+  .detail-content {
+    padding: 23px;
+  }
+}
+@media (max-width: 640px) {
+  .detail-hero {
+    align-items: flex-start;
+    flex-direction: column;
+    margin-top: 24px;
+  }
+  .detail-title h1 {
+    font-size: 23px;
+  }
+  .detail-layout {
+    grid-template-columns: 1fr;
+  }
+  .detail-sidebar {
+    position: static;
+    grid-row: 1;
+  }
+  .detail-sidebar .version-tip {
+    display: none;
+  }
+  .download-facts {
+    margin: 15px 0;
+  }
+  .detail-content {
+    padding: 20px;
+  }
+  .detail-tabs {
+    gap: 20px;
+    padding: 0 20px;
+  }
+  .detail-tabs button {
+    font-size: 12px;
+  }
+  .detail-heading {
+    gap: 12px;
+  }
+  .release-heading time {
+    width: 100%;
+    margin-left: 0;
+  }
+  .detail-page {
+    padding-bottom: 35px;
+  }
+}
+.versions-intro h2,
+.release-heading h3,
+.version-tip strong,
+.dialog-panel h2 {
+  color: var(--ink);
+}
+.version-tip button {
+  color: var(--accent);
+}
+.dialog-icon,
+.delete-skill:hover {
+  color: #c47777;
+}
+/* ---- security scan ---- */
+.safety-badge {
+  gap: 4px;
+  border: 0;
   cursor: pointer;
-  transition: background 0.15s, border-color 0.15s;
+  font: inherit;
+  font-size: 12px;
 }
-
-.confirm-dialog-cancel:hover {
-  background: var(--hover-bg, #f3f3f3);
-  border-color: var(--line-active, rgba(0, 0, 0, 0.2));
+.scan-summary {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 16px 18px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-muted);
+  color: var(--ink-soft);
 }
-
-.confirm-dialog-confirm {
-  height: 36px;
-  padding: 0 16px;
-  border: none;
-  border-radius: 8px;
-  background: #ef4444;
-  color: #fff;
-  font-size: 13px;
+.scan-summary.safe {
+  background: var(--status-success-bg);
+  color: var(--status-success-fg);
+}
+.scan-summary.warning {
+  background: var(--status-warning-bg);
+  color: var(--status-warning-fg);
+}
+.scan-summary.danger {
+  background: var(--status-error-bg);
+  color: var(--status-error-fg);
+}
+.scan-summary > div {
+  flex: 1;
+  min-width: 0;
+}
+.scan-summary h2 {
+  margin: 0 0 4px;
+  font-size: 15px;
+  font-weight: 650;
+}
+.scan-summary p {
+  margin: 0 0 4px;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+.scan-summary small {
+  font-size: 11px;
+  color: var(--ink-soft);
+}
+.scan-summary .button {
+  font-size: 12px;
+  min-height: 29px;
+  padding: 5px 9px;
+  gap: 5px;
+}
+.scan-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 14px 0;
+}
+.severity-pill {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
   font-weight: 600;
-  cursor: pointer;
-  transition: background 0.15s;
+  border-radius: 4px;
+  padding: 2px 7px;
+  white-space: nowrap;
+  background: var(--surface-muted);
+  color: var(--ink-soft);
+}
+.severity-pill.critical {
+  background: #c44747;
+  color: #fff;
+}
+.severity-pill.high {
+  background: var(--status-error-bg);
+  color: var(--status-error-fg);
+}
+.severity-pill.medium {
+  background: var(--status-warning-bg);
+  color: var(--status-warning-fg);
+}
+.scan-findings {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.scan-finding {
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.scan-finding-heading {
   display: flex;
   align-items: center;
-  justify-content: center;
-  box-shadow: 0 2px 4px rgba(239, 68, 68, 0.2);
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--ink);
 }
-
-.confirm-dialog-confirm:hover:not(:disabled) {
-  background: #dc2626;
+.scan-location {
+  margin-left: auto;
+  border: 0;
+  background: none;
+  padding: 0;
+  cursor: pointer;
+  color: var(--accent);
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
-
-.confirm-dialog-confirm:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
+.scan-finding pre {
+  margin: 8px 0 4px;
+  padding: 8px 10px;
+  background: var(--surface-muted);
+  border-radius: 6px;
+  font: 12px/1.5 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--ink);
 }
-
-@keyframes fade-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
+.scan-disclaimer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 16px 0 0;
+  font-size: 12px;
+  color: var(--ink-soft);
 }
-
-@keyframes dialog-in {
-  from { opacity: 0; transform: scale(0.96) translateY(8px); }
-  to { opacity: 1; transform: scale(1) translateY(0); }
+/* ---- version management ---- */
+.release-manage {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.release-manage .button,
+.release-footer .button {
+  gap: 5px;
+}
+.release-manage .button {
+  font-size: 12px;
+  min-height: 29px;
+  padding: 5px 9px;
+}
+.withdraw-button {
+  color: #985757;
+}
+.version-diff {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 12px;
+}
+.version-diff-title {
+  margin: 0 0 8px;
+  color: var(--ink);
+  font-weight: 600;
+}
+.version-diff ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+.version-diff li {
+  overflow-wrap: anywhere;
+}
+.version-diff small {
+  color: var(--ink-soft);
+}
+.diff-added {
+  color: var(--status-success-fg);
+}
+.diff-removed {
+  color: var(--status-error-fg);
+}
+.diff-modified {
+  color: var(--status-warning-fg);
+}
+@media (max-width: 640px) {
+  .scan-summary {
+    flex-wrap: wrap;
+  }
+  .release-footer {
+    flex-wrap: wrap;
+  }
 }
 </style>

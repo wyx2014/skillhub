@@ -2,7 +2,7 @@
 
 ## 目标
 
-把 PromptHub 的 skill 从单条 `content` 记录升级为“文件集合 + 版本”的模型，基础能力模仿 ClawHub：
+把 tpcoworkhub 的 skill 从单条 `content` 记录升级为“文件集合 + 版本”的模型，基础能力模仿 ClawHub：
 
 - 用户登录后管理自己的 skills。
 - 一个 skill 是一个目录/文件集合，根目录必须包含 `SKILL.md`，兼容 `skills.md`。
@@ -10,7 +10,9 @@
 - 每个 version 保存完整文件列表、文件内容、文件 hash 和 bundle fingerprint。
 - Web 支持上传目录/多文件、查看文件树、预览 `SKILL.md`、查看版本。
 
-不做：组织发布者、GitHub 同步、搜索排序、下载统计、安全扫描、AI 审核、安装遥测。这些等基础模型稳定后再加。
+不做：组织发布者、GitHub 同步、搜索排序、下载统计、AI 审核、安装遥测。这些等基础模型稳定后再加。
+
+已补充：版本撤回 / 回滚 / 对比，以及基于规则的版本级安全扫描，接口见 `API.md`「版本管理」「安全扫描」。
 
 ## 概念
 
@@ -157,13 +159,13 @@ CREATE TABLE skill_version_files (
 沿用：
 
 ```text
-POST /api/users/login
+POST /tpcoworkapi/users/login
 ```
 
 ### 我的 skills
 
 ```text
-GET /api/skills?pageNum=1&pageSize=20
+GET /tpcoworkapi/skills?pageNum=1&pageSize=20
 Authorization: Bearer <token>
 ```
 
@@ -172,7 +174,7 @@ Authorization: Bearer <token>
 ### skill 详情
 
 ```text
-GET /api/skills/{id}
+GET /tpcoworkapi/skills/{id}
 Authorization: Bearer <token>
 ```
 
@@ -187,7 +189,7 @@ Authorization: Bearer <token>
 基础版用 multipart：
 
 ```text
-POST /api/skills/publish
+POST /tpcoworkapi/skills/publish
 Authorization: Bearer <token>
 Content-Type: multipart/form-data
 ```
@@ -229,14 +231,14 @@ Content-Type: multipart/form-data
 ### 版本列表
 
 ```text
-GET /api/skills/{id}/versions
+GET /tpcoworkapi/skills/{id}/versions
 Authorization: Bearer <token>
 ```
 
 ### 文件内容
 
 ```text
-GET /api/skill-versions/{versionId}/files?path=SKILL.md
+GET /tpcoworkapi/skill-versions/{versionId}/files?path=SKILL.md
 Authorization: Bearer <token>
 ```
 
@@ -245,7 +247,7 @@ Authorization: Bearer <token>
 ### 删除 skill
 
 ```text
-DELETE /api/skills/{id}
+DELETE /tpcoworkapi/skills/{id}
 Authorization: Bearer <token>
 ```
 

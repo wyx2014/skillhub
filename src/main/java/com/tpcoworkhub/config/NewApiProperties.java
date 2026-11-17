@@ -1,0 +1,21 @@
+package com.tpcoworkhub.config;
+
+import lombok.Getter;
+import lombok.Setter;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.stereotype.Component;
+
+/** Server-only credentials. Bind immutable SkillHub user IDs to preallocated token IDs. */
+@Getter
+@Setter
+@Component
+@ConfigurationProperties(prefix = "tpcoworkhub.new-api")
+public class NewApiProperties {
+    private String apiUrl = "";
+    private String publicBaseUrl = "";
+    private String managementToken = "";
+    private int managementUserId;
+    private String bindingsJson = "{}";
+    private String defaultModel = "";
+    private int timeoutMs = 4000;
+}

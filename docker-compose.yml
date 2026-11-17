@@ -1,13 +1,11 @@
-version: '3.8'
-
 services:
   mysql:
     image: mysql:5.7
-    container_name: prompthub-mysql
+    container_name: tpcoworkhub-mysql
     restart: always
     environment:
       MYSQL_ROOT_PASSWORD: "123456"
-      MYSQL_DATABASE: "prompthub"
+      MYSQL_DATABASE: "tpcoworkhub"
       TZ: Asia/Shanghai
     ports:
       - "3306:3306"
@@ -25,13 +23,14 @@ services:
       retries: 10
       start_period: 30s
     networks:
-      - prompthub-net
+      - tpcoworkhub-net
 
   app:
+    image: tpcoworkhub-app:latest
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: prompthub-app
+    container_name: tpcoworkhub-app
     restart: always
     depends_on:
       mysql:
@@ -39,19 +38,32 @@ services:
     environment:
       DB_HOST: mysql
       DB_PORT: 3306
+      DB_DATABASE: ${DB_DATABASE:-tpcoworkhub}
       DB_USERNAME: root
       DB_PASSWORD: "123456"
-      PROMPTHUB_AUTH_SECRET: "prompthub-local-dev-secret"
+      TPCOWORKHUB_AUTH_SECRET: ${TPCOWORKHUB_AUTH_SECRET:-tpcoworkhub-local-dev-secret}
+      TPCOWORKHUB_AUTH_TTL_MS: ${TPCOWORKHUB_AUTH_TTL_MS:-604800000}
+      TPCOWORKHUB_AUTH_REFRESH_TTL_MS: ${TPCOWORKHUB_AUTH_REFRESH_TTL_MS:-2592000000}
+      TPCOWORKHUB_AUTH_CLIENT_ID: ${TPCOWORKHUB_AUTH_CLIENT_ID:-skillhub}
+      TPCOWORKHUB_AUTH_ISSUER: ${TPCOWORKHUB_AUTH_ISSUER:-skillhub}
+      TPCOWORKHUB_AUTH_LICENSE: ${TPCOWORKHUB_AUTH_LICENSE:-${TPCOWORKHUB_AUTH_ISSUER:-skillhub}}
       JAVA_OPTS: "-Xms256m -Xmx512m"
+      NEWAPI_API_URL: ${NEWAPI_API_URL:-}
+      NEWAPI_PUBLIC_BASE_URL: ${NEWAPI_PUBLIC_BASE_URL:-}
+      NEWAPI_MANAGEMENT_TOKEN: ${NEWAPI_MANAGEMENT_TOKEN:-}
+      NEWAPI_MANAGEMENT_USER_ID: ${NEWAPI_MANAGEMENT_USER_ID:-0}
+      NEWAPI_BINDINGS_JSON: ${NEWAPI_BINDINGS_JSON:-{}}
+      NEWAPI_DEFAULT_MODEL: ${NEWAPI_DEFAULT_MODEL:-}
+      NEWAPI_TIMEOUT_MS: ${NEWAPI_TIMEOUT_MS:-4000}
     ports:
       - "8080:8080"
     networks:
-      - prompthub-net
+      - tpcoworkhub-net
 
 volumes:
   mysql-data:
     driver: local
 
 networks:
-  prompthub-net:
+  tpcoworkhub-net:
     driver: bridge

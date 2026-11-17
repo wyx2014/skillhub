@@ -3,11 +3,21 @@ import HomeView from './views/HomeView.vue'
 import SkillDetailView from './views/SkillDetailView.vue'
 import PublishView from './views/PublishView.vue'
 import LoginView from './views/LoginView.vue'
+import DesktopAuthorizeView from './views/DesktopAuthorizeView.vue'
 import AdminReviewView from './views/AdminReviewView.vue'
+import { currentUser, checkAuth } from './lib/auth.ts'
 
 const router = createRouter({
-  history: createWebHistory(),
+  history: createWebHistory(import.meta.env.BASE_URL),
+  scrollBehavior(to, from, savedPosition) {
+    if (savedPosition) return { ...savedPosition, behavior: 'instant' }
+    // Filters update the query string in place; only page changes move the scroll position.
+    if (from.matched.length && to.path === from.path) return false
+    return to.hash ? { el: to.hash, top: window.innerWidth <= 640 ? 125 : 90 } : { top: 0, behavior: 'instant' }
+  },
   routes: [
+    // Plugin plaza is temporarily hidden; existing links return to the skill library.
+    { path: '/plugins/:pathMatch(.*)*', redirect: { name: 'home' } },
     {
       path: '/',
       name: 'home',
@@ -16,7 +26,8 @@ const router = createRouter({
     {
       path: '/skills/publish',
       name: 'publish',
-      component: PublishView
+      component: PublishView,
+      meta: { requiresAuth: true }
     },
     {
       path: '/login',
@@ -24,9 +35,15 @@ const router = createRouter({
       component: LoginView
     },
     {
+      path: '/desktop/authorize',
+      name: 'desktop-authorize',
+      component: DesktopAuthorizeView
+    },
+    {
       path: '/admin/review',
       name: 'admin-review',
-      component: AdminReviewView
+      component: AdminReviewView,
+      meta: { requiresAuth: true }
     },
     {
       path: '/:owner/skills/:slug',
@@ -34,6 +51,13 @@ const router = createRouter({
       component: SkillDetailView
     }
   ]
+})
+
+router.beforeEach(async (to) => {
+  if (!to.meta.requiresAuth) return true
+  if (!currentUser.value) await checkAuth()
+  if (!currentUser.value) return { name: 'login', query: { redirect: to.fullPath } }
+  return true
 })
 
 export default router

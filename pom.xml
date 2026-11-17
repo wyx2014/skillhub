@@ -11,12 +11,12 @@
         <relativePath/>
     </parent>
 
-    <groupId>com.prompthub</groupId>
-    <artifactId>prompthub</artifactId>
+    <groupId>com.tpcoworkhub</groupId>
+    <artifactId>tpcoworkhub</artifactId>
     <version>1.0.0</version>
     <packaging>jar</packaging>
-    <name>prompthub</name>
-    <description>PromptHub API Service</description>
+    <name>tpcoworkhub</name>
+    <description>tpcoworkhub API Service</description>
 
     <properties>
         <java.version>1.8</java.version>

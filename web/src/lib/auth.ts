@@ -1,11 +1,11 @@
 import { ref } from 'vue'
 
 export interface User {
-  _id: string;
-  username: string;
-  role: string;
-  name?: string;
-  email?: string;
+  _id: string
+  username: string
+  role: string
+  name?: string
+  email?: string
 }
 
 export const currentUser = ref<User | null>(null)
@@ -13,8 +13,8 @@ export const token = ref<string | null>(null)
 
 export const checkAuth = async () => {
   if (typeof localStorage === 'undefined') return
-  
-  const localToken = localStorage.getItem('prompthub.token')
+
+  const localToken = localStorage.getItem('tpcoworkhub.token')
   if (!localToken) {
     currentUser.value = null
     token.value = null
@@ -22,16 +22,21 @@ export const checkAuth = async () => {
   }
   token.value = localToken
   try {
-    const res = await fetch('/api/convex/query', {
+    const res = await fetch('/tpcoworkapi/convex/query', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Authorization': `Bearer ${localToken}`
+        Authorization: `Bearer ${localToken}`,
       },
-      body: JSON.stringify({ path: 'users:me', args: {} })
+      body: JSON.stringify({ path: 'users:me', args: {} }),
     })
     if (res.ok) {
-      const data = await res.json()
+      const body = await res.text()
+      const data = body ? JSON.parse(body) : null
+      if (!data) {
+        logout()
+        return
+      }
       currentUser.value = data
     } else if (res.status === 401 || res.status === 403) {
       logout()
@@ -44,8 +49,8 @@ export const checkAuth = async () => {
 
 export const logout = () => {
   if (typeof localStorage !== 'undefined') {
-    localStorage.removeItem('prompthub.token')
-    localStorage.removeItem('prompthub.user')
+    localStorage.removeItem('tpcoworkhub.token')
+    localStorage.removeItem('tpcoworkhub.user')
   }
   currentUser.value = null
   token.value = null

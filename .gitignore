@@ -1,3 +1,8 @@
 target/
 web/.env
 .DS_Store
+
+web/node_modules/
+web/dist/
+.env.production
+.env

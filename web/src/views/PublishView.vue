@@ -1,584 +1,695 @@
 <template>
-  <div class="publish-page">
-    <!-- 页面头部 -->
-    <div class="publish-hero">
-      <div class="publish-hero-inner">
-        <div class="publish-hero-icon">📦</div>
-        <div>
-          <h1 class="publish-hero-title">发布技能包</h1>
-          <p class="publish-hero-desc">上传包含技能资源的本地文件夹，至少需包含 <code>SKILL.md</code> 文件。</p>
-        </div>
-      </div>
+  <div class="publish-page page-container">
+    <nav class="breadcrumb">
+      <router-link to="/">{{ t('技能广场') }}</router-link><ChevronRight :size="12" /><span>{{
+        updating ? t('发布新版本') : t('发布 Skill')
+      }}</span>
+    </nav>
+    <div class="page-heading">
+      <span class="eyebrow">{{
+        updating ? 'EVERY VERSION TELLS A STORY' : 'GOOD SKILLS DESERVE TO BE SHARED'
+      }}</span>
+      <h1>{{ updating ? t('让你的 Skill，再进化一步。') : t('把你的拿手好戏，分享出来。') }}</h1>
+      <p>
+        {{
+          updating ? t('上传新的文件快照，历史版本会完整保留。') : t('上传技能文件夹，为你的专业能力找到更多可能。')
+        }}
+      </p>
     </div>
-
-    <!-- 未登录提示 -->
-    <div v-if="!currentUser" class="publish-auth-notice">
-      <span>请先登录才能发布技能包。</span>
-      <router-link to="/login">去登录</router-link>
+    <div v-if="!currentUser" class="notice">
+      <LogIn :size="16" /><span>{{ t('登录后，即可发布与管理你的 Skills。') }}</span
+      ><router-link :to="{ name: 'login', query: { redirect: route.fullPath } }"
+        >{{ t('前往登录') }} <ArrowUpRight :size="12"
+      /></router-link>
     </div>
-
-    <form @submit.prevent="publishSkill" class="publish-form">
-      <div class="publish-layout">
-
-        <!-- 左侧：基本信息 -->
-        <div class="publish-card">
-          <h2 class="publish-section-title">基本信息</h2>
-
-          <div class="field">
-            <label class="field-label">技能标识符 <span class="required">*</span></label>
-            <input
-              v-model="slug"
-              type="text"
-              class="field-input"
-              placeholder="例：text-summarizer"
-              required
-              pattern="^[a-z0-9]+(?:-[a-z0-9]+)*$"
-            />
-            <span class="field-hint">仅支持小写字母、数字和连字符，不含空格。</span>
-          </div>
-
-          <div class="field">
-            <label class="field-label">显示名称 <span class="required">*</span></label>
-            <input
-              v-model="displayName"
-              type="text"
-              class="field-input"
-              placeholder="例：文本摘要器"
-              required
-            />
-          </div>
-
-          <div class="field">
-            <label class="field-label">版本号 <span class="required">*</span></label>
-            <input
-              v-model="version"
-              type="text"
-              class="field-input"
-              placeholder="例：1.0.0"
-              required
-            />
-          </div>
-
-          <div class="field">
-            <label class="field-label">简介</label>
-            <textarea
-              v-model="summary"
-              class="field-input field-textarea"
-              placeholder="简要描述此技能包的功能..."
-              rows="3"
-            />
-          </div>
-
-          <div class="field">
-            <label class="field-label">更新日志</label>
-            <textarea
-              v-model="changelog"
-              class="field-input field-textarea"
-              placeholder="本版本的变更内容..."
-              rows="2"
-            />
-          </div>
-
-          <label class="field-checkbox">
-            <input v-model="acceptLicense" type="checkbox" id="license-accept" required />
-            <span>我同意以 MIT-0 协议发布此技能包。</span>
-          </label>
-        </div>
-
-        <!-- 右侧：文件上传 -->
-        <div class="publish-card">
-          <h2 class="publish-section-title">上传文件夹</h2>
-
-          <div
-            class="dropzone"
-            :class="{ 'dropzone--active': isDragging, 'dropzone--has-files': filesList.length > 0 }"
-            @dragover.prevent="isDragging = true"
-            @dragleave.prevent="isDragging = false"
-            @drop.prevent="handleDrop"
-            @click="triggerFileInput"
-          >
-            <input
-              ref="fileInput"
-              type="file"
-              style="display:none"
-              webkitdirectory
-              directory
-              multiple
-              @change="handleFileSelect"
-            />
-            <div class="dropzone-icon">{{ filesList.length > 0 ? '✅' : '📁' }}</div>
-            <div class="dropzone-text">
-              <strong>{{ filesList.length > 0 ? `已选择 ${filesList.length} 个文件` : '拖拽文件夹到此处' }}</strong>
-              <span>{{ filesList.length > 0 ? '点击重新选择' : '或点击此处从磁盘选择文件夹' }}</span>
+    <div v-if="loadingExisting" class="center-state">
+      <div class="spinner" />
+      <p>{{ t('正在读取当前版本…') }}</p>
+    </div>
+    <div v-else-if="initialError" class="empty-panel" role="alert">
+      <PackageSearch :size="32" />
+      <h3>{{ t(initialError) }}</h3>
+      <router-link to="/" class="button button-outline">{{ t('返回技能广场') }}</router-link>
+    </div>
+    <form v-else @submit.prevent="publish" class="publish-form">
+      <div class="publish-columns">
+        <div class="publish-upload-column">
+          <section class="panel">
+            <h2 class="panel-heading"><FolderOpen :size="17" /> {{ t('技能文件') }}<span>01</span></h2>
+            <div class="panel-body">
+              <input ref="fileInput" type="file" webkitdirectory multiple hidden @change="selectFolder" />
+              <div
+                class="upload-dropzone"
+                :class="{ dragging }"
+                @dragover.prevent="dragging = true"
+                @dragleave.prevent="dragging = false"
+                @drop.prevent="dropFolder"
+              >
+                <span class="upload-icon"><UploadCloud :size="31" :stroke-width="1.3" /></span
+                ><strong>{{
+                  collecting
+                    ? t('正在读取文件夹…')
+                    : files.length
+                      ? t('已选择 {value0} 个文件', { value0: files.length })
+                      : t('把你的 Skill 文件夹拖到这里')
+                }}</strong>
+                <p>{{ t('包含 SKILL.md，以及需要的脚本和参考资料。我们会读取其中的名称和简介，帮你填好表单。') }}</p>
+                <button
+                  type="button"
+                  class="button button-outline"
+                  :disabled="collecting || publishing"
+                  @click="fileInput?.click()"
+                >
+                  <FolderPlus :size="14" />{{ files.length ? t('重新选择文件夹') : t('选择文件夹') }}</button
+                ><small>{{ t('最多 200 个文本文件 · 单文件 1 MB · 合计 10 MB') }}</small>
+              </div>
+              <div v-if="fileError" class="notice error upload-notice" role="alert">{{ t(fileError) }}</div>
+              <div v-if="files.length && !hasSkillMd" class="notice warning upload-notice">
+                <Info :size="15" />{{ t('根目录缺少 SKILL.md，请检查上传文件夹。') }}
+              </div>
+              <div v-if="files.length" class="upload-files">
+                <div class="upload-files-heading">
+                  <span>{{ t('{count} 个文件', { count: files.length }) }} · {{ formatBytes(totalSize) }}</span
+                  ><button type="button" @click="clearFiles">{{ t('清空') }}</button>
+                </div>
+                <div class="upload-file-list">
+                  <div v-for="(entry, index) in files" :key="entry.path" class="upload-file">
+                    <FileText :size="14" /><span>{{ entry.path }}</span
+                    ><small>{{ formatBytes(entry.file.size) }}</small
+                    ><button type="button" :aria-label="t('移除 {value0}', { value0: entry.path })" @click="removeFile(index)">
+                      <X :size="12" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+          <div class="publish-guide">
+            <GitBranch :size="19" />
+            <div>
+              <strong>{{ t('发布一次，留下一次进化。') }}</strong>
+              <p>{{ t('每个版本独立保存说明文档和文件。发布后需要经过审核，通过后大家就能发现和下载你的 Skill。') }}</p>
+              <p v-if="hidesLiveSkill" class="publish-guide-warning">
+                {{ t('注意：发布新版本后，这个 Skill 会在审核期间暂时从技能广场下架，通过后恢复公开。') }}
+              </p>
             </div>
           </div>
-
-          <!-- 缺少 SKILL.md 警告 -->
-          <div v-if="filesList.length > 0 && !hasSkillMd" class="warn-banner">
-            ⚠️ 未检测到 <strong>SKILL.md</strong> 文件，该文件为必需项。
-          </div>
-
-          <!-- 文件列表 -->
-          <div v-if="filesList.length > 0" class="files-section">
-            <div class="files-header">
-              <span class="files-count">共 {{ filesList.length }} 个文件</span>
-              <button type="button" class="btn-clear" @click="clearFiles">清空</button>
-            </div>
-            <ul class="files-list">
-              <li v-for="(f, idx) in filesList" :key="f.name + idx" class="file-row">
-                <span class="file-icon">📄</span>
-                <span class="file-name">{{ f.webkitRelativePath || f.name }}</span>
-                <span class="file-size">{{ formatBytes(f.size) }}</span>
-                <button type="button" class="file-remove" @click="removeFile(idx)">✕</button>
-              </li>
-            </ul>
-          </div>
         </div>
-
+        <section class="panel">
+          <h2 class="panel-heading">
+            <Blocks :size="17" />{{ updating ? t('版本信息') : t('基本信息') }}<span>02</span>
+          </h2>
+          <div class="panel-body publish-fields">
+            <label class="field"
+              ><span>{{ t('技能名称') }} <b>*</b></span
+              ><input
+                v-model="displayName"
+                maxlength="128"
+                :placeholder="t('例如：让代码审查更高效的助手')"
+                required /></label
+            ><label class="field"
+              ><span>{{ t('技能标识符') }} <b>*</b></span
+              ><input
+                v-model="slug"
+                :readonly="updating"
+                maxlength="128"
+                pattern="[a-z0-9]+(-[a-z0-9]+)*"
+                :placeholder="t('例如：code-review-assistant')"
+                required
+              /><small>{{
+                updating ? t('新版本沿用当前技能标识符。') : t('使用小写字母、数字和连字符，作为技能的唯一地址。')
+              }}</small></label
+            >
+            <div class="field-row">
+              <label class="field"
+                ><span>{{ t('版本号') }} <b>*</b></span
+                ><input
+                  v-model="version"
+                  maxlength="64"
+                  pattern="(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+                  placeholder="1.0.0"
+                  required
+                /><small>{{
+                  latestVersion
+                    ? t('当前最新版本 v{value0}，请使用更高的版本号。', { value0: latestVersion })
+                    : t('使用 主版本.次版本.修订号，如 1.0.0。')
+                }}</small></label
+              ><label class="field"
+                ><span>{{ t('技能分类') }} <b>*</b></span
+                ><select v-model="category" required>
+                  <option value="" disabled>{{ t('请选择分类') }}</option>
+                  <option
+                    v-for="cat in categories.filter((c) => c.id !== 'all')"
+                    :key="cat.id"
+                    :value="cat.id"
+                  >
+                    {{ t(cat.label) }}
+                  </option>
+                </select></label
+              >
+            </div>
+            <label class="field"
+              ><span>{{ t('技能简介') }}</span
+              ><textarea
+                v-model="summary"
+                rows="3"
+                maxlength="512"
+                :placeholder="t('这个 Skill 可以做什么？适合在什么场景使用？')"
+              /><small>{{ summary.length }}/512 · {{ t('留空时从 SKILL.md 提取') }}</small></label
+            ><label class="field"
+              ><span>{{ t('更新日志') }} <b v-if="updating">*</b></span
+              ><textarea
+                v-model="changelog"
+                rows="3"
+                maxlength="512"
+                :placeholder="updating ? t('这次更新带来了什么改进？') : t('介绍你的第一个版本…')"
+                :required="updating"
+              /><small>{{ t('告诉使用者这个版本新增或改进了什么。') }}</small></label
+            ><label class="field"
+              ><span>{{ t('标签') }}</span
+              ><input v-model="tags" maxlength="128" :placeholder="t('例如：代码审查, 效率, 自动化')" /><small
+                >{{ t('使用逗号分隔，方便其他人发现你的 Skill。') }}</small
+              ></label
+            >
+          </div>
+        </section>
       </div>
-
-      <!-- 底部操作栏 -->
-      <div class="publish-footer">
-        <router-link to="/" class="btn-cancel">取消</router-link>
-        <button
-          type="submit"
-          class="btn-publish"
-          :disabled="publishing || filesList.length === 0 || !hasSkillMd || !acceptLicense || !currentUser"
+      <div v-if="publishError" class="notice error" role="alert">{{ t(publishError) }}</div>
+      <div class="publish-bottom">
+        <label class="publish-license"
+          ><input v-model="acceptLicense" type="checkbox" required /><span
+            >{{ t('我同意以 MIT-0 协议分享此技能，并确认拥有发布权限。') }}</span
+          ></label
         >
-          <span v-if="publishing">
-            <span class="publish-spinner"></span>
-            发布中，请稍候...
-          </span>
-          <span v-else>🚀 发布技能包</span>
-        </button>
+        <div>
+          <span v-if="publishHint" class="publish-hint" role="status">{{ t(publishHint) }}</span>
+          <router-link to="/" class="button button-ghost">{{ t('取消') }}</router-link
+          ><button
+            type="submit"
+            class="button button-purple"
+            :disabled="
+              publishing ||
+              collecting ||
+              !currentUser ||
+              !hasSkillMd ||
+              !files.length ||
+              !acceptLicense ||
+              !!fileError
+            "
+          >
+            <span v-if="publishing" class="mini-spinner" /><Upload :size="14" v-else />{{
+              publishing ? t(progress) : updating ? t('发布新版本') : t('发布 Skill')
+            }}<ArrowUpRight v-if="!publishing" :size="14" />
+          </button>
+        </div>
       </div>
     </form>
   </div>
 </template>
-
 <script setup lang="ts">
-import { ref, computed } from 'vue'
-import { useRouter } from 'vue-router'
-import { currentUser } from '../lib/auth'
-
-const router = useRouter()
-
-const slug = ref('')
-const displayName = ref('')
-const version = ref('1.0.0')
-const summary = ref('')
-const changelog = ref('初始版本')
-const acceptLicense = ref(false)
-const isDragging = ref(false)
-const publishing = ref(false)
+import { t } from '../lib/i18n'
+import { ref, computed, onMounted } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import {
+  ArrowUpRight,
+  Blocks,
+  ChevronRight,
+  FileText,
+  FolderOpen,
+  FolderPlus,
+  GitBranch,
+  Info,
+  LogIn,
+  PackageSearch,
+  Upload,
+  UploadCloud,
+  X,
+} from 'lucide-vue-next'
+import { currentUser, checkAuth } from '../lib/auth'
+import { api, categories, formatBytes, nextVersion, semverPattern, type SkillItem } from '../lib/api'
+import { parseSkillMeta, slugify } from '../lib/skill-file'
+const route = useRoute(),
+  router = useRouter()
+const updating = computed(() => typeof route.query.slug === 'string' && typeof route.query.owner === 'string')
+const slug = ref(''),
+  displayName = ref(''),
+  summary = ref(''),
+  version = ref('1.0.0'),
+  latestVersion = ref(''),
+  changelog = ref(''),
+  category = ref(''),
+  tags = ref(''),
+  hidesLiveSkill = ref(false)
+const loadingExisting = ref(false),
+  initialError = ref(''),
+  publishError = ref(''),
+  fileError = ref(''),
+  acceptLicense = ref(false),
+  publishing = ref(false),
+  progress = ref(''),
+  dragging = ref(false),
+  collecting = ref(false)
 const fileInput = ref<HTMLInputElement | null>(null)
-const filesList = ref<File[]>([])
-
-const hasSkillMd = computed(() =>
-  filesList.value.some(f => {
-    const name = f.name.toLowerCase()
-    return name === 'skill.md' || name === 'skills.md'
-  })
-)
-
-const triggerFileInput = () => fileInput.value?.click()
-
-const handleFileSelect = (e: Event) => {
-  const target = e.target as HTMLInputElement
-  if (target.files) addFiles(Array.from(target.files))
+interface UploadEntry {
+  file: File
+  path: string
 }
-
-const handleDrop = (e: DragEvent) => {
-  isDragging.value = false
-  if (e.dataTransfer?.files) addFiles(Array.from(e.dataTransfer.files))
-}
-
-const addFiles = (files: File[]) => {
-  const valid = files.filter(f => !f.name.startsWith('.'))
-  filesList.value = [...filesList.value, ...valid]
-  if (valid.length > 0 && !slug.value) {
-    const relativePath = valid[0].webkitRelativePath
-    if (relativePath && relativePath.includes('/')) {
-      const folderName = relativePath.split('/')[0]
-      slug.value = folderName.toLowerCase().replace(/[^a-z0-9]+/g, '-')
-      displayName.value = folderName.replace(/[-_]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase())
-    }
+interface DirectoryEntry {
+  name: string
+  isFile: boolean
+  isDirectory: boolean
+  file: (success: (file: File) => void, error: (error: Error) => void) => void
+  createReader: () => {
+    readEntries: (success: (entries: DirectoryEntry[]) => void, error: (error: Error) => void) => void
   }
 }
-
-const removeFile = (idx: number) => filesList.value.splice(idx, 1)
-const clearFiles = () => { filesList.value = [] }
-
-const hashFile = async (file: File): Promise<string> => {
-  const buffer = await file.arrayBuffer()
-  const hash = await crypto.subtle.digest('SHA-256', new Uint8Array(buffer))
-  return Array.from(new Uint8Array(hash)).map(b => b.toString(16).padStart(2, '0')).join('')
+const files = ref<UploadEntry[]>([])
+const totalSize = computed(() => files.value.reduce((sum, entry) => sum + entry.file.size, 0))
+const skillMd = computed(() => files.value.find((entry) => /^(skill|skills)\.md$/i.test(entry.path)))
+const hasSkillMd = computed(() => !!skillMd.value)
+const publishHint = computed(() => {
+  if (publishing.value) return ''
+  if (!currentUser.value) return '登录后才能发布'
+  if (!files.value.length) return '请先选择技能文件夹'
+  if (fileError.value) return '请先解决文件问题'
+  if (!hasSkillMd.value) return '根目录需要包含 SKILL.md'
+  if (!acceptLicense.value) return '勾选协议后即可发布'
+  return ''
+})
+onMounted(async () => {
+  if (!updating.value) return
+  loadingExisting.value = true
+  try {
+    if (!currentUser.value) await checkAuth()
+    if (!currentUser.value) return
+    if (currentUser.value.username !== route.query.owner) throw new Error('仅技能作者可以发布新版本。')
+    const item = await api<SkillItem | null>('query', 'skills:getBySlug', {
+      slug: route.query.slug,
+      ownerHandle: route.query.owner,
+    })
+    if (!item) throw new Error('没有找到这个技能。')
+    slug.value = item.skill.slug
+    displayName.value = item.skill.displayName
+    summary.value = item.skill.summary || ''
+    category.value = item.skill.categories?.[0] || 'general'
+    tags.value = item.skill.tags?.join(', ') || ''
+    latestVersion.value = item.latestVersion?.version || item.skill.version || ''
+    version.value = nextVersion(latestVersion.value)
+    hidesLiveSkill.value = item.skill.approvalStatus === 'approved'
+  } catch (e) {
+    initialError.value = e instanceof Error ? e.message : '读取当前版本失败'
+  } finally {
+    loadingExisting.value = false
+  }
+})
+function clearFiles() {
+  files.value = []
+  fileError.value = ''
 }
-
-const publishSkill = async () => {
-  if (filesList.value.length === 0 || !hasSkillMd.value) return
-  if (!currentUser.value) { alert('请先登录！'); return }
-
+function setFiles(entries: UploadEntry[]) {
+  fileError.value = ''
+  const unique = new Map(
+    entries
+      .filter(
+        (entry) =>
+          !entry.path
+            .split('/')
+            .some((part) => part.startsWith('.') || ['node_modules', '__pycache__'].includes(part)),
+      )
+      .map((entry) => [entry.path, entry]),
+  )
+  files.value = [...unique.values()].sort((a, b) => a.path.localeCompare(b.path))
+  checkFileLimits()
+  void fillFromSkillMd()
+}
+function checkFileLimits() {
+  fileError.value = ''
+  if (files.value.length > 200) fileError.value = '文件数量超过 200 个，请精简后重新选择。'
+  else if (totalSize.value > 10 * 1024 * 1024) fileError.value = '文件合计超过 10 MB，请精简后重新选择。'
+  else if (files.value.some((entry) => entry.file.size > 1024 * 1024))
+    fileError.value = '存在超过 1 MB 的文件，请精简后重新选择。'
+}
+function removeFile(index: number) {
+  files.value.splice(index, 1)
+  checkFileLimits()
+}
+// Values we filled in stay replaceable; anything the author typed is left alone.
+let filledName = '',
+  filledSlug = ''
+function fillIdentity(name?: string) {
+  if (updating.value || !name) return
+  const nextSlug = slugify(name)
+  if (nextSlug && (!slug.value || slug.value === filledSlug)) slug.value = filledSlug = nextSlug
+  if (!displayName.value || displayName.value === filledName) displayName.value = filledName = name
+}
+function inferName(folder?: string) {
+  fillIdentity(folder?.replace(/[-_]+/g, ' '))
+}
+async function fillFromSkillMd() {
+  const entry = skillMd.value
+  if (!entry) return
+  const meta = parseSkillMeta(await entry.file.text().catch(() => ''))
+  fillIdentity(meta.name)
+  if (!summary.value && meta.description) summary.value = meta.description.slice(0, 512)
+}
+function selectFolder(event: Event) {
+  const selected = Array.from((event.target as HTMLInputElement).files || [])
+  inferName(selected[0]?.webkitRelativePath.split('/')[0])
+  setFiles(
+    selected.map((file) => ({
+      file,
+      path: file.webkitRelativePath.split('/').slice(1).join('/') || file.name,
+    })),
+  )
+  ;(event.target as HTMLInputElement).value = ''
+}
+async function readEntry(entry: DirectoryEntry, prefix = ''): Promise<UploadEntry[]> {
+  if (entry.name.startsWith('.') || ['node_modules', '__pycache__'].includes(entry.name)) return []
+  const path = prefix + entry.name
+  if (entry.isFile)
+    return [{ file: await new Promise<File>((resolve, reject) => entry.file(resolve, reject)), path }]
+  const reader = entry.createReader(),
+    children: DirectoryEntry[] = []
+  while (true) {
+    const batch = await new Promise<DirectoryEntry[]>((resolve, reject) =>
+      reader.readEntries(resolve, reject),
+    )
+    if (!batch.length) break
+    children.push(...batch)
+  }
+  const results: UploadEntry[] = []
+  for (const child of children) results.push(...(await readEntry(child, `${path}/`)))
+  return results
+}
+async function dropFolder(event: DragEvent) {
+  dragging.value = false
+  if (!event.dataTransfer || publishing.value) return
+  const entries = Array.from(event.dataTransfer.items)
+    .map((item) => item.webkitGetAsEntry() as unknown as DirectoryEntry | null)
+    .filter((entry): entry is DirectoryEntry => !!entry)
+  const fallbackFiles = Array.from(event.dataTransfer.files)
+  collecting.value = true
+  try {
+    if (!entries.length) {
+      setFiles(fallbackFiles.map((file) => ({ file, path: file.name })))
+      return
+    }
+    const result: UploadEntry[] = []
+    for (const entry of entries) {
+      const nested = await readEntry(entry)
+      if (entries.length === 1 && entry.isDirectory) {
+        inferName(entry.name)
+        result.push(...nested.map((file) => ({ ...file, path: file.path.slice(entry.name.length + 1) })))
+      } else result.push(...nested)
+    }
+    setFiles(result)
+  } catch {
+    fileError.value = '无法读取文件夹，请点击选择文件夹重试。'
+  } finally {
+    collecting.value = false
+  }
+}
+async function publish() {
+  if (!currentUser.value || !hasSkillMd.value || !acceptLicense.value || publishing.value) return
+  publishError.value = ''
+  if (!semverPattern.test(version.value)) {
+    publishError.value = '版本号格式应为 1.0.0，不允许前导零。'
+    return
+  }
   publishing.value = true
   try {
-    const uploadUrlRes = await fetch('/api/convex/mutation', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path: 'uploads:generateUploadUrl', args: {} })
-    })
-    if (!uploadUrlRes.ok) throw new Error('获取上传地址失败')
-    const uploadUrlBody = await uploadUrlRes.json()
-    const uploadUrl = uploadUrlBody.url || uploadUrlBody
-
-    const uploadedFilesMeta = []
-    for (const file of filesList.value) {
-      let path = file.webkitRelativePath || file.name
-      const parts = path.split('/')
-      if (parts.length > 1) path = parts.slice(1).join('/')
-
-      const res = await fetch(uploadUrl, {
+    const uploaded: { path: string; storageId: string; contentType: string }[] = []
+    const { url } = await api<{ url: string }>('mutation', 'uploads:generateUploadUrl')
+    for (const [index, entry] of files.value.entries()) {
+      progress.value = `上传文件 ${index + 1}/${files.value.length}`
+      const response = await fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': file.type || 'application/octet-stream' },
-        body: file
+        headers: { 'Content-Type': entry.file.type || 'text/plain' },
+        body: entry.file,
       })
-      if (!res.ok) throw new Error(`上传失败：${file.name}`)
-      const uploadBody = await res.json()
-      uploadedFilesMeta.push({
-        path,
-        size: file.size,
-        storageId: uploadBody.storageId,
-        sha256: await hashFile(file),
-        contentType: file.type || 'text/plain'
+      const body = await response.json()
+      if (!response.ok) throw new Error(body.error || `上传失败：${entry.path}`)
+      uploaded.push({
+        path: entry.path,
+        storageId: body.storageId,
+        contentType: entry.file.type || 'text/plain',
       })
     }
-
-    const publishRes = await fetch('/api/convex/action', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${localStorage.getItem('prompthub.token') || ''}`
-      },
-      body: JSON.stringify({
-        path: 'skills:publishVersion',
-        args: {
-          ownerHandle: currentUser.value.username,
-          slug: slug.value,
-          displayName: displayName.value,
-          version: version.value,
-          changelog: changelog.value,
-          acceptLicenseTerms: true,
-          tags: ['latest'],
-          files: uploadedFilesMeta
-        }
-      })
+    progress.value = '保存版本…'
+    await api('action', 'skills:publishVersion', {
+      ownerHandle: currentUser.value.username,
+      slug: slug.value,
+      displayName: displayName.value,
+      summary: summary.value,
+      category: category.value,
+      version: version.value,
+      changelog: changelog.value,
+      tags: tags.value
+        .split(/[,，]/)
+        .map((tag) => tag.trim())
+        .filter(Boolean),
+      acceptLicenseTerms: true,
+      files: uploaded,
     })
-
-    if (publishRes.ok) {
-      await publishRes.json()
-      router.push({ name: 'skill-detail', params: { owner: currentUser.value.username, slug: slug.value } })
-    } else {
-      throw new Error(await publishRes.text() || '发布失败')
-    }
-  } catch (err: any) {
-    console.error(err)
-    alert(err.message || '发布过程中出现错误，请重试。')
+    await router.push({
+      name: 'skill-detail',
+      params: { owner: currentUser.value.username, slug: slug.value },
+      query: { version: version.value },
+    })
+  } catch (e) {
+    publishError.value = e instanceof Error ? e.message : '发布失败，请稍后重试。'
   } finally {
     publishing.value = false
   }
 }
-
-const formatBytes = (bytes: number) => {
-  if (bytes === 0) return '0 B'
-  const k = 1024
-  const sizes = ['B', 'KB', 'MB']
-  const i = Math.floor(Math.log(bytes) / Math.log(k))
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i]
-}
 </script>
-
 <style scoped>
 .publish-page {
-  max-width: 1060px;
-  margin: 0 auto;
-  padding: 32px 24px 80px;
-  display: flex;
-  flex-direction: column;
-  gap: 28px;
+  max-width: 1110px;
+  padding-bottom: 65px;
 }
-
-/* Hero */
-.publish-hero {
-  padding-bottom: 20px;
-  border-bottom: 1px solid var(--line);
+.page-heading {
+  padding-top: 12px;
+  padding-bottom: 29px;
 }
-.publish-hero-inner {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-}
-.publish-hero-icon {
-  font-size: 2.4rem;
-  line-height: 1;
-  flex-shrink: 0;
-}
-.publish-hero-title {
-  margin: 0 0 4px;
-  font-size: 1.75rem;
-  font-weight: 800;
-  color: var(--ink);
-  letter-spacing: -0.02em;
-}
-.publish-hero-desc {
-  margin: 0;
-  font-size: 14px;
-  color: var(--ink-soft);
-  line-height: 1.6;
-}
-.publish-hero-desc code {
-  font-family: var(--font-mono);
-  background: color-mix(in srgb, var(--ink) 6%, transparent);
-  padding: 1px 5px;
-  border-radius: 4px;
-  font-size: 13px;
-}
-
-/* Auth notice */
-.publish-auth-notice {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  color: var(--ink);
-  padding: 12px 16px;
-  border-radius: 8px;
-  font-size: 14px;
-  font-weight: 500;
-}
-.publish-auth-notice a {
-  color: var(--ink);
-  font-weight: 800;
-}
-
-/* Layout */
-.publish-layout {
+.publish-columns {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 20px;
+  grid-template-columns: 1fr 1.1fr;
+  gap: 24px;
 }
-@media (max-width: 860px) {
-  .publish-layout { grid-template-columns: 1fr; }
-}
-
-/* Card */
-.publish-card {
-  background: var(--surface, #fff);
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  padding: 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
-.publish-section-title {
-  margin: 0 0 4px;
-  font-size: 15px;
-  font-weight: 700;
-  color: var(--ink);
-}
-
-/* Fields */
-.field {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-.field-label {
+.panel-heading {
+  margin: 0;
   font-size: 13px;
-  font-weight: 600;
-  color: var(--ink);
 }
-.required { color: var(--accent); }
-.field-input {
-  width: 100%;
-  padding: 9px 12px;
-  font-size: 14px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--bg-soft, #f9f9f9);
-  color: var(--ink);
-  outline: none;
-  transition: border-color 0.15s, box-shadow 0.15s;
-  box-sizing: border-box;
-  font-family: inherit;
+.panel-heading > span {
+  margin-left: auto;
+  font: 12px var(--font-mono);
+  color: var(--ink-soft);
 }
-.field-input:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.1);
+.publish-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
 }
-.field-textarea {
-  resize: vertical;
-  line-height: 1.5;
+.field b {
+  color: var(--ink-soft);
+  font-size: 12px;
 }
-.field-hint {
+.field input[readonly] {
+  background: #f8f5fa;
+  color: var(--ink-soft);
+}
+.publish-upload-column {
+  min-width: 0;
+}
+.upload-dropzone {
+  border: 1px dashed #dcd1e9;
+  border-radius: 10px;
+  background: #fcfafe;
+  min-height: 275px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 25px 13px;
+  transition: background 0.2s;
+}
+.upload-dropzone.dragging {
+  background: #f3e9fc;
+  border-color: #ad89ca;
+}
+.upload-icon {
+  display: grid;
+  place-items: center;
+  width: 65px;
+  height: 65px;
+  background: #f2ebf9;
+  color: var(--ink-soft);
+  border-radius: 17px;
+  margin-bottom: 17px;
+}
+.upload-dropzone strong {
+  font-size: 13px;
+  color: var(--ink-soft);
+  font-weight: 550;
+}
+.upload-dropzone p {
+  font-size: 12px;
+  color: var(--ink-soft);
+  margin: 9px 0 18px;
+}
+.upload-dropzone small {
+  font-size: 12px;
+  color: var(--ink-soft);
+  margin-top: 18px;
+}
+.upload-dropzone .button {
   font-size: 12px;
   color: var(--ink-soft);
 }
-.field-checkbox {
-  display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  font-size: 13px;
-  color: var(--ink-soft);
-  cursor: pointer;
-  line-height: 1.5;
+.upload-files {
+  margin-top: 22px;
 }
-.field-checkbox input { margin-top: 2px; flex-shrink: 0; accent-color: var(--accent); }
-
-/* Dropzone */
-.dropzone {
-  border: 2px dashed var(--line);
-  border-radius: 12px;
-  padding: 36px 24px;
-  text-align: center;
-  cursor: pointer;
-  transition: border-color 0.2s, background 0.2s;
+.upload-files-heading {
   display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: 10px;
-  background: var(--bg-soft, #f9f9f9);
+  justify-content: space-between;
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: var(--ink-soft);
 }
-.dropzone:hover, .dropzone--active {
-  border-color: var(--accent);
-  background: rgba(220, 38, 38, 0.04);
+.upload-files-heading button {
+  border: 0;
+  background: none;
+  color: var(--ink-soft);
+  font-size: 12px;
 }
-.dropzone--has-files {
-  border-style: solid;
-  border-color: color-mix(in srgb, var(--ink) 20%, transparent);
+.upload-file-list {
+  max-height: 360px;
+  overflow-y: auto;
 }
-.dropzone-icon { font-size: 2.2rem; line-height: 1; }
-.dropzone-text {
+.upload-file {
   display: flex;
-  flex-direction: column;
-  gap: 3px;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 0;
+  color: var(--ink-soft);
+  border-bottom: 1px solid #f1eaf7;
 }
-.dropzone-text strong { font-size: 14px; color: var(--ink); font-weight: 600; }
-.dropzone-text span { font-size: 13px; color: var(--ink-soft); }
-
-/* Warning */
-.warn-banner {
-  background: rgba(220, 38, 38, 0.06);
-  border: 1px solid rgba(220, 38, 38, 0.25);
-  color: var(--accent);
-  padding: 10px 14px;
-  border-radius: 8px;
-  font-size: 13px;
+.upload-file > span {
+  flex: 1;
+  overflow-wrap: anywhere;
+  font-size: 12px;
 }
-
-/* Files list */
-.files-section { display: flex; flex-direction: column; gap: 8px; }
-.files-header {
+.upload-file small {
+  font: 12px var(--font-mono);
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+.upload-file button {
+  border: 0;
+  background: none;
+  color: var(--ink-soft);
+  padding: 3px;
+}
+.upload-notice {
+  margin-top: 15px;
+  margin-bottom: 0;
+  font-size: 12px;
+}
+.publish-guide {
+  display: flex;
+  gap: 12px;
+  padding: 23px 10px;
+  color: var(--ink-soft);
+}
+.publish-guide > svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+.publish-guide strong {
+  font-size: 12px;
+  font-weight: 500;
+}
+.publish-guide p {
+  font-size: 12px;
+  color: var(--ink-soft);
+  line-height: 2;
+  margin: 8px 0 0;
+}
+.publish-bottom {
+  margin-top: 26px;
+  border-top: 1px solid var(--line);
+  padding-top: 24px;
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 20px;
 }
-.files-count { font-size: 13px; font-weight: 600; color: var(--ink-soft); }
-.btn-clear {
-  background: none;
-  border: none;
-  color: var(--accent);
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  padding: 0;
-}
-.files-list {
-  list-style: none;
-  margin: 0;
-  padding: 6px;
-  max-height: 220px;
-  overflow-y: auto;
+.publish-license {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--bg-soft, #f9f9f9);
-}
-.file-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 8px;
-  border-radius: 6px;
-  font-size: 12.5px;
-}
-.file-row:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); }
-.file-icon { font-size: 13px; flex-shrink: 0; }
-.file-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-family: var(--font-mono); }
-.file-size { color: var(--ink-soft); flex-shrink: 0; }
-.file-remove {
-  background: none;
-  border: none;
-  color: var(--ink-soft);
-  cursor: pointer;
-  font-size: 11px;
-  padding: 2px 4px;
-  border-radius: 4px;
-  flex-shrink: 0;
-}
-.file-remove:hover { color: var(--accent); background: rgba(220, 38, 38, 0.08); }
-
-/* Footer */
-.publish-footer {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 12px;
-  padding-top: 4px;
-}
-.btn-cancel {
-  display: inline-flex;
-  align-items: center;
-  height: 40px;
-  padding: 0 20px;
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--ink-soft);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  text-decoration: none;
-  background: transparent;
-  transition: background 0.15s, color 0.15s;
-}
-.btn-cancel:hover { background: color-mix(in srgb, var(--ink) 5%, transparent); color: var(--ink); }
-.btn-publish {
-  display: inline-flex;
   align-items: center;
   gap: 8px;
-  height: 40px;
-  padding: 0 24px;
-  font-size: 14px;
-  font-weight: 600;
-  color: #fff;
-  background: var(--accent);
-  border: none;
-  border-radius: 8px;
+  color: var(--ink-soft);
+  font-size: 12px;
   cursor: pointer;
-  transition: opacity 0.15s, transform 0.1s;
 }
-.btn-publish:hover:not(:disabled) { opacity: 0.88; transform: translateY(-1px); }
-.btn-publish:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
-.publish-spinner {
-  display: inline-block;
-  width: 14px;
-  height: 14px;
-  border: 2px solid rgba(255,255,255,0.35);
-  border-top-color: #fff;
+.publish-license input {
+  accent-color: var(--accent);
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+.publish-hint {
+  align-self: center;
+  margin-right: 6px;
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+.publish-guide-warning {
+  margin-top: 8px;
+  color: var(--status-warning-fg);
+}
+.publish-bottom > div {
+  display: flex;
+  gap: 14px;
+}
+.publish-bottom .button {
+  font-size: 12px;
+}
+.mini-spinner {
+  width: 13px;
+  height: 13px;
+  border: 1px solid #ffffff66;
+  border-top-color: white;
   border-radius: 50%;
-  animation: spin 0.7s linear infinite;
+  animation: spin 0.8s linear infinite;
 }
-@keyframes spin { to { transform: rotate(360deg); } }
+.publish-form > .notice {
+  margin-top: 20px;
+}
+@media (max-width: 800px) {
+  .publish-columns {
+    grid-template-columns: 1fr;
+    gap: 20px;
+  }
+  .publish-bottom {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .publish-bottom > div {
+    align-self: flex-end;
+  }
+  .page-heading h1 {
+    font-size: 26px;
+  }
+}
+.upload-dropzone strong {
+  color: var(--ink);
+}
+.upload-icon,
+.field b {
+  color: var(--accent);
+}
 </style>

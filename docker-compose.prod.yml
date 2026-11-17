@@ -1,0 +1,87 @@
+services:
+  mysql:
+    image: mysql:5.7
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${TPCOWORKHUB_DB_PASSWORD:?set TPCOWORKHUB_DB_PASSWORD}
+      MYSQL_DATABASE: tpcoworkhub
+      TPCOWORKHUB_ADMIN_PASSWORD: ${TPCOWORKHUB_ADMIN_PASSWORD:?set TPCOWORKHUB_ADMIN_PASSWORD}
+      TZ: Asia/Shanghai
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./docker/mysql/init.sql:/docker-entrypoint-initdb.d/10-schema.sql:ro
+      - ./deploy/mysql-init-admin.sh:/docker-entrypoint-initdb.d/20-admin.sh:ro
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-authentication-plugin=mysql_native_password
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -u root -p$${MYSQL_ROOT_PASSWORD} --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    networks:
+      - backend
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      DB_HOST: mysql
+      DB_PORT: 3306
+      DB_DATABASE: ${DB_DATABASE:-tpcoworkhub}
+      DB_USERNAME: root
+      DB_PASSWORD: ${TPCOWORKHUB_DB_PASSWORD:?set TPCOWORKHUB_DB_PASSWORD}
+      TPCOWORKHUB_AUTH_SECRET: ${TPCOWORKHUB_AUTH_SECRET:?set TPCOWORKHUB_AUTH_SECRET}
+      TPCOWORKHUB_AUTH_TTL_MS: ${TPCOWORKHUB_AUTH_TTL_MS:-604800000}
+      TPCOWORKHUB_AUTH_REFRESH_TTL_MS: ${TPCOWORKHUB_AUTH_REFRESH_TTL_MS:-2592000000}
+      TPCOWORKHUB_AUTH_CLIENT_ID: ${TPCOWORKHUB_AUTH_CLIENT_ID:-skillhub}
+      TPCOWORKHUB_AUTH_ISSUER: ${TPCOWORKHUB_AUTH_ISSUER:-skillhub}
+      TPCOWORKHUB_AUTH_LICENSE: ${TPCOWORKHUB_AUTH_LICENSE:-${TPCOWORKHUB_AUTH_ISSUER:-skillhub}}
+      JAVA_OPTS: ${JAVA_OPTS:--Xms256m -Xmx512m}
+      NEWAPI_API_URL: ${NEWAPI_API_URL:-}
+      NEWAPI_PUBLIC_BASE_URL: ${NEWAPI_PUBLIC_BASE_URL:-}
+      NEWAPI_MANAGEMENT_TOKEN: ${NEWAPI_MANAGEMENT_TOKEN:-}
+      NEWAPI_MANAGEMENT_USER_ID: ${NEWAPI_MANAGEMENT_USER_ID:-0}
+      NEWAPI_BINDINGS_JSON: ${NEWAPI_BINDINGS_JSON:-{}}
+      NEWAPI_DEFAULT_MODEL: ${NEWAPI_DEFAULT_MODEL:-}
+      NEWAPI_TIMEOUT_MS: ${NEWAPI_TIMEOUT_MS:-4000}
+    expose:
+      - "8080"
+    networks:
+      - backend
+      - edge
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - app
+    environment:
+      TPCOWORKHUB_DOMAIN: ${TPCOWORKHUB_DOMAIN:?set TPCOWORKHUB_DOMAIN}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      - edge
+
+volumes:
+  mysql-data:
+  caddy-data:
+  caddy-config:
+
+networks:
+  backend:
+    internal: true
+  edge:
