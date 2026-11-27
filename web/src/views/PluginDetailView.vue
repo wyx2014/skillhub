@@ -56,7 +56,7 @@ import { ArrowLeft, ArrowUpRight, BookOpen, Braces, Check, ChevronRight, CircleC
 import PluginIcon from '../components/PluginIcon.vue'
 import { formatCount, formatDate } from '../lib/api'
 import { t } from '../lib/i18n'
-import { copyPluginText, pluginArchive, pluginCategoryLabel, pluginCoordinate, pluginInstallable, pluginInstallPrompt, pluginPath, pluginRepository, pluginRequest, renderPluginReadme, type Plugin } from '../lib/plugins'
+import { copyPluginText, pluginApiBase, pluginArchive, pluginCategoryLabel, pluginCoordinate, pluginInstallable, pluginInstallPrompt, pluginPath, pluginRepository, pluginRequest, renderPluginReadme, type Plugin } from '../lib/plugins'
 
 const route = useRoute()
 const plugin = ref<Plugin | null>(null)
@@ -73,7 +73,7 @@ const installError = ref('')
 const request = new AbortController()
 let readmeRequest: AbortController | undefined
 let copyTimer: ReturnType<typeof setTimeout> | undefined
-const endpoint = pluginPath(String(route.params.owner), String(route.params.name)).slice('/tpcoworkapi/plugins'.length)
+const endpoint = pluginPath(String(route.params.owner), String(route.params.name)).slice(pluginApiBase.length)
 const backHref = computed(() => typeof route.query.from === 'string' && (route.query.from === '/plugins' || route.query.from.startsWith('/plugins?')) ? route.query.from : '/plugins')
 const displayName = computed(() => typeof plugin.value?.manifest?.displayName === 'string' ? plugin.value.manifest.displayName : plugin.value?.name)
 const version = computed(() => typeof plugin.value?.manifest?.version === 'string' ? plugin.value.manifest.version.replace(/^v/, '') : '')

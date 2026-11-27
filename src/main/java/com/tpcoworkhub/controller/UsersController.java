@@ -2,6 +2,7 @@ package com.tpcoworkhub.controller;
 
 import com.tpcoworkhub.auth.AuthUser;
 import com.tpcoworkhub.auth.LoginResponse;
+import com.tpcoworkhub.auth.LoginPasswordEncryption;
 import com.tpcoworkhub.auth.TokenService;
 import com.tpcoworkhub.common.Result;
 import com.tpcoworkhub.entity.Users;
@@ -11,6 +12,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -30,8 +32,21 @@ public class UsersController {
     }
 
     @PostMapping("/login")
-    public Result<LoginResponse> login(@RequestBody LoginRequest request) {
-        Users user = usersService.login(request.getUsername(), request.getPasswordHash());
+    public Result<LoginResponse> login(@RequestBody LoginRequest request,
+            @RequestHeader(value = "Authorization", required = false) String authorization) {
+        String password = request.getPasswordHash();
+        // Existing desktop clients without Basic authentication retain their original login contract.
+        if (authorization != null && authorization.regionMatches(true, 0, "Basic ", 0, 6)) {
+            if (!LoginPasswordEncryption.BASIC_AUTH.equals(authorization)) {
+                return Result.error(401, "用户名或密码错误");
+            }
+            try {
+                password = LoginPasswordEncryption.decrypt(password);
+            } catch (IllegalArgumentException e) {
+                return Result.error(401, "用户名或密码错误");
+            }
+        }
+        Users user = usersService.login(request.getUsername(), password);
         if (user != null) {
             return Result.success(tokenService.issueSession(user));
         }

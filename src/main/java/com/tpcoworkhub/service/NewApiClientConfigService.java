@@ -9,14 +9,18 @@ import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.web.server.ResponseStatusException;
+import org.springframework.web.util.UriUtils;
 
 import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 
 @Service
 public class NewApiClientConfigService {
+    private static final int TOKEN_SEARCH_PAGE_SIZE = 100;
+    private static final int MAX_TOKEN_SEARCH_RESULTS = 1000;
     private final NewApiProperties settings;
     private final JsonNode bindings;
     private final RestTemplate http;
@@ -47,13 +51,15 @@ public class NewApiClientConfigService {
         result.setUserId(user.getId());
         if (settings.getApiUrl().isEmpty() || settings.getPublicBaseUrl().isEmpty()) return result;
 
-        // A username supplied by the client never participates in the lookup.
         JsonNode binding = bindings.path(user.getId());
-        JsonNode tokenId = binding.isObject() ? binding.path("tokenId") : binding;
-        if (!tokenId.isIntegralNumber() || !tokenId.canConvertToInt() || tokenId.intValue() <= 0) {
-            result.setQuotaStatus("not_assigned");
-            return result;
+        boolean explicitBinding = !binding.isMissingNode();
+        JsonNode boundId = binding.isObject() ? binding.path("tokenId") : binding;
+        if (explicitBinding && !positiveId(boundId)) {
+            return notAssigned(result, "invalid_binding");
         }
+        // Only the username attached to the authenticated SkillHub account can select a token.
+        String username = user.getUsername();
+        if (username == null || username.trim().isEmpty()) return notAssigned(result, "missing_username");
         int ownerId = binding.isObject() ? binding.path("userId").asInt(settings.getManagementUserId()) : settings.getManagementUserId();
         String management = binding.isObject() ? binding.path("managementToken").asText(settings.getManagementToken()) : settings.getManagementToken();
         if (ownerId <= 0 || management.trim().isEmpty()) return result;
@@ -64,14 +70,21 @@ public class NewApiClientConfigService {
             HttpHeaders headers = new HttpHeaders();
             headers.setBearerAuth(management.trim());
             headers.set("New-Api-User", String.valueOf(ownerId));
-            JsonNode token = request(internal + "/api/token/" + tokenId.intValue(), HttpMethod.GET, headers).path("data");
-            // The management PAT can read only its owner's tokens. Enforce the fixed binding and owner,
-            // and require the administrator's token label to match the current Hub username.
-            if (token.path("id").asInt() != tokenId.intValue()
-                    || token.path("user_id").asInt() != ownerId
-                    || !user.getUsername().equals(token.path("name").asText())) {
-                result.setQuotaStatus("not_assigned");
-                return result;
+            JsonNode token;
+            if (explicitBinding) {
+                token = request(internal + "/api/token/" + boundId.intValue(), HttpMethod.GET, headers).path("data");
+            } else {
+                List<JsonNode> matches = matchingTokens(internal, headers, username);
+                if (matches.isEmpty()) return notAssigned(result, "token_name_not_found");
+                if (matches.size() != 1) return notAssigned(result, "token_name_ambiguous");
+                token = matches.get(0);
+            }
+            JsonNode tokenId = token.path("id");
+            JsonNode tokenOwner = token.path("user_id");
+            if (!positiveId(tokenId) || (explicitBinding && tokenId.intValue() != boundId.intValue())
+                    || !positiveId(tokenOwner) || tokenOwner.intValue() != ownerId
+                    || !username.equals(token.path("name").textValue())) {
+                return notAssigned(result, "token_mismatch");
             }
             int status = token.path("status").asInt();
             long expiry = token.path("expired_time").asLong(0);
@@ -116,6 +129,44 @@ public class NewApiClientConfigService {
         } catch (Exception error) {
             // Upstream bodies and exception messages can contain usable credentials; never echo or log them.
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Model configuration is unavailable");
+        }
+    }
+
+    private static boolean positiveId(JsonNode id) {
+        return id.isIntegralNumber() && id.canConvertToInt() && id.intValue() > 0;
+    }
+
+    private static ClientModelConfiguration notAssigned(ClientModelConfiguration result, String reason) {
+        result.setQuotaStatus("not_assigned");
+        result.setAssignmentReason(reason);
+        return result;
+    }
+
+    private List<JsonNode> matchingTokens(String internal, HttpHeaders headers, String username) {
+        String keyword = UriUtils.encode(username, StandardCharsets.UTF_8);
+        String search = internal + "/api/token/search?keyword=" + keyword + "&size=" + TOKEN_SEARCH_PAGE_SIZE;
+        List<JsonNode> matches = new ArrayList<>(2);
+        int total = -1;
+        int seen = 0;
+        for (int page = 1; ; page++) {
+            JsonNode data = request(search + "&p=" + page, HttpMethod.GET, headers).path("data");
+            JsonNode items = data.path("items");
+            JsonNode totalNode = data.path("total");
+            int pageTotal = totalNode.isIntegralNumber() && totalNode.canConvertToInt() ? totalNode.intValue() : -1;
+            if (pageTotal < 0 || pageTotal > MAX_TOKEN_SEARCH_RESULTS || (total >= 0 && total != pageTotal) || !items.isArray()
+                    || items.size() != Math.min(TOKEN_SEARCH_PAGE_SIZE, pageTotal - seen)) {
+                throw new IllegalStateException("Incomplete New API token search");
+            }
+            total = pageTotal;
+            for (JsonNode item : items) {
+                // Search also matches display labels and supports wildcard patterns.
+                if (username.equals(item.path("name").textValue())) {
+                    matches.add(item);
+                    if (matches.size() == 2) return matches;
+                }
+            }
+            seen += items.size();
+            if (seen == total) return matches;
         }
     }
 

@@ -1,6 +1,8 @@
 # 技能站 Web 构建阶段
 FROM node:20-alpine AS web-builder
 WORKDIR /web
+ARG VITE_API_GATEWAY_PREFIX=/tpcoworkapi
+ENV VITE_API_GATEWAY_PREFIX=${VITE_API_GATEWAY_PREFIX}
 COPY web/package*.json ./
 RUN npm install --legacy-peer-deps
 COPY web .

@@ -80,14 +80,20 @@ API 说明见 [API.md](API.md)。TP Cowork 系统浏览器授权流程见 [桌�
 
 ## 登录后下发 New API 模型配置
 
-桌面端携带现有 SkillHub Bearer 登录凭证请求 `GET /tpcoworkapi/client-config`（兼容 `/api/v1/client-config`）。服务端按当前账号的固定用户 ID 查绑定，通过 New API 的受限管理接口取得专用密钥，再用该密钥查询可用模型；返回 `userId`、`baseURL`、`apiKey`、`models`、`defaultModel`、`quotaStatus`。响应禁止缓存。对话由桌面直接请求 New API，SkillHub 不代理模型流量。
+桌面端携带 SkillHub 登录凭证请求 `GET /tpcoworkapi/client-config`（兼容 `/api/v1/client-config`）。服务端先读取当前账号的显式绑定。没有显式绑定时，使用已认证的 SkillHub 用户名在默认 New API 集成账号下查找唯一同名令牌。服务端验证令牌归属及状态后读取个人密钥，再查询模型列表。响应包含 `userId`、`baseURL`、`apiKey`、`models`、`defaultModel` 和 `quotaStatus`，并禁止缓存。桌面对话直连 New API。
 
 部署参数见 `.env.production.example`。`NEWAPI_API_URL` 是服务端可达的网关根地址（包括 `/modelgw`，不含 `/v1`），`NEWAPI_PUBLIC_BASE_URL` 是桌面可达的模型地址（包括 `/modelgw/v1`）。管理 PAT 仅需 `api_key:read` 和 `api_key:reveal`，保存在服务端，不能填模型 `sk-` 密钥。生产使用 HTTPS。
 
-`NEWAPI_BINDINGS_JSON` 以不可变 SkillHub 用户 ID 为键，值为预分配的 New API 令牌 ID。共用集成账户时用 `{"hub-user-id":21}`，并设置该账户的 `NEWAPI_MANAGEMENT_TOKEN`、`NEWAPI_MANAGEMENT_USER_ID`；每个用户使用独立 New API 账户时用 `{"hub-user-id":{"userId":7,"tokenId":21,"managementToken":"<该账户受限 PAT>"}}`。每张令牌的名称还须与当前 SkillHub 用户名一致，改名后需要管理员同步更新；不会按客户端传入的用户名搜索或自动取第一张卡。
+共用集成账号时，统一设置 `NEWAPI_MANAGEMENT_USER_ID` 和 `NEWAPI_MANAGEMENT_TOKEN`，`NEWAPI_BINDINGS_JSON` 可保留为 `{}`。开通用户时，在该 New API 账号下新建令牌，把表单的「名称」填成 SkillHub 用户名。使用独立 New API 账号时，可按 SkillHub 用户 ID 指定显式绑定，例如 `{"hub-user-id":{"userId":7,"tokenId":21,"managementToken":"<该账号的管理 PAT>"}}`。同一集成账号下已有的 `{"hub-user-id":21}` 也可继续使用。
 
-没有绑定、令牌禁用/过期、余额耗尽或没有可用对话模型时不下发密钥；上游访问失败返回 502，不返回共享密钥。网关仍负责每次模型请求的权限、有效期与额度检查。退出桌面会移除本机托管模型，但已分发的 New API Key 是独立凭证；账号离职、停用或密钥泄露时，管理员还须在 New API 撤销对应令牌。
+令牌未找到、重名或显式绑定无效时，接口返回 `not_assigned`，并通过 `assignmentReason` 区分原因。令牌禁用、过期、余额耗尽或模型列表为空时，接口也不会下发密钥。上游访问失败返回 502。New API 的搜索和取 Key 请求受网关限流配置约束。网关继续对每次模型请求检查权限、有效期与额度。退出桌面会移除本机托管模型。账号离职、停用或密钥泄露时，在 New API 撤销对应令牌。
 
 认证与授权参考 [OWASP ASVS 5.0.0](https://asvs.owasp.org/)、[Authentication Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html)、[Session Management Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)。回归覆盖登录凭证验签/过期/类型、用户归属、冒名参数、失败时不发卡和退出后的延迟响应。2026-11-17 本地验证：65 项 Java 测试通过；真实 wangyb 登录取得 4 个 Step 模型，桌面 Host 直接请求 New API 完成流式回复，退出后移除个人模型；未登录和伪造身份请求被拒绝。
 
 现有 SkillHub 登录仍沿用 `passwordHash` 等值比对，本次未改造密码存储或加入服务端令牌撤销；这次接入验证不代表整个认证系统通过 ASVS 审计。当前本地已按部署者选择开启 New API 自用模式，使未单独定价的模型可用；正式收费部署需另行配置价格。
+
+## 模型兜底
+
+管理员登录 SkillHub 后，在导航栏打开「模型兜底」。填写备用供应商的 HTTPS API 地址和密钥，点击「获取可用模型」，勾选要提供给桌面的聊天模型并选择默认模型后保存。SkillHub 使用供应商的 OpenAI 兼容模型列表接口，已保存的地址可以使用原密钥刷新。平时保持开关关闭。New API 不可用时开启并保存，SkillHub 会向已登录的桌面下发备用配置，并通过自身转发聊天请求，无需访问 New API。关闭后，桌面恢复正常的个人模型配置。
+
+新版桌面每 30 秒查询开关变化，登录时也会读取当前配置。备用供应商的密钥加密保存在 SkillHub，桌面收到的是仅用于兜底聊天的 15 分钟凭证。修改配置或切换开关时，之前签发的凭证立即停止受理新请求。更换供应商地址时需重新填写密钥。

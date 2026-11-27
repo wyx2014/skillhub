@@ -3,7 +3,7 @@
     <section class="login-story">
       <span class="eyebrow">YOUR NEXT SUPERPOWER STARTS HERE</span>
       <h1>{{ t('好用的技能，') }}<br />{{ t('让每一天') }}<br /><span>{{ t('多一点可能。') }}</span></h1>
-      <p>{{ t('加入 tpcoworkhub，与创作者一起') }}<br />{{ t('发现、分享与复用专业能力。') }}</p>
+      <p>{{ t('加入 TP CoWork，与创作者一起') }}<br />{{ t('发现、分享与复用专业能力。') }}</p>
       <div class="login-illustration" aria-hidden="true">
         <span class="login-piece piece-one">✳</span><span class="login-piece piece-two">↗</span
         ><span class="login-piece piece-three">⌘</span
@@ -12,7 +12,7 @@
     </section>
     <section class="login-form-area">
       <form class="login-panel" @submit.prevent="handleLogin">
-        <span class="eyebrow">WELCOME TO TPCOWORKHUB</span>
+        <span class="eyebrow">WELCOME TO TP COWORK</span>
         <h2>{{ t('欢迎回来') }}<span>{{ t('。') }}</span></h2>
         <p class="login-description">{{ t('登录，开启你的下一段创造。') }}</p>
         <label class="field"
@@ -35,7 +35,7 @@
         /></label>
         <p v-if="error" class="notice error" role="alert">{{ t(error) }}</p>
         <button type="submit" class="button button-purple login-submit" :disabled="loading">
-          {{ loading ? t('正在登录…') : t('登录 tpcoworkhub') }}<span aria-hidden="true">↗</span></button
+          {{ loading ? t('正在登录…') : t('登录 TP CoWork') }}<span aria-hidden="true">↗</span></button
         ><p class="login-account-hint">{{ t('还没有账号？请联系管理员开通。') }}</p>
         <router-link to="/" class="login-back">{{ t('← 先去技能广场逛逛') }}</router-link>
       </form>
@@ -48,6 +48,8 @@ import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useRoute } from 'vue-router'
 import { checkAuth } from '../lib/auth'
+import { apiUrl } from '../lib/api-url'
+import { encryptLoginPassword, LOGIN_BASIC_AUTH } from '../lib/login-encryption'
 
 const router = useRouter()
 const route = useRoute()
@@ -60,10 +62,10 @@ const handleLogin = async () => {
   error.value = ''
   loading.value = true
   try {
-    const res = await fetch('/tpcoworkapi/users/login', {
+    const res = await fetch(apiUrl('/tpcoworkapi/users/login'), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: username.value, passwordHash: password.value }),
+      headers: { 'Content-Type': 'application/json', Authorization: LOGIN_BASIC_AUTH },
+      body: JSON.stringify({ username: username.value.trim(), passwordHash: encryptLoginPassword(password.value) }),
     })
     const body = await res.json()
     if (!res.ok || body.code !== 200) throw new Error(body.message || '登录失败')

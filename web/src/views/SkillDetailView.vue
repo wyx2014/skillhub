@@ -399,6 +399,7 @@ import {
   Undo2,
 } from 'lucide-vue-next'
 import { currentUser } from '../lib/auth'
+import { apiUrl } from '../lib/api-url'
 import {
   api,
   categoryLabel,
@@ -669,7 +670,7 @@ async function download(version: SkillVersion) {
   try {
     const token = localStorage.getItem('tpcoworkhub.token')
     const params = new URLSearchParams({ versionId: version._id, name: item.value?.skill.slug || 'skill' })
-    const response = await fetch(`/tpcoworkapi/convex/skill-version-download?${params}`, {
+    const response = await fetch(apiUrl(`/tpcoworkapi/convex/skill-version-download?${params}`), {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     })
     if (!response.ok) throw new Error('下载失败，请稍后重试。')

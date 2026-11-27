@@ -5,6 +5,8 @@ import PublishView from './views/PublishView.vue'
 import LoginView from './views/LoginView.vue'
 import DesktopAuthorizeView from './views/DesktopAuthorizeView.vue'
 import AdminReviewView from './views/AdminReviewView.vue'
+import AdminLayout from './views/admin/AdminLayout.vue'
+import FeedbackView from './views/admin/FeedbackView.vue'
 import { currentUser, checkAuth } from './lib/auth.ts'
 
 const router = createRouter({
@@ -40,10 +42,17 @@ const router = createRouter({
       component: DesktopAuthorizeView
     },
     {
-      path: '/admin/review',
-      name: 'admin-review',
-      component: AdminReviewView,
-      meta: { requiresAuth: true }
+      path: '/admin',
+      component: AdminLayout,
+      meta: { requiresAuth: true, requiresAdmin: true },
+      children: [
+        { path: '', name: 'admin', redirect: { name: 'admin-issues' } },
+        { path: 'online-users', name: 'admin-online-users', component: () => import('./views/admin/OnlineStudyRoomView.vue') },
+        { path: 'issues', name: 'admin-issues', component: FeedbackView, props: { type: 'issue' } },
+        { path: 'feature-requests', name: 'admin-features', component: FeedbackView, props: { type: 'feature' } },
+        { path: 'review', name: 'admin-review', component: AdminReviewView },
+        { path: 'model-fallback', name: 'admin-model-fallback', component: () => import('./views/ModelFallbackView.vue') },
+      ],
     },
     {
       path: '/:owner/skills/:slug',
@@ -57,6 +66,7 @@ router.beforeEach(async (to) => {
   if (!to.meta.requiresAuth) return true
   if (!currentUser.value) await checkAuth()
   if (!currentUser.value) return { name: 'login', query: { redirect: to.fullPath } }
+  if (to.meta.requiresAdmin && currentUser.value.role !== 'admin') return { name: 'home' }
   return true
 })
 

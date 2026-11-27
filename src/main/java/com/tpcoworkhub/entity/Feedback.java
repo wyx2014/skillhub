@@ -14,9 +14,21 @@ public class Feedback {
 
     private String username;
 
+    private String userId;
+
+    private String feedbackType;
+
+    private String status;
+
     private String content;
 
+    private String solution;
+
+    private String contact;
+
     private String imagesJson;
+
+    private String logArchive;
 
     private Long includeLogs;
 

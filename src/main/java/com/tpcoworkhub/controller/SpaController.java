@@ -6,9 +6,34 @@ import org.springframework.web.bind.annotation.GetMapping;
 @Controller
 public class SpaController {
     @GetMapping({
+            "/tp-cowork",
+            "/tp-cowork/",
+            "/tp-cowork/login",
+            "/tp-cowork/desktop/authorize",
+            "/tp-cowork/admin",
+            "/tp-cowork/admin/issues",
+            "/tp-cowork/admin/feature-requests",
+            "/tp-cowork/admin/review",
+            "/tp-cowork/admin/model-fallback",
+            "/tp-cowork/admin/online-users",
+            "/tp-cowork/skills/publish",
+            "/tp-cowork/plugins",
+            "/tp-cowork/plugins/{owner}/{name}",
+            "/tp-cowork/{owner}/skills/{slug}"
+    })
+    public String prefixedApp() {
+        return "forward:/index.html";
+    }
+
+    @GetMapping({
             "/login",
             "/desktop/authorize",
+            "/admin",
+            "/admin/issues",
+            "/admin/feature-requests",
             "/admin/review",
+            "/admin/model-fallback",
+            "/admin/online-users",
             "/skills/publish",
             "/plugins",
             "/plugins/{owner}/{name}",

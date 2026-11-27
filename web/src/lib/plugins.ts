@@ -1,4 +1,5 @@
 import MarkdownIt from 'markdown-it'
+import { apiUrl } from './api-url.ts'
 import { t } from './i18n.ts'
 
 export interface PluginCategory { key: string; displayName: string }
@@ -28,7 +29,7 @@ export interface PluginPage { items: Plugin[]; total: number; page: number; page
 export interface PluginFilters { q: string; category: string; sort: 'stars' | 'updated' }
 // Preserve loaded pages when returning from a detail, without growing an unbounded catalog in memory.
 export const pluginListCache = new Map<string, { result: PluginPage; savedAt: number }>()
-export const pluginApiBase = '/tpcoworkapi/plugins'
+export const pluginApiBase = apiUrl('/tpcoworkapi/plugins')
 export const pluginPath = (owner: string, name: string) => `${pluginApiBase}/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`
 export const pluginCoordinate = (plugin: Plugin) => `${plugin.owner}/${plugin.name}`
 export const pluginInstallable = (plugin: Plugin) => plugin.installability === 'verified' && !plugin.banned

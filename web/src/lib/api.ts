@@ -1,4 +1,5 @@
 import { ref } from 'vue'
+import { apiUrl } from './api-url.ts'
 import { locale, t } from './i18n.ts'
 
 export interface SkillFile {
@@ -97,7 +98,7 @@ export async function api<T>(
   args: Record<string, unknown> = {},
 ): Promise<T> {
   const token = localStorage.getItem('tpcoworkhub.token')
-  const response = await fetch(`/tpcoworkapi/convex/${kind}`, {
+  const response = await fetch(apiUrl(`/tpcoworkapi/convex/${kind}`), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Accept-Language': locale.value, ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     body: JSON.stringify({ path, args }),

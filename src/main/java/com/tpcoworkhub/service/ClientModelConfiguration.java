@@ -1,5 +1,6 @@
 package com.tpcoworkhub.service;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.Getter;
 import lombok.Setter;
 
@@ -18,4 +19,8 @@ public class ClientModelConfiguration {
     private List<Map<String, Object>> models = Collections.emptyList();
     private String defaultModel = "";
     private String quotaStatus = "not_configured";
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String assignmentReason;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String fallbackRevision;
 }

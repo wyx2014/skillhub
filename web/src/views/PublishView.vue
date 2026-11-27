@@ -208,6 +208,7 @@
 </template>
 <script setup lang="ts">
 import { t } from '../lib/i18n'
+import { apiUrl } from '../lib/api-url'
 import { ref, computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
@@ -422,7 +423,7 @@ async function publish() {
     const { url } = await api<{ url: string }>('mutation', 'uploads:generateUploadUrl')
     for (const [index, entry] of files.value.entries()) {
       progress.value = `上传文件 ${index + 1}/${files.value.length}`
-      const response = await fetch(url, {
+      const response = await fetch(apiUrl(url), {
         method: 'POST',
         headers: { 'Content-Type': entry.file.type || 'text/plain' },
         body: entry.file,

@@ -12,19 +12,48 @@
 }
 ```
 
+## TP Cowork 反馈
+
+两个提交接口都使用 SkillHub 登录令牌，响应的 `data` 为反馈编号。同一账号重试时复用同一个 `requestId`。
+
+| 方法 | 路径 | 请求字段 |
+| --- | --- | --- |
+| POST | `/tpcoworkapi/feedback/issues` | `requestId`（UUID）、`content`（最多 300 字）、`images`（选填，最多 4 张，每张 2 MB） |
+| POST | `/tpcoworkapi/feedback/feature-requests` | `requestId`（UUID）、`content` 和 `solution`（各最多 2000 字）、`contact`（选填） |
+| GET | `/tpcoworkapi/admin/feedback` | `type`（`issue` 或 `feature`）、`page`、`status`、`search` |
+| GET | `/tpcoworkapi/admin/feedback/{id}` | 返回完整内容与截图附件 |
+| PUT | `/tpcoworkapi/admin/feedback/{id}/status` | `status`（`new`、`in_progress` 或 `closed`） |
+
+截图使用 PNG、JPEG 或 WebP 的 Base64 数据地址。管理接口仅管理员可访问。
+
+## TP Cowork 在线状态（在线用户）
+
+所有接口均需 `Authorization: Bearer <accessToken>`，响应带 `Cache-Control: no-store`。同时兼容新版本桌面端心跳与未升级老版本的 `GET /tpcoworkapi/client-config`（每 5 分钟刷新）兜底感知；同一账号存在活跃心跳设备时自动抑制 `legacy` 兜底记录。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/tpcoworkapi/client/heartbeat` | 桌面端心跳上报：`deviceId`（必填，1–128 字符，不可为 `legacy`）、`appVersion`、`platform`（`macos`/`windows`/`linux`）、`arch`（`arm64`/`x64`）。返回 `{ serverTime, nextIntervalSec }` |
+| POST | `/tpcoworkapi/client/offline` | 桌面端退出/关闭/切换账号时上报下线：`deviceId`（必填），立即标记离线 |
+| GET | `/tpcoworkapi/admin/online-users` | 仅管理员可访问。参数 `search`（用户名/设备 ID/IP）、`platform`、`version`。返回 `serverTime`、`summary`（`onlineUsers`、`onlineDevices`、`todayActiveUsers`、平台与版本分布）及按上线时间稳定排序的在线用户座位列表 `items` |
+
+在线窗口判定：实时心跳（`heartbeat`）为 3 分钟内活跃；老版本配置刷新兜底（`client_config`）为 7 分钟内活跃。详见[桌面端在线状态接入指南](doc/desktop-presence-integration.md)。
+
 ## 登录
 
 ```text
 POST /tpcoworkapi/users/login
 Content-Type: application/json
+Authorization: Basic cGlnOlRwYW0xMjM0NTYh
 ```
 
 ```json
 {
   "username": "admin",
-  "passwordHash": "123456"
+  "passwordHash": "<AES-CFB Base64 ciphertext>"
 }
 ```
+
+网站继续使用 JSON 登录，不切换 OAuth 表单。用户名先 `trim()`；`passwordHash` 使用 AES-128-CFB、NoPadding 加密后以 Base64 传输，key 为 `thanks,pig4cloud` 的 Latin1 字节，IV 与 key 相同。服务器只在收到上述 Basic 请求头时解密，然后按原有账号密码逻辑校验；无效 Basic 或密文返回通用登录失败，不回退为明文。未携带 Basic 的旧桌面客户端保留原有请求方式，后续业务请求仍使用 Bearer。数据库存储方式不变；固定 key 的前端加密用于协议兼容，不能替代 HTTPS。生产网站仍按网关配置使用双层接口前缀。
 
 成功响应与内网登录接口采用同一结构，使用 `data.accessToken` 和 `data.userInfo`：
 

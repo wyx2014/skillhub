@@ -1,10 +1,11 @@
 <template>
-  <div class="app-shell">
+  <RouterView v-if="route.meta.requiresAdmin" />
+  <div v-else class="app-shell">
     <header class="site-header">
       <div class="header-inner">
-        <router-link to="/" class="brand" :aria-label="t('tpcoworkhub 首页')">
+        <router-link to="/" class="brand" :aria-label="t('TP CoWork 首页')">
           <span class="brand-icon"><Blocks :size="23" :stroke-width="2.4" /></span>
-          <span>tpcoworkhub<span class="brand-period">.</span></span>
+          <span>TP CoWork</span>
         </router-link>
         <nav class="main-nav" :aria-label="t('主导航')">
           <router-link
@@ -12,9 +13,6 @@
             :class="{ active: route.path === '/' }"
             @click="scrollToLibrary"
             >{{ t('技能广场') }}</router-link
-          >
-          <router-link v-if="currentUser?.role === 'admin'" to="/admin/review" active-class="active"
-            >{{ t('审核管理') }}</router-link
           >
         </nav>
         <div class="header-actions">
@@ -34,12 +32,17 @@
             :aria-label="t('发布 Skill')"
             ><Plus :size="15" /><span class="publish-label">{{ t('发布 Skill') }}</span></router-link
           >
-          <template v-if="currentUser">
-            <span class="user-avatar" :title="currentUser.username">{{
-              currentUser.username.slice(0, 1).toUpperCase()
-            }}</span>
-            <button class="button button-ghost logout-button" @click="logout">{{ t('退出') }}</button>
-          </template>
+          <details v-if="currentUser" class="hub-account-menu">
+            <summary class="user-avatar" :aria-label="currentUser.username" :title="currentUser.username">
+              {{ currentUser.username.slice(0, 1).toUpperCase() }}
+            </summary>
+            <div class="hub-account-popover">
+              <router-link v-if="currentUser.role === 'admin'" :to="{ name: 'admin' }">
+                <LayoutDashboard :size="16" />{{ t('管理后台') }}
+              </router-link>
+              <button type="button" @click="logout"><LogOut :size="16" />{{ t('退出') }}</button>
+            </div>
+          </details>
           <router-link
             v-else
             :to="{ name: 'login', query: { redirect: route.fullPath } }"
@@ -55,12 +58,10 @@
     <footer class="site-footer">
       <div class="footer-inner">
         <router-link to="/" class="brand footer-brand"
-          ><span class="brand-icon"><Blocks :size="19" /></span> tpcoworkhub<span class="brand-period"
-            >.</span
-          ></router-link
+          ><span class="brand-icon"><Blocks :size="19" /></span> TP CoWork</router-link
         >
         <span>{{ t('让每一份专业能力，都能被发现与复用。') }}</span>
-        <small>© {{ new Date().getFullYear() }} tpcoworkhub</small>
+        <small>© {{ new Date().getFullYear() }} TP CoWork</small>
       </div>
     </footer>
   </div>
@@ -69,7 +70,7 @@
 import { locale, setLocale, supportedLocales, t } from './lib/i18n'
 import { onMounted } from 'vue'
 import { useRoute } from 'vue-router'
-import { Blocks, Plus, ArrowUpRight, Languages } from 'lucide-vue-next'
+import { Blocks, Plus, ArrowUpRight, Languages, LayoutDashboard, LogOut } from 'lucide-vue-next'
 import { currentUser, checkAuth, logout } from './lib/auth'
 const route = useRoute()
 // The router ignores a link to the current page, so scroll here when already on the library page.
@@ -80,3 +81,18 @@ onMounted(() => {
   checkAuth()
 })
 </script>
+<style scoped>
+.hub-account-menu { position: relative; }
+.hub-account-menu summary { cursor: pointer; list-style: none; }
+.hub-account-menu summary::-webkit-details-marker { display: none; }
+.hub-account-popover {
+  position: absolute; inset: calc(100% + 8px) 0 auto auto; z-index: 30; min-width: 160px;
+  padding: 5px; border: 1px solid #e2e8f0; border-radius: 10px; background: white;
+  box-shadow: 0 8px 24px #0f172a1a;
+}
+.hub-account-popover :is(a, button) {
+  display: flex; align-items: center; gap: 8px; width: 100%; padding: 9px 12px;
+  color: #1e293b; text-align: left; border-radius: 6px;
+}
+.hub-account-popover :is(a, button):hover { background: #f1f5f9; }
+</style>

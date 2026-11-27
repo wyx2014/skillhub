@@ -1,4 +1,5 @@
 import { ref } from 'vue'
+import { apiUrl } from './api-url.ts'
 
 export interface User {
   _id: string
@@ -22,7 +23,7 @@ export const checkAuth = async () => {
   }
   token.value = localToken
   try {
-    const res = await fetch('/tpcoworkapi/convex/query', {
+    const res = await fetch(apiUrl('/tpcoworkapi/convex/query'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

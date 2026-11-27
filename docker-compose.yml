@@ -30,6 +30,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        VITE_API_GATEWAY_PREFIX: ""
     container_name: tpcoworkhub-app
     restart: always
     depends_on:

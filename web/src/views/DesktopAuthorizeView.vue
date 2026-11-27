@@ -1,9 +1,9 @@
 <template>
   <main class="authorize-page">
     <section class="authorize-panel" aria-labelledby="authorize-title">
-      <h1 id="authorize-title">{{ t('登录 TP Cowork') }}</h1>
+      <h1 id="authorize-title">{{ t('登录 TP CoWork') }}</h1>
       <template v-if="result === 'signed_in'">
-        <p role="status">{{ t('登录成功，请返回 TP Cowork。') }}</p>
+        <p role="status">{{ t('登录成功，请返回 TP CoWork。') }}</p>
       </template>
       <template v-else-if="result === 'cancelled'">
         <p role="status">{{ t('已取消登录，可以关闭此页面。') }}</p>
@@ -11,7 +11,7 @@
       <template v-else>
         <p v-if="checking" role="status">{{ t('正在检查登录状态…') }}</p>
         <template v-else-if="request && currentUser">
-          <p>{{ t('使用以下tpcoworkhub账号登录 TP Cowork：') }}</p>
+          <p>{{ t('使用以下 TP CoWork 账号登录 TP CoWork：') }}</p>
           <div class="authorize-account">
             <strong>{{ currentUser.name || currentUser.username }}</strong>
             <span>@{{ currentUser.username }}</span>
@@ -50,7 +50,7 @@ onBeforeUnmount(() => lifetime.abort())
 onMounted(async () => {
   if (!request) {
     checking.value = false
-    error.value = '登录请求无效，请从 TP Cowork 重新发起登录。'
+    error.value = '登录请求无效，请从 TP CoWork 重新发起登录。'
     return
   }
   await checkAuth()
@@ -82,7 +82,7 @@ async function submit(action: 'confirm' | 'cancel') {
     }
     result.value = expected
   } catch {
-    if (!lifetime.signal.aborted) error.value = '登录未完成，请返回 TP Cowork 重新点击登录，并允许浏览器连接本机应用。'
+    if (!lifetime.signal.aborted) error.value = '登录未完成，请返回 TP CoWork 重新点击登录，并允许浏览器连接本机应用。'
   } finally {
     loading.value = false
   }

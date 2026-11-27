@@ -107,12 +107,40 @@ CREATE TABLE IF NOT EXISTS `skill_version_files` (
 CREATE TABLE IF NOT EXISTS `feedback` (
   `id` VARCHAR(64),
   `username` VARCHAR(128),
-  `content` VARCHAR(300) NOT NULL,
+  `user_id` VARCHAR(64),
+  `feedback_type` VARCHAR(16) NOT NULL DEFAULT 'issue',
+  `status` VARCHAR(16) NOT NULL DEFAULT 'new',
+  `content` VARCHAR(4000) NOT NULL,
+  `solution` VARCHAR(2000),
+  `contact` VARCHAR(250),
   `images_json` LONGTEXT,
+  `log_archive` MEDIUMTEXT,
   `include_logs` BIGINT DEFAULT 0,
   `app_version` VARCHAR(64),
   `platform` VARCHAR(64),
   `created_at` BIGINT NOT NULL,
   PRIMARY KEY (`id`),
   KEY `idx_feedback_created_at` (`created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `cowork_client_sessions` (
+  `id` VARCHAR(64),
+  `user_id` VARCHAR(64) NOT NULL,
+  `username` VARCHAR(128) NOT NULL,
+  `device_id` VARCHAR(128) NOT NULL,
+  `source` VARCHAR(24) NOT NULL,
+  `status` VARCHAR(16) NOT NULL,
+  `app_version` VARCHAR(64),
+  `platform` VARCHAR(32),
+  `arch` VARCHAR(32),
+  `client_ip` VARCHAR(64),
+  `user_agent` VARCHAR(255),
+  `online_since` BIGINT NOT NULL,
+  `last_seen_at` BIGINT NOT NULL,
+  `offline_at` BIGINT,
+  `created_at` BIGINT NOT NULL,
+  `updated_at` BIGINT NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_cowork_sessions_user_device` (`user_id`, `device_id`),
+  KEY `idx_cowork_sessions_last_seen` (`last_seen_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

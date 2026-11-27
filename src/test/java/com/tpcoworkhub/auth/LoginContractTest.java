@@ -139,6 +139,53 @@ class LoginContractTest {
     }
 
     @Test
+    void acceptsWebsiteAesCfbPasswordWithTheSuppliedBasicCredentials() throws Exception {
+        mvc.perform(post("/tpcoworkapi/users/login").contentType("application/json")
+                        .header("Authorization", "Basic cGlnOlRwYW0xMjM0NTYh")
+                        .content("{\"username\":\"admin\",\"passwordHash\":\"IKgHRqPtz7YgtKZAo50LZQ==\"}"))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.accessToken").isNotEmpty())
+                .andExpect(jsonPath("$.data.userInfo.username").value("admin"));
+        verify(users).login("admin", "private-password");
+        assertEquals("private-password", user.getPasswordHash());
+    }
+
+    @Test
+    void decryptsUtf8PasswordsWithPartialAesBlocks() throws Exception {
+        String password = "密码\uD83D\uDD10é";
+        when(users.login("admin", password)).thenReturn(user);
+        mvc.perform(post("/tpcoworkapi/users/login").contentType("application/json")
+                        .header("Authorization", "Basic cGlnOlRwYW0xMjM0NTYh")
+                        .content("{\"username\":\"admin\",\"passwordHash\":\"tXXo12IYWgTERRaa\"}"))
+                .andExpect(jsonPath("$.code").value(200));
+        verify(users).login("admin", password);
+    }
+
+    @Test
+    void rejectsEncryptedWrongPasswordsWithoutReturningCredentials() throws Exception {
+        mvc.perform(post("/tpcoworkapi/users/login").contentType("application/json")
+                        .header("Authorization", "Basic cGlnOlRwYW0xMjM0NTYh")
+                        .content("{\"username\":\"admin\",\"passwordHash\":\"J6gBXqU=\"}"))
+                .andExpect(jsonPath("$.code").value(401)).andExpect(jsonPath("$.data").isEmpty());
+        verify(users).login("admin", "wrong");
+    }
+
+    @Test
+    void rejectsInvalidBasicAndMalformedCiphertextWithoutFallingBackToPlaintext() throws Exception {
+        mvc.perform(post("/tpcoworkapi/users/login").contentType("application/json")
+                        .header("Authorization", "Basic invalid-client")
+                        .content("{\"username\":\"admin\",\"passwordHash\":\"IKgHRqPtz7YgtKZAo50LZQ==\"}"))
+                .andExpect(jsonPath("$.code").value(401)).andExpect(jsonPath("$.data").isEmpty());
+        for (String invalid : new String[]{null, "", "not:base64", "private-password"}) {
+            mvc.perform(post("/tpcoworkapi/users/login").contentType("application/json")
+                            .header("Authorization", "Basic cGlnOlRwYW0xMjM0NTYh")
+                            .content(mapper.createObjectNode().put("username", "admin").put("passwordHash", invalid).toString()))
+                    .andExpect(jsonPath("$.code").value(401)).andExpect(jsonPath("$.data").isEmpty());
+        }
+        verifyNoInteractions(users);
+    }
+
+    @Test
     void rejectsAccessTokenTamperedRefreshAndDeletedUserDuringRefresh() throws Exception {
         JsonNode data = login();
         for (String invalid : new String[]{data.get("accessToken").asText(), data.get("refreshToken").asText() + "x", "", "not-a-token"}) {

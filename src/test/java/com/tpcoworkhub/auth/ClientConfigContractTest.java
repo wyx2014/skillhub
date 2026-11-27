@@ -5,6 +5,7 @@ import com.tpcoworkhub.config.NewApiProperties;
 import com.tpcoworkhub.controller.ClientConfigController;
 import com.tpcoworkhub.entity.Users;
 import com.tpcoworkhub.service.NewApiClientConfigService;
+import com.tpcoworkhub.service.FallbackModelService;
 import com.tpcoworkhub.service.UsersService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -14,6 +15,8 @@ import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.client.RestTemplate;
+
+import java.util.Collections;
 
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
@@ -58,7 +61,8 @@ class ClientConfigContractTest {
         upstream = MockRestServiceServer.bindTo((RestTemplate) ReflectionTestUtils.getField(configs, "http")).build();
         AuthInterceptor auth = new AuthInterceptor();
         ReflectionTestUtils.setField(auth, "tokenService", tokens);
-        mvc = MockMvcBuilders.standaloneSetup(new ClientConfigController(users, configs)).addInterceptors(auth).build();
+        mvc = MockMvcBuilders.standaloneSetup(new ClientConfigController(users, configs, mock(FallbackModelService.class)))
+                .addInterceptors(auth).build();
     }
 
     private void token(int status, long expiry, long quota, String name, int owner) {
@@ -105,14 +109,81 @@ class ClientConfigContractTest {
     }
 
     @Test
-    void refusesDeletedOrUnboundUsersWithoutCallingNewApi() throws Exception {
+    void refusesDeletedUsersAndInvalidExplicitBindingsWithoutCallingNewApi() throws Exception {
         when(users.getById("hub-alice")).thenReturn(null);
         mvc.perform(get("/api/v1/client-config").header("Authorization", "Bearer " + tokens.issue(user)))
                 .andExpect(status().isUnauthorized());
         when(users.getById("hub-alice")).thenReturn(user);
-        settings.setBindingsJson("{}"); mount();
+        settings.setBindingsJson("{\"hub-alice\":0}"); mount();
         mvc.perform(get("/api/v1/client-config").header("Authorization", "Bearer " + tokens.issue(user)))
-                .andExpect(jsonPath("$.quotaStatus").value("not_assigned")).andExpect(jsonPath("$.apiKey").value(""));
+                .andExpect(jsonPath("$.quotaStatus").value("not_assigned"))
+                .andExpect(jsonPath("$.assignmentReason").value("invalid_binding")).andExpect(jsonPath("$.apiKey").value(""));
+        upstream.verify();
+    }
+
+    private void tokenSearch(String encodedUsername, int page, int total, String items) {
+        upstream.expect(requestTo(settings.getApiUrl() + "/api/token/search?keyword=" + encodedUsername + "&size=100&p=" + page))
+                .andExpect(method(HttpMethod.GET))
+                .andExpect(header("Authorization", "Bearer pat-management-fixture"))
+                .andExpect(header("New-Api-User", "7"))
+                .andRespond(withSuccess("{\"success\":true,\"data\":{\"total\":" + total
+                        + ",\"items\":[" + items + "]}}", MediaType.APPLICATION_JSON));
+    }
+
+    @Test
+    void findsAnUnboundUsersTokenByAuthenticatedUsernameAndKeepsTheKeyScoped() throws Exception {
+        settings.setBindingsJson("{}");
+        user.setUsername("alice+office@example.test");
+        mount();
+        tokenSearch("alice%2Boffice%40example.test", 1, 2,
+                "{\"id\":30,\"user_id\":7,\"name\":\"bob\",\"apikey_name\":\"alice+office@example.test\"},"
+                        + "{\"id\":31,\"user_id\":7,\"name\":\"alice+office@example.test\",\"status\":1,\"expired_time\":-1,\"unlimited_quota\":true}");
+        upstream.expect(requestTo(settings.getApiUrl() + "/api/token/31/key"))
+                .andExpect(method(HttpMethod.POST)).andExpect(header("New-Api-User", "7"))
+                .andRespond(withSuccess("{\"success\":true,\"data\":{\"key\":\"" + KEY + "\"}}", MediaType.APPLICATION_JSON));
+        upstream.expect(requestTo(settings.getApiUrl() + "/v1/models"))
+                .andExpect(header("Authorization", "Bearer sk-" + KEY))
+                .andRespond(withSuccess("{\"data\":[{\"id\":\"qwen-chat\"}]}", MediaType.APPLICATION_JSON));
+        mvc.perform(get("/tpcoworkapi/client-config").header("Authorization", "Bearer " + tokens.issue(user))
+                        .param("username", "bob").header("x-user-name", "bob"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.userId").value("hub-alice"))
+                .andExpect(jsonPath("$.quotaStatus").value("active"))
+                .andExpect(jsonPath("$.models[0].id").value("qwen-chat"));
+        upstream.verify();
+    }
+
+    @Test
+    void withholdsKeysForAbsentAmbiguousOrForeignSearchResults() throws Exception {
+        settings.setBindingsJson("{}");
+        String token = "{\"id\":31,\"user_id\":7,\"name\":\"alice\"}";
+        Object[][] cases = {
+                {0, "", "token_name_not_found"},
+                {1, "{\"id\":31,\"user_id\":7,\"name\":\"ALICE\",\"apikey_name\":\"alice\"}", "token_name_not_found"},
+                {1, "{\"id\":31,\"user_id\":8,\"name\":\"alice\"}", "token_mismatch"},
+                {2, token + "," + token.replace("31", "32"), "token_name_ambiguous"},
+        };
+        for (Object[] row : cases) {
+            mount();
+            tokenSearch("alice", 1, (int) row[0], (String) row[1]);
+            mvc.perform(get("/api/v1/client-config").header("Authorization", "Bearer " + tokens.issue(user)))
+                    .andExpect(jsonPath("$.quotaStatus").value("not_assigned"))
+                    .andExpect(jsonPath("$.assignmentReason").value(row[2]))
+                    .andExpect(jsonPath("$.apiKey").value(""));
+            upstream.verify();
+        }
+    }
+
+    @Test
+    void checksLaterSearchPagesForDuplicatesBeforeRevealingAnyKey() throws Exception {
+        settings.setBindingsJson("{}"); mount();
+        String token = "{\"id\":31,\"user_id\":7,\"name\":\"alice\"}";
+        tokenSearch("alice", 1, 101, token + "," + String.join(",", Collections.nCopies(99,
+                "{\"name\":\"other\",\"apikey_name\":\"alice\"}")));
+        tokenSearch("alice", 2, 101, token.replace("31", "32"));
+        mvc.perform(get("/api/v1/client-config").header("Authorization", "Bearer " + tokens.issue(user)))
+                .andExpect(jsonPath("$.quotaStatus").value("not_assigned"))
+                .andExpect(jsonPath("$.assignmentReason").value("token_name_ambiguous"))
+                .andExpect(jsonPath("$.apiKey").value(""));
         upstream.verify();
     }
 

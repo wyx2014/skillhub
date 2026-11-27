@@ -13,6 +13,12 @@ public class DatabaseMigration implements CommandLineRunner {
 
     @Override
     public void run(String... args) {
+        jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS `model_fallback` (" +
+                "`id` TINYINT PRIMARY KEY,`revision` VARCHAR(36) NOT NULL,`enabled` BOOLEAN NOT NULL," +
+                "`provider_name` VARCHAR(120) NOT NULL,`base_url` VARCHAR(2048) NOT NULL," +
+                "`encrypted_key` TEXT NOT NULL,`models_json` TEXT NOT NULL,`default_model` VARCHAR(256) NOT NULL" +
+                ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+        jdbcTemplate.update("INSERT IGNORE INTO model_fallback VALUES (1, 'initial', false, '', '', '', '[]', '')");
         ensureColumn("skills", "slug", "VARCHAR(128)");
         ensureColumn("skills", "display_name", "VARCHAR(128)");
         ensureColumn("skills", "summary", "VARCHAR(512)");
@@ -59,13 +65,47 @@ public class DatabaseMigration implements CommandLineRunner {
         jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS `feedback` (" +
                 "`id` VARCHAR(64) PRIMARY KEY," +
                 "`username` VARCHAR(128)," +
-                "`content` VARCHAR(300) NOT NULL," +
-                "`images_json` LONGTEXT," +
+                "`user_id` VARCHAR(64),`feedback_type` VARCHAR(16) NOT NULL DEFAULT 'issue'," +
+                "`status` VARCHAR(16) NOT NULL DEFAULT 'new'," +
+                "`content` VARCHAR(4000) NOT NULL,`solution` VARCHAR(2000),`contact` VARCHAR(250)," +
+                "`images_json` LONGTEXT,`log_archive` MEDIUMTEXT," +
                 "`include_logs` BIGINT DEFAULT 0," +
                 "`app_version` VARCHAR(64)," +
                 "`platform` VARCHAR(64)," +
                 "`created_at` BIGINT NOT NULL," +
                 "KEY `idx_feedback_created_at` (`created_at`)" +
+                ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+        ensureColumn("feedback", "user_id", "VARCHAR(64)");
+        ensureColumn("feedback", "feedback_type", "VARCHAR(16) NOT NULL DEFAULT 'issue'");
+        ensureColumn("feedback", "status", "VARCHAR(16) NOT NULL DEFAULT 'new'");
+        ensureColumn("feedback", "solution", "VARCHAR(2000)");
+        ensureColumn("feedback", "contact", "VARCHAR(250)");
+        ensureColumn("feedback", "log_archive", "MEDIUMTEXT");
+        Integer feedbackLength = jdbcTemplate.queryForObject(
+                "SELECT CHARACTER_MAXIMUM_LENGTH FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'feedback' AND COLUMN_NAME = 'content'",
+                Integer.class);
+        if (feedbackLength != null && feedbackLength < 4000) {
+            jdbcTemplate.execute("ALTER TABLE `feedback` MODIFY COLUMN `content` VARCHAR(4000) NOT NULL");
+        }
+        jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS `cowork_client_sessions` (" +
+                "`id` VARCHAR(64) PRIMARY KEY," +
+                "`user_id` VARCHAR(64) NOT NULL," +
+                "`username` VARCHAR(128) NOT NULL," +
+                "`device_id` VARCHAR(128) NOT NULL," +
+                "`source` VARCHAR(24) NOT NULL," +
+                "`status` VARCHAR(16) NOT NULL," +
+                "`app_version` VARCHAR(64)," +
+                "`platform` VARCHAR(32)," +
+                "`arch` VARCHAR(32)," +
+                "`client_ip` VARCHAR(64)," +
+                "`user_agent` VARCHAR(255)," +
+                "`online_since` BIGINT NOT NULL," +
+                "`last_seen_at` BIGINT NOT NULL," +
+                "`offline_at` BIGINT," +
+                "`created_at` BIGINT NOT NULL," +
+                "`updated_at` BIGINT NOT NULL," +
+                "UNIQUE KEY `uk_cowork_sessions_user_device` (`user_id`, `device_id`)," +
+                "KEY `idx_cowork_sessions_last_seen` (`last_seen_at`)" +
                 ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
     }
 

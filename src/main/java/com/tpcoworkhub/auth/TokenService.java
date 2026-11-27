@@ -83,6 +83,28 @@ public class TokenService {
         return verify(token, "refresh");
     }
 
+    /** A short-lived, revision-bound credential accepted only by the fallback model relay. */
+    public String issueFallbackModelKey(String userId, String revision) {
+        String payload = revision + ":" + (System.currentTimeMillis() + 15 * 60_000L) + ":" + userId;
+        String body = base64Url(payload.getBytes(StandardCharsets.UTF_8));
+        return "sk-" + body + sign("model-fallback:" + body);
+    }
+
+    public String verifyFallbackModelKey(String key, String revision) {
+        if (key == null || !key.matches("sk-[A-Za-z0-9_-]{44,256}")) return null;
+        int end = key.length() - 43; // SHA-256 in unpadded base64url.
+        String body = key.substring(3, end);
+        if (!constantEquals(sign("model-fallback:" + body), key.substring(end))) return null;
+        try {
+            String[] payload = new String(Base64.getUrlDecoder().decode(body), StandardCharsets.UTF_8).split(":", 3);
+            if (payload.length != 3 || !revision.equals(payload[0])
+                    || Long.parseLong(payload[1]) <= System.currentTimeMillis() || payload[2].isEmpty()) return null;
+            return payload[2];
+        } catch (IllegalArgumentException error) {
+            return null;
+        }
+    }
+
     private AuthUser verify(String token, String expectedType) {
         if (token == null || token.trim().isEmpty()) {
             return null;

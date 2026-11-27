@@ -5,7 +5,7 @@ import lombok.Setter;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
-/** Server-only credentials. Bind immutable SkillHub user IDs to preallocated token IDs. */
+/** Server-only credentials for account-scoped token lookup and optional per-user overrides. */
 @Getter
 @Setter
 @Component
