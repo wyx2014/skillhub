@@ -30,10 +30,14 @@
 
 所有接口均需 `Authorization: Bearer <accessToken>`，响应带 `Cache-Control: no-store`。同时兼容新版本桌面端心跳与未升级老版本的 `GET /tpcoworkapi/client-config`（每 5 分钟刷新）兜底感知；同一账号存在活跃心跳设备时自动抑制 `legacy` 兜底记录。
 
+- **客户端请求头约定**：新版桌面端请求 `GET /tpcoworkapi/client-config`（及其他 Hub 接口）时建议携带 `X-Cowork-Device-Id`（与心跳 `deviceId` 一致，非空且不为 `legacy`）、`X-Cowork-Version`（兼容 `X-App-Version`）、`X-Cowork-Platform`（兼容 `Sec-CH-UA-Platform`）、`X-Cowork-Arch` 与 `User-Agent`（推荐 `TPCowork/<version> (<platform>; <arch>)`）。
+- **防僵尸 `legacy` 回退**：当 `GET /tpcoworkapi/client-config` 携带有效 `X-Cowork-Device-Id` 时，服务端直接跳过写入/刷新 `legacy` 兜底记录（未携带该头的纯老客户端仍正常写 `legacy`，兼容同一账号新旧双端混用）；同时 `heartbeat` 与最后一个设备 `offline` 会联动将残留 `legacy` 置为离线，避免退出或心跳超时后在 7 分钟窗口内退化复活为 `legacy`。
+- **版本号规整与 UA 兜底**：服务端会自动剥离 `appVersion` 可选前导 `v`/`V`（如 `v0.2.2` → `0.2.2`），并在 `client-config` 缺省自定义头时尝试从 `User-Agent` / `Sec-CH-UA-Platform` 兜底提取版本、系统与架构。
+
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| POST | `/tpcoworkapi/client/heartbeat` | 桌面端心跳上报：`deviceId`（必填，1–128 字符，不可为 `legacy`）、`appVersion`、`platform`（`macos`/`windows`/`linux`）、`arch`（`arm64`/`x64`）。返回 `{ serverTime, nextIntervalSec }` |
-| POST | `/tpcoworkapi/client/offline` | 桌面端退出/关闭/切换账号时上报下线：`deviceId`（必填），立即标记离线 |
+| POST | `/tpcoworkapi/client/heartbeat` | 桌面端心跳上报：`deviceId`（必填，1–128 字符，不可为 `legacy`）、`appVersion`（自动剥离可选前导 `v`）、`platform`（`macos`/`windows`/`linux`）、`arch`（`arm64`/`x64`）。返回 `{ serverTime, nextIntervalSec }` |
+| POST | `/tpcoworkapi/client/offline` | 桌面端退出/关闭/切换账号时上报下线：`deviceId`（必填），立即标记离线并在无其他活跃心跳设备时联动下线残留 `legacy` |
 | GET | `/tpcoworkapi/admin/online-users` | 仅管理员可访问。参数 `search`（用户名/设备 ID/IP）、`platform`、`version`。返回 `serverTime`、`summary`（`onlineUsers`、`onlineDevices`、`todayActiveUsers`、平台与版本分布）及按上线时间稳定排序的在线用户座位列表 `items` |
 
 在线窗口判定：实时心跳（`heartbeat`）为 3 分钟内活跃；老版本配置刷新兜底（`client_config`）为 7 分钟内活跃。详见[桌面端在线状态接入指南](doc/desktop-presence-integration.md)。

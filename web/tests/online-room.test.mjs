@@ -6,9 +6,14 @@ import { baseParse } from '@vue/compiler-dom'
 import ts from 'typescript'
 import {
   emptyDeskCount,
+  formatClientPlatform,
+  formatClientVersion,
   formatFocusDuration,
   formatHeartbeatAgo,
+  formatSeatMeta,
+  isKnownPlatform,
   maskDeviceId,
+  normalizeDisplayVersion,
   platformLabel,
   seatAvatarPalette,
   seatInitials,
@@ -53,6 +58,72 @@ test('keeps open study room desks balanced without cluttering filtered views', (
   assert.equal(emptyDeskCount(14, false), 2)
   assert.equal(emptyDeskCount(3, true), 0)
   assert.equal(emptyDeskCount(0, true), 0)
+})
+
+test('formats legacy unreported metadata cleanly and avoids double v prefixes', () => {
+  assert.equal(isKnownPlatform('macos'), true)
+  assert.equal(isKnownPlatform('Windows'), true)
+  assert.equal(isKnownPlatform('linux'), true)
+  assert.equal(isKnownPlatform('unknown'), false)
+  assert.equal(isKnownPlatform(null), false)
+
+  assert.equal(normalizeDisplayVersion('v0.2.2'), '0.2.2')
+  assert.equal(normalizeDisplayVersion('V0.2.2'), '0.2.2')
+  assert.equal(normalizeDisplayVersion(' 0.2.2 '), '0.2.2')
+  assert.equal(normalizeDisplayVersion('  '), null)
+  assert.equal(normalizeDisplayVersion(null), null)
+
+  assert.equal(
+    formatClientVersion('v0.2.2', { legacy: false, legacyLabel: '旧版客户端未上报', unknownLabel: '未知版本' }),
+    'v0.2.2'
+  )
+  assert.equal(
+    formatClientVersion('V0.2.2', { legacy: true, legacyLabel: '旧版客户端未上报', unknownLabel: '未知版本' }),
+    'v0.2.2'
+  )
+  assert.equal(
+    formatClientVersion(null, { legacy: true, legacyLabel: '旧版客户端未上报', unknownLabel: '未知版本' }),
+    '旧版客户端未上报'
+  )
+  assert.equal(
+    formatClientVersion(null, { legacy: false, legacyLabel: '旧版客户端未上报', unknownLabel: '未知版本' }),
+    '未知版本'
+  )
+
+  assert.equal(
+    formatClientPlatform('macos', 'arm64', { legacy: false, legacyLabel: '旧版客户端未上报', unknownLabel: '未知' }),
+    'macOS · arm64'
+  )
+  assert.equal(
+    formatClientPlatform('unknown', null, { legacy: true, legacyLabel: '旧版客户端未上报', unknownLabel: '未知' }),
+    '旧版客户端未上报'
+  )
+  assert.equal(
+    formatClientPlatform('unknown', 'arm64', { legacy: false, legacyLabel: '旧版客户端未上报', unknownLabel: '未知' }),
+    '未知'
+  )
+
+  const labels = { legacyUnreported: '旧版客户端未上报', unknownPlatform: '未知', unknownVersion: '未知版本' }
+  assert.equal(
+    formatSeatMeta({ legacyOnly: true, primaryPlatform: 'unknown', primaryVersion: null }, labels),
+    '旧版客户端未上报'
+  )
+  assert.equal(
+    formatSeatMeta({ legacyOnly: true, primaryPlatform: 'windows', primaryVersion: null }, labels),
+    'Windows · 旧版客户端未上报'
+  )
+  assert.equal(
+    formatSeatMeta({ legacyOnly: false, primaryPlatform: 'macos', primaryVersion: null }, labels),
+    'macOS · 未知版本'
+  )
+  assert.equal(
+    formatSeatMeta({ legacyOnly: false, primaryPlatform: 'unknown', primaryVersion: null }, labels),
+    '未知 · 未知版本'
+  )
+  assert.equal(
+    formatSeatMeta({ legacyOnly: false, primaryPlatform: 'macos', primaryVersion: 'v0.2.2' }, labels),
+    'macOS · v0.2.2'
+  )
 })
 
 test('admin study room views have complete English translations', async () => {

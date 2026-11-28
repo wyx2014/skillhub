@@ -21,6 +21,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.util.*;
 import java.util.function.Function;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -33,12 +34,28 @@ public class ClientPresenceService {
     public static final String STATUS_ONLINE = "online";
     public static final String STATUS_OFFLINE = "offline";
     public static final String LEGACY_DEVICE_ID = "legacy";
+    public static final String HEADER_DEVICE_ID = "X-Cowork-Device-Id";
+    public static final String HEADER_VERSION = "X-Cowork-Version";
+    public static final String HEADER_APP_VERSION = "X-App-Version";
+    public static final String HEADER_PLATFORM = "X-Cowork-Platform";
+    public static final String HEADER_ARCH = "X-Cowork-Arch";
+    public static final String HEADER_SEC_CH_UA_PLATFORM = "Sec-CH-UA-Platform";
+    private static final String HEADER_USER_AGENT = "User-Agent";
     public static final int HEARTBEAT_INTERVAL_SEC = 60;
     public static final long HEARTBEAT_ONLINE_WINDOW_MS = 180_000L;
     public static final long CLIENT_CONFIG_ONLINE_WINDOW_MS = 420_000L;
     private static final long RETENTION_MS = 30L * 24 * 60 * 60 * 1000;
     private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
     private static final Pattern DEVICE_ID_PATTERN = Pattern.compile("^[A-Za-z0-9._:@-]{1,128}$");
+    private static final Pattern LEADING_V_VERSION_PATTERN = Pattern.compile("^[vV](?=[0-9])");
+    private static final Pattern UA_COWORK_VERSION_PATTERN = Pattern.compile(
+            "(?i)(?:^|[\\s(])(?:tp[-_ ]?cowork|cowork)/v?([0-9][A-Za-z0-9._+-]{0,63})");
+    private static final Pattern UA_ARM64_PATTERN = Pattern.compile(
+            "(?i)(?:^|[^a-z0-9])(arm64|aarch64)(?:[^a-z0-9]|$)");
+    private static final Pattern UA_X64_PATTERN = Pattern.compile(
+            "(?i)(?:^|[^a-z0-9])(x86_64|amd64|x64|win64|wow64)(?:[^a-z0-9]|$)");
+    private static final Pattern UA_IA32_PATTERN = Pattern.compile(
+            "(?i)(?:^|[^a-z0-9])(ia32|i386|i686)(?:[^a-z0-9]|$)");
 
     private final CoworkClientSessionMapper sessionMapper;
     private final UsersService usersService;
@@ -127,15 +144,20 @@ public class ClientPresenceService {
     public HeartbeatAck heartbeat(AuthUser principal, HeartbeatRequest payload, HttpServletRequest request) {
         String deviceId = validateDeviceId(payload == null ? null : payload.getDeviceId(), false);
         long now = clock.millis();
-        String appVersion = sanitizeText(payload == null ? null : payload.getAppVersion(), 64);
+        String rawUserAgent = request == null ? null : request.getHeader(HEADER_USER_AGENT);
+        String userAgent = sanitizeText(rawUserAgent, 255);
+        String appVersion = normalizeVersion(payload == null ? null : payload.getAppVersion());
         String platform = normalizePlatform(payload == null ? null : payload.getPlatform(),
-                request == null ? null : request.getHeader("User-Agent"));
-        String arch = normalizeArch(payload == null ? null : payload.getArch());
+                request == null ? null : request.getHeader(HEADER_SEC_CH_UA_PLATFORM),
+                rawUserAgent);
+        String arch = normalizeArch(firstNonBlank(
+                payload == null ? null : payload.getArch(),
+                extractArchFromUserAgent(rawUserAgent)));
         String clientIp = extractClientIp(request);
-        String userAgent = sanitizeText(request == null ? null : request.getHeader("User-Agent"), 255);
 
         upsertOnline(principal.getId(), principal.getUsername(), deviceId, SOURCE_HEARTBEAT,
                 appVersion, platform, arch, clientIp, userAgent, now);
+        markLegacyOffline(principal.getId(), now);
         return new HeartbeatAck(now, HEARTBEAT_INTERVAL_SEC);
     }
 
@@ -148,6 +170,9 @@ public class ClientPresenceService {
                 .set(CoworkClientSession::getStatus, STATUS_OFFLINE)
                 .set(CoworkClientSession::getOfflineAt, now)
                 .set(CoworkClientSession::getUpdatedAt, now));
+        if (!LEGACY_DEVICE_ID.equalsIgnoreCase(deviceId) && !hasActiveHeartbeat(principal.getId(), now)) {
+            markLegacyOffline(principal.getId(), now);
+        }
     }
 
     public void touchFromClientConfig(Users user, HttpServletRequest request) {
@@ -155,12 +180,24 @@ public class ClientPresenceService {
             return;
         }
         try {
+            String headerDeviceId = request == null ? null : request.getHeader(HEADER_DEVICE_ID);
+            if (isValidModernDeviceId(headerDeviceId)) {
+                return;
+            }
             long now = clock.millis();
-            String userAgent = sanitizeText(request == null ? null : request.getHeader("User-Agent"), 255);
-            String appVersion = sanitizeText(request == null ? null : firstNonBlank(
-                    request.getHeader("X-Cowork-Version"), request.getHeader("X-App-Version")), 64);
-            String platform = normalizePlatform(request == null ? null : request.getHeader("X-Cowork-Platform"), userAgent);
-            String arch = normalizeArch(request == null ? null : request.getHeader("X-Cowork-Arch"));
+            String rawUserAgent = request == null ? null : request.getHeader(HEADER_USER_AGENT);
+            String userAgent = sanitizeText(rawUserAgent, 255);
+            String appVersion = normalizeVersion(firstNonBlank(
+                    request == null ? null : request.getHeader(HEADER_VERSION),
+                    request == null ? null : request.getHeader(HEADER_APP_VERSION),
+                    extractVersionFromUserAgent(rawUserAgent)));
+            String platform = normalizePlatform(
+                    request == null ? null : request.getHeader(HEADER_PLATFORM),
+                    request == null ? null : request.getHeader(HEADER_SEC_CH_UA_PLATFORM),
+                    rawUserAgent);
+            String arch = normalizeArch(firstNonBlank(
+                    request == null ? null : request.getHeader(HEADER_ARCH),
+                    extractArchFromUserAgent(rawUserAgent)));
             String clientIp = extractClientIp(request);
             upsertOnline(user.getId(), user.getUsername(), LEGACY_DEVICE_ID, SOURCE_CLIENT_CONFIG,
                     appVersion, platform, arch, clientIp, userAgent, now);
@@ -214,7 +251,10 @@ public class ClientPresenceService {
         List<CountBucket> platforms = countBuckets(effectiveOnline,
                 s -> normalizePlatform(s.getPlatform(), s.getUserAgent()));
         List<CountBucket> versions = countBuckets(effectiveOnline,
-                s -> isBlank(s.getAppVersion()) ? "unknown" : s.getAppVersion().trim());
+                s -> {
+                    String normalized = normalizeVersion(s.getAppVersion());
+                    return normalized == null ? "unknown" : normalized;
+                });
 
         Summary summary = new Summary(
                 byUser.size(),
@@ -252,7 +292,7 @@ public class ClientPresenceService {
                     .map(s -> new DeviceInfo(
                             s.getDeviceId(),
                             s.getSource(),
-                            isBlank(s.getAppVersion()) ? null : s.getAppVersion().trim(),
+                            normalizeVersion(s.getAppVersion()),
                             normalizePlatform(s.getPlatform(), s.getUserAgent()),
                             isBlank(s.getArch()) ? null : s.getArch().trim(),
                             isBlank(s.getClientIp()) ? null : s.getClientIp().trim(),
@@ -269,7 +309,7 @@ public class ClientPresenceService {
                     latestSeenAt,
                     devices.size(),
                     normalizePlatform(primary.getPlatform(), primary.getUserAgent()),
-                    isBlank(primary.getAppVersion()) ? null : primary.getAppVersion().trim(),
+                    normalizeVersion(primary.getAppVersion()),
                     legacyOnly,
                     devices
             ));
@@ -342,7 +382,7 @@ public class ClientPresenceService {
 
         boolean continuous = isCurrentlyOnline(existing, now);
         long onlineSince = continuous && existing.getOnlineSince() != null ? existing.getOnlineSince() : now;
-        String mergedVersion = !isBlank(appVersion) ? appVersion : existing.getAppVersion();
+        String mergedVersion = !isBlank(appVersion) ? appVersion : normalizeVersion(existing.getAppVersion());
         String mergedPlatform = !"unknown".equals(platform) ? platform
                 : (isBlank(existing.getPlatform()) ? "unknown" : existing.getPlatform());
         String mergedArch = !isBlank(arch) ? arch : existing.getArch();
@@ -363,6 +403,32 @@ public class ClientPresenceService {
                 .set(CoworkClientSession::getOnlineSince, onlineSince)
                 .set(CoworkClientSession::getLastSeenAt, now)
                 .set(CoworkClientSession::getOfflineAt, null)
+                .set(CoworkClientSession::getUpdatedAt, now));
+    }
+
+    private boolean hasActiveHeartbeat(String userId, long now) {
+        long cutoff = now - HEARTBEAT_ONLINE_WINDOW_MS;
+        List<CoworkClientSession> sessions = sessionMapper.selectList(Wrappers.<CoworkClientSession>lambdaQuery()
+                .eq(CoworkClientSession::getUserId, userId)
+                .eq(CoworkClientSession::getSource, SOURCE_HEARTBEAT)
+                .eq(CoworkClientSession::getStatus, STATUS_ONLINE)
+                .ge(CoworkClientSession::getLastSeenAt, cutoff));
+        if (sessions == null || sessions.isEmpty()) {
+            return false;
+        }
+        return sessions.stream().anyMatch(s ->
+                userId.equals(s.getUserId())
+                        && SOURCE_HEARTBEAT.equals(s.getSource())
+                        && isCurrentlyOnline(s, now));
+    }
+
+    private void markLegacyOffline(String userId, long now) {
+        sessionMapper.update(null, Wrappers.<CoworkClientSession>lambdaUpdate()
+                .eq(CoworkClientSession::getUserId, userId)
+                .eq(CoworkClientSession::getDeviceId, LEGACY_DEVICE_ID)
+                .eq(CoworkClientSession::getStatus, STATUS_ONLINE)
+                .set(CoworkClientSession::getStatus, STATUS_OFFLINE)
+                .set(CoworkClientSession::getOfflineAt, now)
                 .set(CoworkClientSession::getUpdatedAt, now));
     }
 
@@ -391,10 +457,12 @@ public class ClientPresenceService {
             if (!platformHit) return false;
         }
         if (!version.isEmpty()) {
+            String normalizedFilter = "unknown".equalsIgnoreCase(version) ? "unknown" : normalizeVersion(version);
             boolean versionHit = row.getDevices().stream()
                     .anyMatch(d -> "unknown".equalsIgnoreCase(version)
                             ? isBlank(d.getAppVersion())
-                            : version.equalsIgnoreCase(d.getAppVersion() == null ? "" : d.getAppVersion()));
+                            : (normalizedFilter != null && normalizedFilter.equalsIgnoreCase(
+                                    d.getAppVersion() == null ? "" : d.getAppVersion())));
             if (!versionHit) return false;
         }
         if (!search.isEmpty()) {
@@ -442,18 +510,97 @@ public class ClientPresenceService {
         return trimmed;
     }
 
-    static String normalizePlatform(String rawPlatform, String userAgent) {
-        String candidate = rawPlatform == null ? "" : rawPlatform.trim().toLowerCase(Locale.ROOT);
-        if (!candidate.isEmpty()) {
-            if (candidate.contains("mac") || candidate.contains("darwin") || candidate.contains("osx")) return "macos";
-            if (candidate.contains("win")) return "windows";
-            if (candidate.contains("linux") || candidate.contains("ubuntu") || candidate.contains("debian")) return "linux";
+    static boolean isValidModernDeviceId(String raw) {
+        String trimmed = raw == null ? "" : raw.trim();
+        return !trimmed.isEmpty()
+                && DEVICE_ID_PATTERN.matcher(trimmed).matches()
+                && !LEGACY_DEVICE_ID.equalsIgnoreCase(trimmed);
+    }
+
+    static String normalizeVersion(String rawVersion) {
+        String cleaned = sanitizeText(rawVersion, 64);
+        if (cleaned == null) {
+            return null;
         }
+        String stripped = LEADING_V_VERSION_PATTERN.matcher(cleaned).replaceFirst("");
+        return sanitizeText(stripped, 64);
+    }
+
+    static String extractVersionFromUserAgent(String userAgent) {
+        if (isBlank(userAgent)) {
+            return null;
+        }
+        Matcher matcher = UA_COWORK_VERSION_PATTERN.matcher(userAgent);
+        if (!matcher.find()) {
+            return null;
+        }
+        return normalizeVersion(matcher.group(1));
+    }
+
+    static String extractArchFromUserAgent(String userAgent) {
+        if (isBlank(userAgent)) {
+            return null;
+        }
+        if (UA_ARM64_PATTERN.matcher(userAgent).find()) {
+            return "arm64";
+        }
+        if (UA_X64_PATTERN.matcher(userAgent).find()) {
+            return "x64";
+        }
+        if (UA_IA32_PATTERN.matcher(userAgent).find()) {
+            return "ia32";
+        }
+        return null;
+    }
+
+    static String normalizePlatform(String rawPlatform, String userAgent) {
+        return normalizePlatform(rawPlatform, null, userAgent);
+    }
+
+    static String normalizePlatform(String rawPlatform, String secChUaPlatform, String userAgent) {
+        String fromPlatform = matchPlatformToken(rawPlatform);
+        if (fromPlatform != null) {
+            return fromPlatform;
+        }
+        String fromClientHint = matchPlatformToken(stripSurroundingQuotes(secChUaPlatform));
+        if (fromClientHint != null) {
+            return fromClientHint;
+        }
+        String fromUa = matchPlatformFromUserAgent(userAgent);
+        return fromUa != null ? fromUa : "unknown";
+    }
+
+    private static String matchPlatformToken(String raw) {
+        String candidate = raw == null ? "" : raw.trim().toLowerCase(Locale.ROOT);
+        if (candidate.isEmpty()) {
+            return null;
+        }
+        if (candidate.contains("mac") || candidate.contains("darwin") || candidate.contains("osx")) return "macos";
+        if (candidate.contains("win")) return "windows";
+        if (candidate.contains("linux") || candidate.contains("ubuntu") || candidate.contains("debian")) return "linux";
+        return null;
+    }
+
+    private static String matchPlatformFromUserAgent(String userAgent) {
         String ua = userAgent == null ? "" : userAgent.toLowerCase(Locale.ROOT);
-        if (ua.contains("macintosh") || ua.contains("mac os") || ua.contains("darwin")) return "macos";
+        if (ua.isEmpty()) {
+            return null;
+        }
+        if (ua.contains("macintosh") || ua.contains("mac os") || ua.contains("macos")
+                || ua.contains("darwin") || ua.contains("osx")) return "macos";
         if (ua.contains("windows") || ua.contains("win64") || ua.contains("win32")) return "windows";
-        if (ua.contains("linux") || ua.contains("x11")) return "linux";
-        return "unknown";
+        if (ua.contains("linux") || ua.contains("x11") || ua.contains("ubuntu") || ua.contains("debian")) return "linux";
+        return null;
+    }
+
+    private static String stripSurroundingQuotes(String value) {
+        if (value == null) return null;
+        String trimmed = value.trim();
+        if (trimmed.length() >= 2 && ((trimmed.startsWith("\"") && trimmed.endsWith("\""))
+                || (trimmed.startsWith("'") && trimmed.endsWith("'")))) {
+            return trimmed.substring(1, trimmed.length() - 1);
+        }
+        return trimmed;
     }
 
     static String normalizeArch(String rawArch) {
@@ -491,8 +638,12 @@ public class ClientPresenceService {
         return trimmed.length() > maxLength ? trimmed.substring(0, maxLength) : trimmed;
     }
 
-    private static String firstNonBlank(String a, String b) {
-        return !isBlank(a) ? a : b;
+    private static String firstNonBlank(String... values) {
+        if (values == null) return null;
+        for (String value : values) {
+            if (!isBlank(value)) return value;
+        }
+        return null;
     }
 
     private static boolean containsIgnoreCase(String value, String needle) {

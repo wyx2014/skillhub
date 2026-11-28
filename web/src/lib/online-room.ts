@@ -94,6 +94,60 @@ export function platformLabel(platform: string | null | undefined, unknownLabel 
   }
 }
 
+export function isKnownPlatform(platform: string | null | undefined): boolean {
+  const normalized = (platform ?? '').trim().toLowerCase()
+  return normalized === 'macos' || normalized === 'windows' || normalized === 'linux'
+}
+
+export function normalizeDisplayVersion(version: string | null | undefined): string | null {
+  if (typeof version !== 'string') return null
+  const trimmed = version.trim()
+  if (!trimmed) return null
+  const stripped = trimmed.replace(/^[vV](?=\d)/, '').trim()
+  return stripped || null
+}
+
+export function formatClientVersion(
+  version: string | null | undefined,
+  options: { legacy: boolean; legacyLabel: string; unknownLabel: string }
+): string {
+  const normalized = normalizeDisplayVersion(version)
+  if (normalized) return `v${normalized}`
+  return options.legacy ? options.legacyLabel : options.unknownLabel
+}
+
+export function formatClientPlatform(
+  platform: string | null | undefined,
+  arch: string | null | undefined,
+  options: { legacy: boolean; legacyLabel: string; unknownLabel: string }
+): string {
+  const label = isKnownPlatform(platform)
+    ? platformLabel(platform, options.unknownLabel)
+    : (options.legacy ? options.legacyLabel : options.unknownLabel)
+  const trimmedArch = arch?.trim()
+  return isKnownPlatform(platform) && trimmedArch ? `${label} · ${trimmedArch}` : label
+}
+
+export function formatSeatMeta(
+  seat: Pick<OnlineUserSeat, 'primaryPlatform' | 'primaryVersion' | 'legacyOnly'>,
+  labels: { legacyUnreported: string; unknownPlatform: string; unknownVersion: string }
+): string {
+  const hasPlatform = isKnownPlatform(seat.primaryPlatform)
+  const hasVersion = normalizeDisplayVersion(seat.primaryVersion) !== null
+  if (seat.legacyOnly && !hasPlatform && !hasVersion) {
+    return labels.legacyUnreported
+  }
+  const platformText = hasPlatform
+    ? platformLabel(seat.primaryPlatform, labels.unknownPlatform)
+    : (seat.legacyOnly ? labels.legacyUnreported : labels.unknownPlatform)
+  const versionText = formatClientVersion(seat.primaryVersion, {
+    legacy: seat.legacyOnly,
+    legacyLabel: labels.legacyUnreported,
+    unknownLabel: labels.unknownVersion,
+  })
+  return `${platformText} · ${versionText}`
+}
+
 export function maskDeviceId(deviceId: string): string {
   const trimmed = deviceId.trim()
   if (trimmed === 'legacy' || trimmed.length <= 14) return trimmed

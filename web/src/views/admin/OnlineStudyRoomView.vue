@@ -21,9 +21,14 @@ import { logout, token } from '../../lib/auth'
 import { locale, t } from '../../lib/i18n'
 import {
   emptyDeskCount,
+  formatClientPlatform,
+  formatClientVersion,
   formatFocusDuration,
   formatHeartbeatAgo,
+  formatSeatMeta,
+  isKnownPlatform,
   maskDeviceId,
+  normalizeDisplayVersion,
   platformLabel,
   seatAvatarPalette,
   seatInitials,
@@ -97,7 +102,7 @@ const platformOptions = [
   { value: 'macos', label: 'macOS' },
   { value: 'windows', label: 'Windows' },
   { value: 'linux', label: 'Linux' },
-  { value: 'unknown', label: '未知' },
+  { value: 'unknown', label: '未知 / 未上报' },
 ]
 
 async function fetchDashboard(silent = false) {
@@ -223,8 +228,32 @@ function primaryIp(seat: OnlineUserSeat): string {
 }
 
 function devicePlatformText(device: OnlineDeviceInfo): string {
-  const label = platformLabel(device.platform, t('未知'))
-  return device.arch ? `${label} · ${device.arch}` : label
+  return formatClientPlatform(device.platform, device.arch, {
+    legacy: device.source === 'client_config',
+    legacyLabel: t('旧版客户端未上报'),
+    unknownLabel: t('未知'),
+  })
+}
+
+function deviceVersionText(device: OnlineDeviceInfo): string {
+  return formatClientVersion(device.appVersion, {
+    legacy: device.source === 'client_config',
+    legacyLabel: t('旧版客户端未上报'),
+    unknownLabel: t('未知版本'),
+  })
+}
+
+function seatMetaText(seat: OnlineUserSeat): string {
+  return formatSeatMeta(seat, {
+    legacyUnreported: t('旧版客户端未上报'),
+    unknownPlatform: t('未知'),
+    unknownVersion: t('未知版本'),
+  })
+}
+
+function isLegacyMetadataIncomplete(device: OnlineDeviceInfo): boolean {
+  return device.source === 'client_config'
+    && (!normalizeDisplayVersion(device.appVersion) || !isKnownPlatform(device.platform))
 }
 
 onMounted(() => {
@@ -327,7 +356,7 @@ onBeforeUnmount(() => {
               :class="{ selected: platform === bucket.key }"
               @click="togglePlatformFilter(bucket.key)"
             >
-              <span>{{ platformLabel(bucket.key, t('未知')) }}</span>
+              <span>{{ platformLabel(bucket.key, t('未知 / 未上报')) }}</span>
               <strong>{{ bucket.count }}</strong>
             </button>
           </div>
@@ -340,7 +369,7 @@ onBeforeUnmount(() => {
               :class="{ selected: version === bucket.key }"
               @click="toggleVersionFilter(bucket.key)"
             >
-              <span>{{ bucket.key === 'unknown' ? t('未知版本') : `v${bucket.key}` }}</span>
+              <span>{{ bucket.key === 'unknown' ? t('未知 / 未上报版本') : `v${normalizeDisplayVersion(bucket.key) ?? bucket.key}` }}</span>
               <strong>{{ bucket.count }}</strong>
             </button>
           </div>
@@ -366,14 +395,14 @@ onBeforeUnmount(() => {
         <select v-model="platform" class="adm-select" :aria-label="t('筛选平台')" @change="applyFilters">
           <option value="">{{ t('全部平台') }}</option>
           <option v-for="item in platformOptions" :key="item.value" :value="item.value">
-            {{ item.value === 'unknown' ? t('未知') : item.label }}
+            {{ item.value === 'unknown' ? t('未知 / 未上报') : item.label }}
           </option>
         </select>
 
         <select v-model="version" class="adm-select" :aria-label="t('筛选版本')" @change="applyFilters">
           <option value="">{{ t('全部版本') }}</option>
           <option v-for="bucket in summary.versions" :key="bucket.key" :value="bucket.key">
-            {{ bucket.key === 'unknown' ? t('未知版本') : `v${bucket.key}` }} ({{ bucket.count }})
+            {{ bucket.key === 'unknown' ? t('未知 / 未上报版本') : `v${normalizeDisplayVersion(bucket.key) ?? bucket.key}` }} ({{ bucket.count }})
           </option>
         </select>
 
@@ -468,9 +497,7 @@ onBeforeUnmount(() => {
               <div class="desk-nameplate">
                 <strong class="seat-name" :title="seat.username">{{ seat.username }}</strong>
                 <div class="seat-meta">
-                  <span>{{ platformLabel(seat.primaryPlatform, t('未知')) }}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{{ seat.primaryVersion ? `v${seat.primaryVersion}` : t('老版本') }}</span>
+                  <span>{{ seatMetaText(seat) }}</span>
                 </div>
               </div>
             </button>
@@ -523,7 +550,7 @@ onBeforeUnmount(() => {
                 </div>
               </td>
               <td>{{ seat.deviceCount }}</td>
-              <td>{{ platformLabel(seat.primaryPlatform, t('未知')) }} · {{ seat.primaryVersion ? `v${seat.primaryVersion}` : t('未知版本') }}</td>
+              <td>{{ seatMetaText(seat) }}</td>
               <td>
                 <span class="adm-badge" :class="seat.legacyOnly ? '' : 'adm-badge-success'">
                   {{ seat.legacyOnly ? t('配置刷新兼容') : t('实时心跳') }}
@@ -624,7 +651,7 @@ onBeforeUnmount(() => {
               <dl class="device-meta-grid">
                 <div>
                   <dt>{{ t('客户端版本') }}</dt>
-                  <dd>{{ device.appVersion ? `v${device.appVersion}` : t('未知版本') }}</dd>
+                  <dd>{{ deviceVersionText(device) }}</dd>
                 </div>
                 <div>
                   <dt>{{ t('操作系统') }}</dt>
@@ -647,6 +674,9 @@ onBeforeUnmount(() => {
                   <dd>{{ formatFocusDuration(device.onlineSince, effectiveNow, locale) }}</dd>
                 </div>
               </dl>
+              <p v-if="isLegacyMetadataIncomplete(device)" class="device-legacy-note">
+                {{ t('该设备当前通过配置刷新兼容感知在线，升级至新版 TP Cowork 后将自动上报客户端版本与操作系统') }}
+              </p>
             </article>
           </div>
         </div>
@@ -1137,6 +1167,17 @@ onBeforeUnmount(() => {
   font-size: 13px;
   color: var(--adm-ink);
   font-weight: 540;
+}
+
+.device-legacy-note {
+  margin: 12px 0 0;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--adm-canvas);
+  border: 1px dashed var(--adm-border);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--adm-ink-3);
 }
 
 @media (max-width: 1120px) {

@@ -28,10 +28,15 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.Mockito.*;
@@ -128,38 +133,79 @@ class ClientPresenceContractTest {
         });
         when(mapper.selectOne(any())).thenAnswer(inv -> {
             LambdaQueryWrapper<CoworkClientSession> wrapper = inv.getArgument(0);
-            wrapper.getSqlSegment();
-            Collection<Object> values = wrapper.getParamNameValuePairs().values();
+            String sqlSegment = wrapper.getSqlSegment();
+            Map<String, Object> params = wrapper.getParamNameValuePairs();
             return store.values().stream()
-                    .filter(row -> values.contains(row.getUserId()) && values.contains(row.getDeviceId()))
+                    .filter(row -> matchesWhere(row, sqlSegment, params))
                     .map(ClientPresenceContractTest::copy)
                     .findFirst().orElse(null);
         });
         when(mapper.selectList(any())).thenAnswer(inv -> {
             LambdaQueryWrapper<CoworkClientSession> wrapper = inv.getArgument(0);
-            wrapper.getSqlSegment();
-            long minLastSeen = wrapper.getParamNameValuePairs().values().stream()
-                    .filter(Number.class::isInstance)
-                    .mapToLong(v -> ((Number) v).longValue())
-                    .findFirst().orElse(0L);
+            String sqlSegment = wrapper.getSqlSegment();
+            Map<String, Object> params = wrapper.getParamNameValuePairs();
             return store.values().stream()
-                    .filter(row -> row.getLastSeenAt() != null && row.getLastSeenAt() >= minLastSeen)
+                    .filter(row -> matchesWhere(row, sqlSegment, params))
                     .map(ClientPresenceContractTest::copy)
                     .collect(Collectors.toList());
         });
         when(mapper.update(isNull(), any())).thenAnswer(inv -> {
             LambdaUpdateWrapper<CoworkClientSession> wrapper = inv.getArgument(1);
-            wrapper.getSqlSegment();
+            String sqlSegment = wrapper.getSqlSegment();
             String sqlSet = wrapper.getSqlSet();
             Map<String, Object> params = wrapper.getParamNameValuePairs();
-            CoworkClientSession target = store.values().stream()
-                    .filter(row -> params.values().contains(row.getUserId()) && params.values().contains(row.getDeviceId()))
-                    .findFirst().orElse(null);
-            if (target == null) return 0;
-            applySetAssignments(target, sqlSet, params);
-            return 1;
+            int updated = 0;
+            for (CoworkClientSession target : store.values()) {
+                if (matchesWhere(target, sqlSegment, params)) {
+                    applySetAssignments(target, sqlSet, params);
+                    updated++;
+                }
+            }
+            return updated;
         });
         return mapper;
+    }
+
+    private static final Pattern WHERE_CLAUSE_PATTERN = Pattern.compile(
+            "([a-z_]+)\\s*(=|>=)\\s*#\\{[^}]*\\.([^}.]+)\\}");
+
+    private static boolean matchesWhere(CoworkClientSession row, String sqlSegment, Map<String, Object> params) {
+        if (sqlSegment == null || sqlSegment.trim().isEmpty()) {
+            return true;
+        }
+        Matcher matcher = WHERE_CLAUSE_PATTERN.matcher(sqlSegment);
+        while (matcher.find()) {
+            String col = matcher.group(1);
+            String op = matcher.group(2);
+            Object val = params.get(matcher.group(3));
+            switch (col) {
+                case "user_id":
+                    if (!Objects.equals(row.getUserId(), val)) return false;
+                    break;
+                case "device_id":
+                    if (!Objects.equals(row.getDeviceId(), val)) return false;
+                    break;
+                case "source":
+                    if (!Objects.equals(row.getSource(), val)) return false;
+                    break;
+                case "status":
+                    if (!Objects.equals(row.getStatus(), val)) return false;
+                    break;
+                case "last_seen_at":
+                    if (">=".equals(op)) {
+                        if (row.getLastSeenAt() == null || !(val instanceof Number)
+                                || row.getLastSeenAt() < ((Number) val).longValue()) {
+                            return false;
+                        }
+                    } else if (!Objects.equals(row.getLastSeenAt(), val)) {
+                        return false;
+                    }
+                    break;
+                default:
+                    break;
+            }
+        }
+        return true;
     }
 
     private static void applySetAssignments(CoworkClientSession target, String sqlSet, Map<String, Object> params) {
@@ -356,6 +402,8 @@ class ClientPresenceContractTest {
         nowMs.addAndGet(4 * 60_000L);
         mvc.perform(get("/tpcoworkapi/admin/online-users")
                         .header("Authorization", "Bearer admin-token"))
+                .andExpect(jsonPath("$.data.summary.onlineUsers").value(1))
+                .andExpect(jsonPath("$.data.items", hasSize(1)))
                 .andExpect(jsonPath("$.data.items[0].username").value("bob"))
                 .andExpect(jsonPath("$.data.items[0].legacyOnly").value(true));
 
@@ -366,5 +414,217 @@ class ClientPresenceContractTest {
                 .andExpect(jsonPath("$.data.summary.onlineUsers").value(0))
                 .andExpect(jsonPath("$.data.summary.todayActiveUsers").value(2));
         assertEquals(4, store.size());
+    }
+
+    @Test
+    void recordsNodeClientConfigAsUnknownWithoutMetadataHeaders() throws Exception {
+        mvc.perform(get("/tpcoworkapi/client-config")
+                        .header("Authorization", "Bearer bob-token")
+                        .header("User-Agent", "node"))
+                .andExpect(status().isOk());
+
+        mvc.perform(get("/tpcoworkapi/admin/online-users")
+                        .header("Authorization", "Bearer admin-token"))
+                .andExpect(jsonPath("$.data.summary.onlineUsers").value(1))
+                .andExpect(jsonPath("$.data.summary.platforms[0].key").value("unknown"))
+                .andExpect(jsonPath("$.data.summary.platforms[0].count").value(1))
+                .andExpect(jsonPath("$.data.summary.versions[0].key").value("unknown"))
+                .andExpect(jsonPath("$.data.summary.versions[0].count").value(1))
+                .andExpect(jsonPath("$.data.items", hasSize(1)))
+                .andExpect(jsonPath("$.data.items[0].legacyOnly").value(true))
+                .andExpect(jsonPath("$.data.items[0].primaryPlatform").value("unknown"))
+                .andExpect(jsonPath("$.data.items[0].primaryVersion").value(nullValue()))
+                .andExpect(jsonPath("$.data.items[0].devices[0].deviceId").value("legacy"))
+                .andExpect(jsonPath("$.data.items[0].devices[0].source").value("client_config"))
+                .andExpect(jsonPath("$.data.items[0].devices[0].platform").value("unknown"))
+                .andExpect(jsonPath("$.data.items[0].devices[0].appVersion").value(nullValue()))
+                .andExpect(jsonPath("$.data.items[0].devices[0].arch").value(nullValue()));
+    }
+
+    @Test
+    void extractsLegacyMetadataFromCoworkHeadersSecChUaAndUserAgent() throws Exception {
+        // Bob sends only User-Agent: TPCowork/0.2.2 (macos; arm64) without X-Cowork-* headers.
+        mvc.perform(get("/tpcoworkapi/client-config")
+                        .header("Authorization", "Bearer bob-token")
+                        .header("User-Agent", "TPCowork/0.2.2 (macos; arm64)"))
+                .andExpect(status().isOk());
+
+        // Alice arrives 5s later and sends node UA + Sec-CH-UA-Platform: "Windows".
+        nowMs.addAndGet(5_000L);
+        mvc.perform(get("/tpcoworkapi/client-config")
+                        .header("Authorization", "Bearer alice-token")
+                        .header("User-Agent", "node")
+                        .header("Sec-CH-UA-Platform", "\"Windows\""))
+                .andExpect(status().isOk());
+
+        mvc.perform(get("/tpcoworkapi/admin/online-users")
+                        .header("Authorization", "Bearer admin-token"))
+                .andExpect(jsonPath("$.data.items", hasSize(2)))
+                .andExpect(jsonPath("$.data.items[0].username").value("bob"))
+                .andExpect(jsonPath("$.data.items[0].primaryPlatform").value("macos"))
+                .andExpect(jsonPath("$.data.items[0].primaryVersion").value("0.2.2"))
+                .andExpect(jsonPath("$.data.items[0].devices[0].arch").value("arm64"))
+                .andExpect(jsonPath("$.data.items[1].username").value("alice"))
+                .andExpect(jsonPath("$.data.items[1].primaryPlatform").value("windows"))
+                .andExpect(jsonPath("$.data.items[1].primaryVersion").value(nullValue()));
+
+        // Explicit X-Cowork-* headers override UA and strip optional leading v on appVersion.
+        mvc.perform(get("/tpcoworkapi/client-config")
+                        .header("Authorization", "Bearer bob-token")
+                        .header("User-Agent", "node")
+                        .header("X-Cowork-Version", "v0.2.3")
+                        .header("X-Cowork-Platform", "darwin")
+                        .header("X-Cowork-Arch", "aarch64"))
+                .andExpect(status().isOk());
+
+        mvc.perform(get("/tpcoworkapi/admin/online-users")
+                        .header("Authorization", "Bearer admin-token"))
+                .andExpect(jsonPath("$.data.items[0].primaryPlatform").value("macos"))
+                .andExpect(jsonPath("$.data.items[0].primaryVersion").value("0.2.3"))
+                .andExpect(jsonPath("$.data.items[0].devices[0].arch").value("arm64"));
+    }
+
+    @Test
+    void stripsLeadingVFromAppVersionInHeartbeatSummaryAndFilters() throws Exception {
+        mvc.perform(post("/tpcoworkapi/client/heartbeat")
+                        .header("Authorization", "Bearer alice-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"deviceId\":\"dev-v1\",\"appVersion\":\"v0.2.2\",\"platform\":\"macos\",\"arch\":\"arm64\"}"))
+                .andExpect(jsonPath("$.code").value(200));
+
+        mvc.perform(post("/tpcoworkapi/client/heartbeat")
+                        .header("Authorization", "Bearer bob-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"deviceId\":\"dev-v2\",\"appVersion\":\"V1.3.0-rc.1\",\"platform\":\"linux\",\"arch\":\"x64\"}"))
+                .andExpect(jsonPath("$.code").value(200));
+
+        mvc.perform(get("/tpcoworkapi/admin/online-users")
+                        .param("version", "v0.2.2")
+                        .header("Authorization", "Bearer admin-token"))
+                .andExpect(jsonPath("$.data.summary.versions[?(@.key=='0.2.2')].count", contains(1)))
+                .andExpect(jsonPath("$.data.summary.versions[?(@.key=='1.3.0-rc.1')].count", contains(1)))
+                .andExpect(jsonPath("$.data.items", hasSize(1)))
+                .andExpect(jsonPath("$.data.items[0].username").value("alice"))
+                .andExpect(jsonPath("$.data.items[0].primaryVersion").value("0.2.2"))
+                .andExpect(jsonPath("$.data.items[0].devices[0].appVersion").value("0.2.2"));
+
+        mvc.perform(get("/tpcoworkapi/admin/online-users")
+                        .param("version", "1.3.0-rc.1")
+                        .header("Authorization", "Bearer admin-token"))
+                .andExpect(jsonPath("$.data.items", hasSize(1)))
+                .andExpect(jsonPath("$.data.items[0].username").value("bob"))
+                .andExpect(jsonPath("$.data.items[0].primaryVersion").value("1.3.0-rc.1"));
+    }
+
+    @Test
+    void skipsLegacySessionWhenClientConfigCarriesModernDeviceIdHeader() throws Exception {
+        mvc.perform(get("/tpcoworkapi/client-config")
+                        .header("Authorization", "Bearer alice-token")
+                        .header("User-Agent", "node")
+                        .header("X-Cowork-Device-Id", "dev-modern-1"))
+                .andExpect(status().isOk());
+
+        assertFalse(store.containsKey("u-alice|legacy"));
+        mvc.perform(get("/tpcoworkapi/admin/online-users")
+                        .header("Authorization", "Bearer admin-token"))
+                .andExpect(jsonPath("$.data.summary.onlineUsers").value(0))
+                .andExpect(jsonPath("$.data.items", hasSize(0)));
+
+        // A legacy client on the same account without X-Cowork-Device-Id still records legacy fallback.
+        mvc.perform(get("/tpcoworkapi/client-config")
+                        .header("Authorization", "Bearer alice-token")
+                        .header("User-Agent", "node"))
+                .andExpect(status().isOk());
+
+        mvc.perform(get("/tpcoworkapi/admin/online-users")
+                        .header("Authorization", "Bearer admin-token"))
+                .andExpect(jsonPath("$.data.summary.onlineUsers").value(1))
+                .andExpect(jsonPath("$.data.items", hasSize(1)))
+                .andExpect(jsonPath("$.data.items[0].legacyOnly").value(true));
+    }
+
+    @Test
+    void preventsZombieLegacyRevivalAcrossOfflineAndTimeout() throws Exception {
+        // Scenario A: legacy client-config -> heartbeat -> legacy client-config -> offline(dev-1) => no zombie legacy.
+        mvc.perform(get("/tpcoworkapi/client-config")
+                        .header("Authorization", "Bearer alice-token")
+                        .header("User-Agent", "node"))
+                .andExpect(status().isOk());
+        mvc.perform(post("/tpcoworkapi/client/heartbeat")
+                        .header("Authorization", "Bearer alice-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"deviceId\":\"dev-1\",\"appVersion\":\"0.2.2\",\"platform\":\"macos\",\"arch\":\"arm64\"}"))
+                .andExpect(jsonPath("$.code").value(200));
+        mvc.perform(get("/tpcoworkapi/client-config")
+                        .header("Authorization", "Bearer alice-token")
+                        .header("User-Agent", "node"))
+                .andExpect(status().isOk());
+        mvc.perform(post("/tpcoworkapi/client/offline")
+                        .header("Authorization", "Bearer alice-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"deviceId\":\"dev-1\"}"))
+                .andExpect(jsonPath("$.code").value(200));
+
+        mvc.perform(get("/tpcoworkapi/admin/online-users")
+                        .header("Authorization", "Bearer admin-token"))
+                .andExpect(jsonPath("$.data.summary.onlineUsers").value(0))
+                .andExpect(jsonPath("$.data.items", hasSize(0)));
+
+        // Scenario B: multi-device dev-1 + dev-2 + client-config(X-Cowork-Device-Id) => offline(dev-1) keeps dev-2, offline(dev-2) clears all.
+        nowMs.addAndGet(10_000L);
+        mvc.perform(post("/tpcoworkapi/client/heartbeat")
+                        .header("Authorization", "Bearer bob-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"deviceId\":\"dev-1\",\"appVersion\":\"0.2.2\",\"platform\":\"macos\"}"))
+                .andExpect(jsonPath("$.code").value(200));
+        mvc.perform(post("/tpcoworkapi/client/heartbeat")
+                        .header("Authorization", "Bearer bob-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"deviceId\":\"dev-2\",\"appVersion\":\"0.2.2\",\"platform\":\"windows\"}"))
+                .andExpect(jsonPath("$.code").value(200));
+        mvc.perform(get("/tpcoworkapi/client-config")
+                        .header("Authorization", "Bearer bob-token")
+                        .header("X-Cowork-Device-Id", "dev-1"))
+                .andExpect(status().isOk());
+
+        mvc.perform(post("/tpcoworkapi/client/offline")
+                        .header("Authorization", "Bearer bob-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"deviceId\":\"dev-1\"}"))
+                .andExpect(jsonPath("$.code").value(200));
+        mvc.perform(get("/tpcoworkapi/admin/online-users")
+                        .header("Authorization", "Bearer admin-token"))
+                .andExpect(jsonPath("$.data.summary.onlineUsers").value(1))
+                .andExpect(jsonPath("$.data.items", hasSize(1)))
+                .andExpect(jsonPath("$.data.items[0].username").value("bob"))
+                .andExpect(jsonPath("$.data.items[0].legacyOnly").value(false))
+                .andExpect(jsonPath("$.data.items[0].deviceCount").value(1));
+
+        mvc.perform(post("/tpcoworkapi/client/offline")
+                        .header("Authorization", "Bearer bob-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"deviceId\":\"dev-2\"}"))
+                .andExpect(jsonPath("$.code").value(200));
+        mvc.perform(get("/tpcoworkapi/admin/online-users")
+                        .header("Authorization", "Bearer admin-token"))
+                .andExpect(jsonPath("$.data.summary.onlineUsers").value(0))
+                .andExpect(jsonPath("$.data.items", hasSize(0)));
+
+        // Scenario C: legacy client-config -> heartbeat(dev-1) -> 4 minutes timeout => no zombie legacy revival.
+        nowMs.addAndGet(10_000L);
+        mvc.perform(get("/tpcoworkapi/client-config")
+                        .header("Authorization", "Bearer alice-token")
+                        .header("User-Agent", "node"))
+                .andExpect(status().isOk());
+        mvc.perform(post("/tpcoworkapi/client/heartbeat")
+                        .header("Authorization", "Bearer alice-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"deviceId\":\"dev-1\",\"appVersion\":\"0.2.2\",\"platform\":\"macos\"}"))
+                .andExpect(jsonPath("$.code").value(200));
+        nowMs.addAndGet(4 * 60_000L);
+        mvc.perform(get("/tpcoworkapi/admin/online-users")
+                        .header("Authorization", "Bearer admin-token"))
+                .andExpect(jsonPath("$.data.summary.onlineUsers").value(0))
+                .andExpect(jsonPath("$.data.items", hasSize(0)));
     }
 }
