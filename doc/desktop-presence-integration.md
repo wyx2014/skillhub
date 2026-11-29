@@ -4,12 +4,12 @@
 
 ## 1. 混合兼容机制（老版本零改造可用）
 
-- **老版本兜底**：现有桌面端登录后每 5 分钟刷新一次 `GET /tpcoworkapi/client-config`。SkillHub 后端已在该接口内静默记录在线状态（`source = client_config`，离线判定窗口 7 分钟）。未升级的客户端也能立即出现在在线用户视图中（标记为「兼容 / 老版本」）。
-- **新版本精准上报**：升级接入下述心跳与下线接口后（`source = heartbeat`，离线判定窗口 3 分钟），可获得：
+- **老版本兜底**：现有桌面端登录后每 5 分钟刷新一次 `GET /tpcoworkapi/client-config`。SkillHub 后端已在该接口内静默记录在线状态（`source = client_config`，离线判定窗口 7 分钟）。未升级的客户端也能立即出现在在线用户视图中（标记为「兼容 / 旧版客户端未上报」）。
+- **新版本精准上报**：升级接入下述心跳、下线接口与通用客户端请求头后（`source = heartbeat`，离线判定窗口 3 分钟），可获得：
   - 分钟级在线/离线感知，主动退出秒级下线；
   - 同账号多台设备独立区分与汇总；
   - 准确的客户端版本号（`appVersion`）与操作系统/架构（`platform` / `arch`）；
-  - 同一用户存在活跃心跳设备时，服务端自动抑制其 `legacy` 兜底记录，不会重复计数。
+  - 同一用户存在活跃心跳设备时，服务端自动抑制其 `legacy` 兜底记录；同时新版请求 `client-config` 携带 `X-Cowork-Device-Id` 后不会刷新 `legacy`，且 `heartbeat` / 最后一个设备 `offline` 会联动清理残留 `legacy`，彻底避免退出或心跳超时后在 7 分钟窗口内回退为 `legacy`。
 
 ## 2. 接口契约
 
@@ -40,9 +40,9 @@ POST /tpcoworkapi/client/heartbeat
 字段约束：
 
 - `deviceId`：**必填**，1–128 位字符，仅允许 `[A-Za-z0-9._:@-]`，不可使用保留值 `legacy`。建议客户端首次启动时随机生成一个匿名 UUID 并持久化保存在本机应用数据目录，不要包含机器名或个人隐私信息。
-- `appVersion`：选填，最多 64 字符，客户端版本号（不带 `v` 前缀，例如 `0.2.2`）。
-- `platform`：选填，建议传 `macos` / `windows` / `linux`（服务端也会自动兼容 `darwin`、`win32` 等值）。
-- `arch`：选填，建议传 `arm64` / `x64`（服务端自动将 `aarch64` 规整为 `arm64`、`x86_64`/`amd64` 规整为 `x64`）。
+- `appVersion`：选填，最多 64 字符，客户端版本号（建议不带 `v` 前缀，例如 `0.2.2`；若携带前导 `v`/`V`，服务端会自动剥离）。
+- `platform`：选填，建议传 `macos` / `windows` / `linux`（服务端也会自动兼容 `darwin`、`win32` 等值，或从 `Sec-CH-UA-Platform` / `User-Agent` 兜底识别）。
+- `arch`：选填，建议传 `arm64` / `x64`（服务端自动将 `aarch64` 规整为 `arm64`、`x86_64`/`amd64` 规整为 `x64`，缺省时尝试从 `User-Agent` 兜底识别）。
 
 成功响应：
 
@@ -71,7 +71,19 @@ POST /tpcoworkapi/client/offline
 }
 ```
 
-成功响应：`{ "code": 200, "message": "success", "data": null }`（幂等）。
+成功响应：`{ "code": 200, "message": "success", "data": null }`（幂等）。当该账号已无其他活跃心跳设备时，服务端会同步清理残留的 `legacy` 在线占位，防止在 7 分钟窗口内因不久前刷新过 `client-config` 而重新回退显示为 `legacy`。
+
+### 2.3 通用客户端请求头约定（含 `client-config` 防回退）
+
+新版桌面端在请求 `GET /tpcoworkapi/client-config`（及所有发往 SkillHub 的请求）时，建议统一附加以下请求头：
+
+| 请求头 | 说明 |
+| --- | --- |
+| `X-Cowork-Device-Id` | 与 `/tpcoworkapi/client/heartbeat` 相同的持久化匿名设备 ID（非空且不可为 `legacy`）。`GET /tpcoworkapi/client-config` 携带有效的该请求头时，服务端直接跳过写入/刷新 `legacy` 记录；未携带该头的纯老客户端仍正常写入 `legacy`，从而兼容同一账号下新旧客户端混用场景 |
+| `X-Cowork-Version` | 选填，客户端版本号（也兼容 `X-App-Version`），自动剥离可选前导 `v`/`V` |
+| `X-Cowork-Platform` | 选填，操作系统标识（如 `macos` / `windows` / `linux`，也兼容标准 `Sec-CH-UA-Platform`） |
+| `X-Cowork-Arch` | 选填，CPU 架构（如 `arm64` / `x64`） |
+| `User-Agent` | 推荐格式：`TPCowork/<version> (<platform>; <arch>)`，例如 `TPCowork/0.2.2 (macos; arm64)`。当未传自定义头时，服务端会从 `User-Agent` 兜底解析版本、平台（含 `macos`/`osx`）与架构 |
 
 ## 3. 桌面端建议实现节拍
 
