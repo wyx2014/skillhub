@@ -61,8 +61,8 @@
         </div>
       </div>
       <router-link
-        v-if="isOwner"
-        :to="{ name: 'publish', query: { owner: item.ownerHandle, slug: item.skill.slug } }"
+        v-if="canManage"
+        :to="{ name: 'publish', query: { skillId: item.skill._id, owner: item.ownerHandle, slug: item.skill.slug } }"
         class="button button-dark"
         ><Plus :size="15" /> {{ t('发布新版本') }}</router-link
       >

@@ -59,6 +59,10 @@ test('interpolation preserves parameters and translates dynamic backend validati
   assert.equal(t('搜索「{query}」', { query: '<script>$&{count}</script>' }), 'Search: “<script>$&{count}</script>”')
   assert.equal(t('上传失败：scripts/example.py'), 'Upload failed: scripts/example.py')
   assert.equal(t('新版本号必须高于已发布版本 v1.2.3'), 'The new version must be higher than v1.2.3.')
+  assert.equal(
+    t('公开技能库中已存在同名技能「self-improvement」（对应技能 self-improving-agent，作者：wangyb），请由原作者或管理员在原技能页面发布新版本，不要重复创建'),
+    'A public skill named "self-improvement" (skill self-improving-agent, author: wangyb) already exists. Have the author or an administrator publish a new version on the existing skill page instead of creating a duplicate.',
+  )
   assert.equal(t('用户名或密码错误'), 'Incorrect username or password')
   assert.equal(t('Unknown server message'), 'Unknown server message')
   setLocale('zh-CN')

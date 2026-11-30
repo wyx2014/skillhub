@@ -68,6 +68,7 @@ export const safetyBadgeClass = (level?: string | null) =>
 export interface Skill {
   _id: string
   slug: string
+  skillName?: string
   displayName: string
   summary: string
   description?: string

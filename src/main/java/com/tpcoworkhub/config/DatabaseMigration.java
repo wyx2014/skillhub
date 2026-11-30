@@ -1,9 +1,13 @@
 package com.tpcoworkhub.config;
 
+import com.tpcoworkhub.common.SkillFrontmatter;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
+
+import java.util.List;
+import java.util.Map;
 
 @Component
 public class DatabaseMigration implements CommandLineRunner {
@@ -20,6 +24,7 @@ public class DatabaseMigration implements CommandLineRunner {
                 ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
         jdbcTemplate.update("INSERT IGNORE INTO model_fallback VALUES (1, 'initial', false, '', '', '', '[]', '')");
         ensureColumn("skills", "slug", "VARCHAR(128)");
+        ensureColumn("skills", "skill_name", "VARCHAR(128)");
         ensureColumn("skills", "display_name", "VARCHAR(128)");
         ensureColumn("skills", "summary", "VARCHAR(512)");
         ensureColumn("skills", "latest_version_id", "VARCHAR(64)");
@@ -62,6 +67,7 @@ public class DatabaseMigration implements CommandLineRunner {
                 "UNIQUE KEY `uk_skill_version_files_path` (`version_id`, `path`)," +
                 "KEY `idx_skill_version_files_version` (`version_id`)" +
                 ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+        backfillSkillNames();
         jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS `feedback` (" +
                 "`id` VARCHAR(64) PRIMARY KEY," +
                 "`username` VARCHAR(128)," +
@@ -119,5 +125,59 @@ public class DatabaseMigration implements CommandLineRunner {
         if (count == null || count == 0) {
             jdbcTemplate.execute("ALTER TABLE `" + table + "` ADD COLUMN `" + column + "` " + definition);
         }
+    }
+
+    /** Idempotently populates skills.skill_name from the latest version's SKILL.md frontmatter name, falling back to slug. */
+    private void backfillSkillNames() {
+        List<Map<String, Object>> missing = jdbcTemplate.queryForList(
+                "SELECT `id`, `slug`, `latest_version_id` FROM `skills` WHERE `skill_name` IS NULL OR TRIM(`skill_name`) = ''");
+        for (Map<String, Object> row : missing) {
+            String id = asTrimmedString(row.get("id"));
+            if (id == null) {
+                continue;
+            }
+            String slug = asTrimmedString(row.get("slug"));
+            String latestVersionId = asTrimmedString(row.get("latest_version_id"));
+            String readmeContent = loadVersionReadmeContent(latestVersionId);
+            String resolved = SkillFrontmatter.resolveSkillName(readmeContent, slug);
+            if (resolved != null) {
+                jdbcTemplate.update(
+                        "UPDATE `skills` SET `skill_name` = ? WHERE `id` = ? AND (`skill_name` IS NULL OR TRIM(`skill_name`) = '')",
+                        resolved, id);
+            }
+        }
+    }
+
+    private String loadVersionReadmeContent(String versionId) {
+        if (versionId == null) {
+            return null;
+        }
+        List<Map<String, Object>> versions = jdbcTemplate.queryForList(
+                "SELECT `readme_path` FROM `skill_versions` WHERE `id` = ? LIMIT 1", versionId);
+        String readmePath = versions.isEmpty() ? null : asTrimmedString(versions.get(0).get("readme_path"));
+        if (readmePath != null) {
+            List<Map<String, Object>> exact = jdbcTemplate.queryForList(
+                    "SELECT `content` FROM `skill_version_files` WHERE `version_id` = ? AND `path` = ? LIMIT 1",
+                    versionId, readmePath);
+            if (!exact.isEmpty()) {
+                return asRawString(exact.get(0).get("content"));
+            }
+        }
+        List<Map<String, Object>> fallback = jdbcTemplate.queryForList(
+                "SELECT `content` FROM `skill_version_files` WHERE `version_id` = ? AND LOWER(`path`) IN ('skill.md', 'skills.md') LIMIT 1",
+                versionId);
+        return fallback.isEmpty() ? null : asRawString(fallback.get(0).get("content"));
+    }
+
+    private static String asTrimmedString(Object value) {
+        if (value == null) {
+            return null;
+        }
+        String text = String.valueOf(value).trim();
+        return text.isEmpty() ? null : text;
+    }
+
+    private static String asRawString(Object value) {
+        return value == null ? null : String.valueOf(value);
     }
 }

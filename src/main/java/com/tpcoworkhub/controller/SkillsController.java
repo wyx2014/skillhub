@@ -54,7 +54,9 @@ public class SkillsController {
 
     @PostMapping(value = "/publish", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public Result<SkillsService.PublishResult> publish(
-            @RequestParam String slug,
+            @RequestParam(required = false) String skillId,
+            @RequestParam(required = false) String ownerHandle,
+            @RequestParam(required = false) String slug,
             @RequestParam String displayName,
             @RequestParam(required = false) String summary,
             @RequestParam(defaultValue = "1.0.0") String version,
@@ -65,6 +67,8 @@ public class SkillsController {
             @RequestParam("files") MultipartFile[] files,
             HttpServletRequest request) {
         SkillsService.PublishRequest publishRequest = new SkillsService.PublishRequest();
+        publishRequest.setSkillId(skillId);
+        publishRequest.setOwnerHandle(ownerHandle);
         publishRequest.setSlug(slug);
         publishRequest.setDisplayName(displayName);
         publishRequest.setSummary(summary);
@@ -75,6 +79,8 @@ public class SkillsController {
         publishRequest.setTags(tags);
         try {
             return Result.success(skillsService.publish(currentUser(request), publishRequest, files));
+        } catch (SecurityException e) {
+            return Result.error(403, e.getMessage());
         } catch (IllegalArgumentException e) {
             return Result.error(400, e.getMessage());
         }

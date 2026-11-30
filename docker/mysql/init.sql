@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS `skills` (
   `id` VARCHAR(64),
   `owner_user_id` VARCHAR(128),
   `slug` VARCHAR(128),
+  `skill_name` VARCHAR(128),
   `display_name` VARCHAR(128),
   `summary` VARCHAR(512),
   `latest_version_id` VARCHAR(64),

@@ -231,10 +231,10 @@ public class ConvexController {
                     .isNull(Skills::getDeletedAt)
                     .orderByDesc(Skills::getUpdatedAt)
             );
+            boolean isAdmin = isCurrentAdmin(user);
             List<Map<String, Object>> page = new ArrayList<>();
             for (Skills s : list) {
                 boolean isOwner = user != null && user.getId().equals(s.getOwnerUserId());
-                boolean isAdmin = user != null && "admin".equalsIgnoreCase(user.getRole());
                 boolean isApproved = "approved".equals(s.getApprovalStatus());
                 // 首页只展示：已通过审核的公开技能，或是自己的技能（包括待审）
                 if (!isApproved && !isOwner && !isAdmin) {
@@ -256,7 +256,7 @@ public class ConvexController {
                     } catch (Exception ignored) {}
                 }
                 
-                Users owner = usersService.getById(s.getOwnerUserId());
+                Users owner = s.getOwnerUserId() == null ? null : usersService.getById(s.getOwnerUserId());
                 if (owner != null) {
                     entry.put("ownerHandle", owner.getUsername());
                     Map<String, Object> oMap = new HashMap<>();
@@ -275,28 +275,45 @@ public class ConvexController {
         }
 
         if ("skills:getBySlug".equals(path) || "skills:getBySlugForStaff".equals(path)) {
-            String slug = (String) args.get("slug");
-            String ownerHandle = (String) args.get("ownerHandle");
-            if (slug == null) {
-                return null;
-            }
-            
-            LambdaQueryWrapper<Skills> query = new LambdaQueryWrapper<Skills>().eq(Skills::getSlug, slug).isNull(Skills::getDeletedAt);
-            if (ownerHandle != null && !ownerHandle.isEmpty()) {
-                Users owner = usersService.getOne(new LambdaQueryWrapper<Users>().eq(Users::getUsername, ownerHandle));
-                if (owner != null) {
-                    query.eq(Skills::getOwnerUserId, owner.getId());
-                } else {
+            String skillId = trimToNull(asStringArg(args.get("skillId")));
+            String slug = trimToNull(asStringArg(args.get("slug")));
+            String ownerHandle = trimToNull(asStringArg(args.get("ownerHandle")));
+            Skills s;
+            if (skillId != null) {
+                s = skillsService.getById(skillId);
+                if (s == null || s.getDeletedAt() != null) {
+                    return null;
+                }
+                if (slug != null && !slug.equals(s.getSlug())) {
+                    return null;
+                }
+                if (ownerHandle != null) {
+                    Users existingOwner = s.getOwnerUserId() == null ? null : usersService.getById(s.getOwnerUserId());
+                    if (existingOwner == null || !ownerHandle.equals(existingOwner.getUsername())) {
+                        return null;
+                    }
+                }
+            } else {
+                if (slug == null) {
+                    return null;
+                }
+                LambdaQueryWrapper<Skills> query = new LambdaQueryWrapper<Skills>().eq(Skills::getSlug, slug).isNull(Skills::getDeletedAt);
+                if (ownerHandle != null) {
+                    Users owner = usersService.getOne(new LambdaQueryWrapper<Users>().eq(Users::getUsername, ownerHandle));
+                    if (owner != null) {
+                        query.eq(Skills::getOwnerUserId, owner.getId());
+                    } else {
+                        return null;
+                    }
+                }
+                s = skillsService.getOne(query, false);
+                if (s == null) {
                     return null;
                 }
             }
-            Skills s = skillsService.getOne(query, false);
-            if (s == null) {
-                return null;
-            }
             
             boolean isOwner = user != null && user.getId().equals(s.getOwnerUserId());
-            boolean isAdmin = user != null && "admin".equalsIgnoreCase(user.getRole());
+            boolean isAdmin = isCurrentAdmin(user);
             // 待审核和已拒绝的技能，只有作者和管理员可见
             if (!"approved".equals(s.getApprovalStatus()) && !isOwner && !isAdmin) {
                 return null;
@@ -318,7 +335,7 @@ public class ConvexController {
                 } catch (Exception ignored) {}
             }
             
-            Users owner = usersService.getById(s.getOwnerUserId());
+            Users owner = s.getOwnerUserId() == null ? null : usersService.getById(s.getOwnerUserId());
             if (owner != null) {
                 entry.put("ownerHandle", owner.getUsername());
                 Map<String, Object> oMap = new HashMap<>();
@@ -355,7 +372,7 @@ public class ConvexController {
         }
 
         if ("skills:listPendingReview".equals(path)) {
-            if (user == null || !"admin".equalsIgnoreCase(user.getRole())) {
+            if (!isCurrentAdmin(user)) {
                 throw new SecurityException("仅管理员可访问");
             }
             List<Skills> list = skillsService.list(
@@ -434,28 +451,12 @@ public class ConvexController {
         }
 
         if ("skills:approve".equals(path)) {
-            if (user == null || !"admin".equalsIgnoreCase(user.getRole())) {
-                throw new SecurityException("仅管理员可操作");
-            }
-            String skillId = (String) args.get("skillId");
-            if (skillId == null) throw new IllegalArgumentException("skillId is required");
-            Skills s = skillsService.getById(skillId);
-            if (s == null || s.getDeletedAt() != null) throw new IllegalArgumentException("技能不存在");
-            if (s.getLatestVersionId() != null) {
-                SkillVersion latest = skillsService.ensureScanned(s.getLatestVersionId());
-                if ("danger".equals(latest.getSafetyLevel()) && !Boolean.TRUE.equals(args.get("acknowledgeRisk"))) {
-                    throw new IllegalArgumentException("该技能当前版本存在高危安全问题，请查看扫描报告并确认风险后再通过审核");
-                }
-            }
-            s.setApprovalStatus("approved");
-            s.setRejectionReason("");
-            s.setUpdatedAt(System.currentTimeMillis());
-            skillsService.updateById(s);
+            skillsService.approveSkill(user, asStringArg(args.get("skillId")), Boolean.TRUE.equals(args.get("acknowledgeRisk")));
             return true;
         }
 
         if ("skills:reject".equals(path)) {
-            if (user == null || !"admin".equalsIgnoreCase(user.getRole())) {
+            if (!isCurrentAdmin(user)) {
                 throw new SecurityException("仅管理员可操作");
             }
             String skillId = (String) args.get("skillId");
@@ -472,7 +473,7 @@ public class ConvexController {
         }
 
         if ("admin:repairHistoricalSummaries".equals(path)) {
-            if (user == null || !"admin".equalsIgnoreCase(user.getRole())) {
+            if (!isCurrentAdmin(user)) {
                 throw new SecurityException("仅管理员可操作该修复接口");
             }
             skillsService.repairSummaries();
@@ -549,24 +550,28 @@ public class ConvexController {
 
         if ("skills:publishVersion".equals(path)) {
             if (user == null) throw new SecurityException("请先登录再发布技能");
-            if (args.get("ownerHandle") != null && !user.getUsername().equals(args.get("ownerHandle"))) {
-                throw new SecurityException("仅作者本人可以发布新版本");
+            String skillId = trimToNull(asStringArg(args.get("skillId")));
+            String ownerHandle = trimToNull(asStringArg(args.get("ownerHandle")));
+            if (ownerHandle != null && !user.getUsername().equals(ownerHandle) && !isCurrentAdmin(user)) {
+                throw new SecurityException("仅作者本人和管理员可以发布新版本");
             }
-            String slug = (String) args.get("slug");
-            String displayName = (String) args.get("displayName");
-            String version = (String) args.get("version");
-            String changelog = (String) args.get("changelog");
+            String slug = asStringArg(args.get("slug"));
+            String displayName = asStringArg(args.get("displayName"));
+            String version = asStringArg(args.get("version"));
+            String changelog = asStringArg(args.get("changelog"));
             List<?> filesList = (List<?>) args.get("files");
             if (filesList == null || filesList.isEmpty()) throw new IllegalArgumentException("至少上传一个文件");
             
             SkillsService.PublishRequest publishRequest = new SkillsService.PublishRequest();
+            publishRequest.setSkillId(skillId);
+            publishRequest.setOwnerHandle(ownerHandle);
             publishRequest.setSlug(slug);
             publishRequest.setDisplayName(displayName);
             publishRequest.setVersion(version);
             publishRequest.setChangelog(changelog);
-            publishRequest.setSummary((String) args.get("summary"));
+            publishRequest.setSummary(asStringArg(args.get("summary")));
             publishRequest.setVisibility("public");
-            publishRequest.setCategory((String) args.getOrDefault("category", "general"));
+            publishRequest.setCategory(asStringArg(args.getOrDefault("category", "general")));
             Object tags = args.get("tags");
             if (tags instanceof List) {
                 List<String> tagValues = new ArrayList<>();
@@ -613,6 +618,7 @@ public class ConvexController {
             res.put("fileCount", publishRes.getFileCount());
             res.put("safetyLevel", publishRes.getSafetyLevel());
             res.put("safetyScore", publishRes.getSafetyScore());
+            res.put("skillName", publishRes.getSkillName());
             return res;
         }
 
@@ -636,10 +642,31 @@ public class ConvexController {
         return buffer.toByteArray();
     }
 
+    private boolean isCurrentAdmin(AuthUser user) {
+        if (user == null) {
+            return false;
+        }
+        Users dbUser = usersService.getById(user.getId());
+        return dbUser != null && "admin".equalsIgnoreCase(dbUser.getRole());
+    }
+
+    private static String asStringArg(Object value) {
+        return value instanceof String ? (String) value : null;
+    }
+
+    private static String trimToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
     private Map<String, Object> mapSkill(Skills s) {
         Map<String, Object> m = new HashMap<>();
         m.put("_id", s.getId());
         m.put("slug", s.getSlug());
+        m.put("skillName", skillsService.resolveSkillName(s));
         m.put("displayName", s.getDisplayName());
         m.put("summary", s.getSummary());
         m.put("description", s.getDescription());
