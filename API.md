@@ -154,7 +154,9 @@ Content-Type: multipart/form-data
 
 字段：
 
-- `slug`
+- `skillId`：可选；更新已有技能时指定目标技能 ID（作者本人或管理员均可在原 `skillId` 下发布新版本并保留原归属）
+- `ownerHandle`：可选；更新已有技能时可指定原技能作者用户名（仅原作者本人或管理员允许）
+- `slug`（未传 `skillId` 时必填；传 `skillId` 时须与原技能一致）
 - `displayName`
 - `summary`：可选，最多 512 字符；留空时从 SKILL.md 提取
 - `version`
@@ -166,6 +168,8 @@ Content-Type: multipart/form-data
 
 规则：
 
+- 服务端会解析根目录 `SKILL.md` YAML frontmatter 的顶层 `name`（去除首尾空白与成对引号，解析不到时安全回退到 `slug`），并在列表与详情 DTO 中返回 `skillName` 字段（包含 `skills:listPublicPageV4`、`skills:getBySlug`、REST 列表/详情与发布响应）。
+- 创建新的公开技能或审核通过公开上线时，服务端会校验公开库中是否已存在不同 `skillId` 的同 `slug` 或同 `skillName`（忽略大小写）技能；存在冲突时拒绝并返回明确提示，引导原作者或管理员在原技能下发布新版本。同一 `skillId` 下的版本迭代不受此拦截。
 - 版本号为稳定语义版本 `主版本.次版本.修订号`，例如 `1.0.0`，不支持前导零或预发布后缀。
 - 同一技能的版本号不可重复或覆盖，新版本号必须高于所有已发布的稳定版本。
 - 文件内容不变时，使用新版本号仍会创建独立版本，可更新发布说明。
@@ -194,7 +198,8 @@ Content-Type: multipart/form-data
     "fingerprint": "bundle sha256",
     "fileCount": 2,
     "safetyLevel": "safe",
-    "safetyScore": 100
+    "safetyScore": 100,
+    "skillName": "my-skill"
   }
 }
 ```

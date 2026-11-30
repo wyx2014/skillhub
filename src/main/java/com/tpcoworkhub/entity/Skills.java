@@ -16,6 +16,8 @@ public class Skills {
 
     private String slug;
 
+    private String skillName;
+
     private String displayName;
 
     private String summary;

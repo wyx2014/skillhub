@@ -1,0 +1,60 @@
+package com.tpcoworkhub.config;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
+
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+class DatabaseMigrationTest {
+
+    @Test
+    void ensuresSkillNameColumnAndBackfillsFromFrontmatterOrSlug() {
+        JdbcTemplate jdbc = mock(JdbcTemplate.class);
+        DatabaseMigration migration = new DatabaseMigration();
+        ReflectionTestUtils.setField(migration, "jdbcTemplate", jdbc);
+
+        when(jdbc.queryForObject(contains("INFORMATION_SCHEMA.COLUMNS"), eq(Integer.class), any(), any()))
+                .thenReturn(1);
+        when(jdbc.queryForObject(contains("INFORMATION_SCHEMA.COLUMNS"), eq(Integer.class), eq("skills"), eq("skill_name")))
+                .thenReturn(0);
+        when(jdbc.queryForObject(contains("CHARACTER_MAXIMUM_LENGTH"), eq(Integer.class)))
+                .thenReturn(512, 4000);
+
+        Map<String, Object> withFrontmatter = new HashMap<>();
+        withFrontmatter.put("id", "skill-1");
+        withFrontmatter.put("slug", "self-improving-agent");
+        withFrontmatter.put("latest_version_id", "ver-1");
+
+        Map<String, Object> withoutFrontmatter = new HashMap<>();
+        withoutFrontmatter.put("id", "skill-2");
+        withoutFrontmatter.put("slug", "legacy-skill");
+        withoutFrontmatter.put("latest_version_id", "ver-2");
+
+        when(jdbc.queryForList(contains("FROM `skills` WHERE `skill_name` IS NULL")))
+                .thenReturn(Arrays.asList(withFrontmatter, withoutFrontmatter));
+        when(jdbc.queryForList(contains("FROM `skill_versions`"), eq("ver-1")))
+                .thenReturn(Collections.singletonList(Collections.<String, Object>singletonMap("readme_path", "SKILL.md")));
+        when(jdbc.queryForList(contains("FROM `skill_version_files` WHERE `version_id` = ? AND `path` = ?"), eq("ver-1"), eq("SKILL.md")))
+                .thenReturn(Collections.singletonList(Collections.<String, Object>singletonMap(
+                        "content", "---\nname: \"self-improvement\"\n---\n# Guide")));
+
+        when(jdbc.queryForList(contains("FROM `skill_versions`"), eq("ver-2")))
+                .thenReturn(Collections.<Map<String, Object>>emptyList());
+        when(jdbc.queryForList(contains("LOWER(`path`) IN ('skill.md', 'skills.md')"), eq("ver-2")))
+                .thenReturn(Collections.singletonList(Collections.<String, Object>singletonMap(
+                        "content", "# No frontmatter")));
+
+        migration.run();
+
+        verify(jdbc).execute("ALTER TABLE `skills` ADD COLUMN `skill_name` VARCHAR(128)");
+        verify(jdbc).update(contains("UPDATE `skills` SET `skill_name` = ?"), eq("self-improvement"), eq("skill-1"));
+        verify(jdbc).update(contains("UPDATE `skills` SET `skill_name` = ?"), eq("legacy-skill"), eq("skill-2"));
+    }
+}

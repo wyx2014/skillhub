@@ -311,6 +311,9 @@ export const englishMessages = {
   '每个版本独立保存说明文档和文件。发布后需要经过审核，通过后大家就能发现和下载你的 Skill。': 'Each version keeps its own documentation and files. Once reviewed, your skill will be available to discover and download.',
   '我同意以 MIT-0 协议分享此技能，并确认拥有发布权限。': 'I agree to share this skill under MIT-0 and confirm I have permission to publish it.',
   '仅技能作者可以发布新版本。': 'Only the skill author can publish a new version.',
+  '仅作者本人和管理员可以发布新版本。': 'Only the author or an administrator can publish a new version.',
+  '你正在以管理员身份为 {owner}/{slug} 发布新版本，将保留原技能归属与标识。':
+    'You are publishing a new version of {owner}/{slug} as an administrator. The original owner and skill identifier will be preserved.',
   '没有找到这个技能。': 'This skill was not found.',
   '读取当前版本失败': 'Could not load the current version.',
   '文件数量超过 200 个，请精简后重新选择。': 'There are more than 200 files. Reduce the number and try again.',
@@ -429,6 +432,13 @@ export const englishMessages = {
   '仅管理员可操作': 'Only administrators can perform this action.',
   '拒绝理由不能超过 512 个字符': 'The rejection reason must not exceed 512 characters.',
   '仅作者本人可以发布新版本': 'Only the author can publish a new version.',
+  '仅作者本人和管理员可以发布新版本': 'Only the author or an administrator can publish a new version.',
+  '更新已有技能时不能修改技能标识符': 'The skill identifier cannot be changed when publishing a new version.',
+  '目标技能归属不匹配，请刷新页面后重试': 'The target skill owner does not match. Refresh the page and try again.',
+  '公开技能库中已存在标识符为 {slug} 的技能（作者：{owner}），请由原作者或管理员在原技能页面发布新版本，不要重复创建':
+    'A public skill with identifier {slug} (author: {owner}) already exists. Have the author or an administrator publish a new version on the existing skill page instead of creating a duplicate.',
+  '公开技能库中已存在同名技能「{skillName}」（对应技能 {slug}，作者：{owner}），请由原作者或管理员在原技能页面发布新版本，不要重复创建':
+    'A public skill named "{skillName}" (skill {slug}, author: {owner}) already exists. Have the author or an administrator publish a new version on the existing skill page instead of creating a duplicate.',
   '上传文件已失效，请重新上传：{path}': 'This upload has expired. Upload the file again: {path}',
   // Version management
   '收起对比': 'Hide comparison',

@@ -32,6 +32,14 @@
       <router-link to="/" class="button button-outline">{{ t('返回技能广场') }}</router-link>
     </div>
     <form v-else @submit.prevent="publish" class="publish-form">
+      <div v-if="managingOtherSkill" class="notice">
+        <Info :size="16" /><span>{{
+          t('你正在以管理员身份为 {owner}/{slug} 发布新版本，将保留原技能归属与标识。', {
+            owner: targetOwner,
+            slug,
+          })
+        }}</span>
+      </div>
       <div class="publish-columns">
         <div class="publish-upload-column">
           <section class="panel">
@@ -231,7 +239,16 @@ import { api, categories, formatBytes, nextVersion, semverPattern, type SkillIte
 import { parseSkillMeta, slugify } from '../lib/skill-file'
 const route = useRoute(),
   router = useRouter()
-const updating = computed(() => typeof route.query.slug === 'string' && typeof route.query.owner === 'string')
+const updating = computed(
+  () =>
+    (typeof route.query.skillId === 'string' && route.query.skillId.trim().length > 0) ||
+    (typeof route.query.slug === 'string' && typeof route.query.owner === 'string'),
+)
+const targetSkillId = ref(''),
+  targetOwner = ref('')
+const managingOtherSkill = computed(
+  () => updating.value && !!targetOwner.value && targetOwner.value !== currentUser.value?.username,
+)
 const slug = ref(''),
   displayName = ref(''),
   summary = ref(''),
@@ -283,12 +300,24 @@ onMounted(async () => {
   try {
     if (!currentUser.value) await checkAuth()
     if (!currentUser.value) return
-    if (currentUser.value.username !== route.query.owner) throw new Error('仅技能作者可以发布新版本。')
+    const querySkillId = typeof route.query.skillId === 'string' ? route.query.skillId.trim() : ''
+    const queryOwner = typeof route.query.owner === 'string' ? route.query.owner.trim() : ''
+    const querySlug = typeof route.query.slug === 'string' ? route.query.slug.trim() : ''
+    const isAdmin = currentUser.value.role === 'admin'
+    if (queryOwner && currentUser.value.username !== queryOwner && !isAdmin) {
+      throw new Error('仅作者本人和管理员可以发布新版本。')
+    }
     const item = await api<SkillItem | null>('query', 'skills:getBySlug', {
-      slug: route.query.slug,
-      ownerHandle: route.query.owner,
+      ...(querySkillId ? { skillId: querySkillId } : {}),
+      ...(querySlug ? { slug: querySlug } : {}),
+      ...(queryOwner ? { ownerHandle: queryOwner } : {}),
     })
     if (!item) throw new Error('没有找到这个技能。')
+    if (currentUser.value.username !== item.ownerHandle && !isAdmin) {
+      throw new Error('仅作者本人和管理员可以发布新版本。')
+    }
+    targetSkillId.value = item.skill._id
+    targetOwner.value = item.ownerHandle
     slug.value = item.skill.slug
     displayName.value = item.skill.displayName
     summary.value = item.skill.summary || ''
@@ -437,8 +466,10 @@ async function publish() {
       })
     }
     progress.value = '保存版本…'
+    const publishOwner = updating.value && targetOwner.value ? targetOwner.value : currentUser.value.username
     await api('action', 'skills:publishVersion', {
-      ownerHandle: currentUser.value.username,
+      ...(updating.value && targetSkillId.value ? { skillId: targetSkillId.value } : {}),
+      ownerHandle: publishOwner,
       slug: slug.value,
       displayName: displayName.value,
       summary: summary.value,
@@ -454,7 +485,7 @@ async function publish() {
     })
     await router.push({
       name: 'skill-detail',
-      params: { owner: currentUser.value.username, slug: slug.value },
+      params: { owner: publishOwner, slug: slug.value },
       query: { version: version.value },
     })
   } catch (e) {

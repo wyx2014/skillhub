@@ -24,7 +24,8 @@
 
 - `id`
 - `owner_user_id`
-- `slug`：用户内唯一，URL/安装标识，建议小写短横线。
+- `slug`：URL 标识，建议小写短横线；公开技能在广场内校验 `slug` 与 `skill_name` 不与其他公开技能冲突。
+- `skill_name`：从根目录 `SKILL.md` YAML frontmatter 顶层 `name` 解析的规范名称（缺失时回退到 `slug`），供客户端匹配落盘目录名。
 - `display_name`
 - `summary`
 - `visibility`：`private` / `public`

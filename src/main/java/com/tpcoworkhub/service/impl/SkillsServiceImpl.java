@@ -9,6 +9,7 @@ import com.tpcoworkhub.entity.SkillVersion;
 import com.tpcoworkhub.entity.SkillVersionFile;
 import com.tpcoworkhub.entity.Skills;
 import com.tpcoworkhub.entity.Users;
+import com.tpcoworkhub.common.SkillFrontmatter;
 import com.tpcoworkhub.common.SkillVersionNumber;
 import com.tpcoworkhub.mapper.SkillVersionFileMapper;
 import com.tpcoworkhub.mapper.SkillVersionMapper;
@@ -69,7 +70,13 @@ public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> impleme
         queryWrapper.eq(Skills::getOwnerUserId, ownerUserId)
                     .isNull(Skills::getDeletedAt)
                     .orderByDesc(Skills::getUpdatedAt);
-        return page(page, queryWrapper);
+        IPage<Skills> result = page(page, queryWrapper);
+        if (result != null && result.getRecords() != null) {
+            for (Skills skill : result.getRecords()) {
+                resolveSkillName(skill);
+            }
+        }
+        return result;
     }
 
     @Override
@@ -94,10 +101,12 @@ public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> impleme
         if (files.length > MAX_FILE_COUNT) {
             throw new IllegalArgumentException("文件数量不能超过 " + MAX_FILE_COUNT);
         }
+        String targetSkillId = trimToNull(request.getSkillId());
+        String targetOwnerHandle = trimToNull(request.getOwnerHandle());
         String slug = cleanSlug(request.getSlug());
         String displayName = trimToNull(request.getDisplayName());
         String version = trimToNull(request.getVersion());
-        if (slug == null) {
+        if (targetSkillId == null && slug == null) {
             throw new IllegalArgumentException("slug 不能为空");
         }
         if (displayName == null) {
@@ -107,7 +116,7 @@ public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> impleme
             version = "1.0.0";
         }
         SkillVersionNumber.validate(version);
-        if (displayName.length() > 128 || slug.length() > 128) {
+        if (displayName.length() > 128 || (slug != null && slug.length() > 128)) {
             throw new IllegalArgumentException("名称和标识符不能超过 128 个字符");
         }
         if ((request.getChangelog() != null && request.getChangelog().length() > 512)
@@ -123,28 +132,91 @@ public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> impleme
         if (readmePath == null) {
             throw new IllegalArgumentException("根目录必须包含 SKILL.md");
         }
+        String readmeContent = findFileContent(prepared, readmePath);
         String fingerprint = fingerprint(prepared);
         // 在写库之前扫描，严重问题（如泄露的密钥）直接拒绝发布。
         ScanReport scan = securityScanner.scan(contentMap(prepared));
         enforceScanPolicy(scan);
 
-        // 同一作者的发布串行化，避免并发创建同名技能或覆盖最新版本指针。
+        // 同一发布者的发布串行化，并从数据库重新校验当前角色，避免使用过期的管理员令牌越权更新。
         Users publisher = usersMapper.selectOne(new LambdaQueryWrapper<Users>()
                 .eq(Users::getId, user.getId()).last("FOR UPDATE"));
         if (publisher == null) {
             throw new SecurityException("当前账号不存在，请重新登录");
         }
-        Skills skill = getByOwnerAndSlug(user.getId(), slug);
+        boolean publisherIsAdmin = "admin".equalsIgnoreCase(publisher.getRole());
+
+        Skills skill;
+        boolean creatingNewSkill = false;
+        String previousVisibility = null;
+        if (targetSkillId != null) {
+            skill = getOne(new LambdaQueryWrapper<Skills>()
+                    .eq(Skills::getId, targetSkillId)
+                    .last("FOR UPDATE"), false);
+            if (skill == null || skill.getDeletedAt() != null) {
+                throw new IllegalArgumentException("技能不存在或已被删除");
+            }
+            boolean isOwner = user.getId().equals(skill.getOwnerUserId());
+            if (!isOwner && !publisherIsAdmin) {
+                throw new SecurityException("仅作者本人和管理员可以发布新版本");
+            }
+            if (targetOwnerHandle != null && skill.getOwnerUserId() != null) {
+                Users existingOwner = usersMapper.selectById(skill.getOwnerUserId());
+                if (existingOwner != null && !targetOwnerHandle.equals(existingOwner.getUsername())) {
+                    throw new IllegalArgumentException("目标技能归属不匹配，请刷新页面后重试");
+                }
+            }
+            if (slug != null && !slug.equals(skill.getSlug())) {
+                throw new IllegalArgumentException("更新已有技能时不能修改技能标识符");
+            }
+            slug = skill.getSlug();
+            previousVisibility = skill.getVisibility();
+        } else if (targetOwnerHandle != null && !targetOwnerHandle.equals(user.getUsername())) {
+            if (!publisherIsAdmin) {
+                throw new SecurityException("仅作者本人和管理员可以发布新版本");
+            }
+            Users targetOwner = usersMapper.selectOne(new LambdaQueryWrapper<Users>()
+                    .eq(Users::getUsername, targetOwnerHandle));
+            if (targetOwner == null) {
+                throw new IllegalArgumentException("技能不存在或已被删除");
+            }
+            skill = getByOwnerAndSlug(targetOwner.getId(), slug);
+            if (skill == null) {
+                throw new IllegalArgumentException("技能不存在或已被删除");
+            }
+            previousVisibility = skill.getVisibility();
+        } else {
+            skill = getByOwnerAndSlug(user.getId(), slug);
+            if (skill != null) {
+                previousVisibility = skill.getVisibility();
+            } else {
+                creatingNewSkill = true;
+            }
+        }
+
+        String skillName = SkillFrontmatter.resolveSkillName(readmeContent, slug);
+        String targetVisibility = defaultString(request.getVisibility(), "private");
+        if ("public".equalsIgnoreCase(targetVisibility)) {
+            String previousSkillName = skill == null ? null : trimToNull(skill.getSkillName());
+            boolean enteringPublic = creatingNewSkill || !"public".equalsIgnoreCase(previousVisibility);
+            boolean renamedSkillName = !creatingNewSkill && previousSkillName != null && skillName != null
+                    && !previousSkillName.equalsIgnoreCase(skillName);
+            if (enteringPublic || renamedSkillName) {
+                assertNoPublicSkillConflict(skill == null ? null : skill.getId(), slug, skillName, false);
+            }
+        }
+
         long now = System.currentTimeMillis();
-        if (skill == null) {
+        if (creatingNewSkill) {
             skill = new Skills();
             skill.setOwnerUserId(user.getId());
             skill.setSlug(slug);
+            skill.setSkillName(skillName);
             skill.setName(displayName);
             skill.setDisplayName(displayName);
             skill.setDescription(extractSummary(prepared, readmePath));
             skill.setSummary(skill.getDescription());
-            skill.setVisibility(defaultString(request.getVisibility(), "private"));
+            skill.setVisibility(targetVisibility);
             skill.setCategory(defaultString(request.getCategory(), "general"));
             skill.setTags(request.getTags());
             skill.setApprovalStatus(defaultString(request.getApprovalStatus(), "pending"));
@@ -190,11 +262,12 @@ public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> impleme
             skillVersionFileMapper.insert(row);
         }
 
+        skill.setSkillName(skillName);
         skill.setName(displayName);
         skill.setDisplayName(displayName);
         skill.setDescription(defaultString(request.getSummary(), extractSummary(prepared, readmePath)));
         skill.setSummary(skill.getDescription());
-        skill.setVisibility(defaultString(request.getVisibility(), "private"));
+        skill.setVisibility(targetVisibility);
         skill.setCategory(defaultString(request.getCategory(), "general"));
         skill.setTags(request.getTags());
         // 重新发布版本时，重置为待审核
@@ -209,12 +282,13 @@ public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> impleme
         updateById(skill);
 
         return new PublishResult("published", skill.getId(), skillVersion.getId(), fingerprint, prepared.size(),
-                scan.getLevel(), scan.getScore());
+                scan.getLevel(), scan.getScore(), skillName);
     }
 
     @Override
     public SkillDetail detail(AuthUser user, String id) {
         Skills skill = getOwnedSkill(user, id);
+        resolveSkillName(skill);
         SkillVersion latest = skill.getLatestVersionId() == null ? null : skillVersionMapper.selectById(skill.getLatestVersionId());
         List<FileMeta> files = latest == null ? Collections.<FileMeta>emptyList() : fileMetas(latest.getId());
         return new SkillDetail(skill, latest, files);
@@ -280,11 +354,71 @@ public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> impleme
             }
 
             String summary = extractSummary(prepared, version.getReadmePath());
+            String resolvedSkillName = SkillFrontmatter.resolveSkillName(
+                    findFileContent(prepared, version.getReadmePath()), s.getSlug());
+            if (resolvedSkillName != null) {
+                s.setSkillName(resolvedSkillName);
+            }
             s.setDescription(summary);
             s.setSummary(summary);
             s.setUpdatedAt(System.currentTimeMillis());
             updateById(s);
         }
+    }
+
+    @Override
+    public String resolveSkillName(Skills skill) {
+        if (skill == null) {
+            return null;
+        }
+        String stored = trimToNull(skill.getSkillName());
+        if (stored != null) {
+            return stored;
+        }
+        String extracted = extractSkillNameFromVersion(skill.getLatestVersionId());
+        String resolved = extracted != null ? extracted : trimToNull(skill.getSlug());
+        if (resolved != null) {
+            skill.setSkillName(resolved);
+        }
+        return resolved;
+    }
+
+    @Override
+    @Transactional
+    public void approveSkill(AuthUser user, String skillId, boolean acknowledgeRisk) {
+        if (user == null) {
+            throw new SecurityException("仅管理员可操作");
+        }
+        Users reviewer = usersMapper == null ? null : usersMapper.selectById(user.getId());
+        if (reviewer == null || !"admin".equalsIgnoreCase(reviewer.getRole())) {
+            throw new SecurityException("仅管理员可操作");
+        }
+        if (trimToNull(skillId) == null) {
+            throw new IllegalArgumentException("skillId is required");
+        }
+        Skills skill = getOne(new LambdaQueryWrapper<Skills>()
+                .eq(Skills::getId, skillId)
+                .last("FOR UPDATE"), false);
+        if (skill == null || skill.getDeletedAt() != null) {
+            throw new IllegalArgumentException("技能不存在");
+        }
+        if (skill.getLatestVersionId() != null) {
+            SkillVersion latest = ensureScanned(skill.getLatestVersionId());
+            if ("danger".equals(latest.getSafetyLevel()) && !acknowledgeRisk) {
+                throw new IllegalArgumentException("该技能当前版本存在高危安全问题，请查看扫描报告并确认风险后再通过审核");
+            }
+        }
+        String resolvedSkillName = resolveSkillName(skill);
+        if ("public".equalsIgnoreCase(skill.getVisibility())) {
+            assertNoPublicSkillConflict(skill.getId(), skill.getSlug(), resolvedSkillName, true);
+        }
+        if (resolvedSkillName != null) {
+            skill.setSkillName(resolvedSkillName);
+        }
+        skill.setApprovalStatus("approved");
+        skill.setRejectionReason("");
+        skill.setUpdatedAt(System.currentTimeMillis());
+        updateById(skill);
     }
 
     // ------------------------------------------------------------ 版本管理
@@ -479,6 +613,12 @@ public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> impleme
         target = ensureScanned(target);
         skill.setLatestVersionId(target.getId());
         skill.setVersion(target.getVersion());
+        String resolvedSkillName = extractSkillNameFromVersion(target.getId());
+        if (resolvedSkillName != null) {
+            skill.setSkillName(resolvedSkillName);
+        } else if (trimToNull(skill.getSlug()) != null) {
+            skill.setSkillName(trimToNull(skill.getSlug()));
+        }
         // 公开内容发生变化：作者操作需重新审核，管理员操作保留原审核状态。
         if (!isAdmin(user)) {
             skill.setApprovalStatus("pending");
@@ -568,8 +708,127 @@ public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> impleme
         query.eq(Skills::getOwnerUserId, ownerUserId)
                 .eq(Skills::getSlug, slug)
                 .isNull(Skills::getDeletedAt)
-                .last("LIMIT 1");
+                .last("LIMIT 1 FOR UPDATE");
         return getOne(query, false);
+    }
+
+    /**
+     * Checks that no other public skill shares the same slug or canonical skillName (case-insensitive).
+     * When {@code approvedOnly} is false, blocks against both approved and pending public skills so in-review
+     * entries cannot be duplicated; rejected and soft-deleted rows never block.
+     */
+    private void assertNoPublicSkillConflict(String excludeSkillId, String slug, String skillName, boolean approvedOnly) {
+        LambdaQueryWrapper<Skills> query = new LambdaQueryWrapper<Skills>()
+                .isNull(Skills::getDeletedAt)
+                .eq(Skills::getVisibility, "public");
+        if (approvedOnly) {
+            query.eq(Skills::getApprovalStatus, "approved");
+        } else {
+            query.and(w -> w.isNull(Skills::getApprovalStatus)
+                    .or().ne(Skills::getApprovalStatus, "rejected"));
+        }
+        if (trimToNull(excludeSkillId) != null) {
+            query.ne(Skills::getId, excludeSkillId);
+        }
+        List<Skills> publicSkills = list(query);
+        if (publicSkills == null || publicSkills.isEmpty()) {
+            return;
+        }
+        String normalizedSlug = trimToNull(slug);
+        String normalizedSkillName = trimToNull(skillName);
+        for (Skills other : publicSkills) {
+            if (other == null || other.getDeletedAt() != null) {
+                continue;
+            }
+            if (excludeSkillId != null && excludeSkillId.equals(other.getId())) {
+                continue;
+            }
+            if (!"public".equalsIgnoreCase(other.getVisibility())) {
+                continue;
+            }
+            if (approvedOnly) {
+                if (!"approved".equalsIgnoreCase(other.getApprovalStatus())) {
+                    continue;
+                }
+            } else if ("rejected".equalsIgnoreCase(other.getApprovalStatus())) {
+                continue;
+            }
+            String otherSlug = trimToNull(other.getSlug());
+            String otherSkillName = resolveSkillName(other);
+            boolean slugConflict = normalizedSlug != null && otherSlug != null
+                    && normalizedSlug.equalsIgnoreCase(otherSlug);
+            boolean nameConflict = normalizedSkillName != null && otherSkillName != null
+                    && normalizedSkillName.equalsIgnoreCase(otherSkillName);
+            if (slugConflict || nameConflict) {
+                String ownerName = resolveOwnerHandle(other.getOwnerUserId());
+                String displaySlug = otherSlug != null ? otherSlug : otherSkillName;
+                if (slugConflict) {
+                    throw new IllegalArgumentException(
+                            "公开技能库中已存在标识符为 " + displaySlug + " 的技能（作者：" + ownerName
+                                    + "），请由原作者或管理员在原技能页面发布新版本，不要重复创建");
+                }
+                throw new IllegalArgumentException(
+                        "公开技能库中已存在同名技能「" + otherSkillName + "」（对应技能 " + displaySlug
+                                + "，作者：" + ownerName + "），请由原作者或管理员在原技能页面发布新版本，不要重复创建");
+            }
+        }
+    }
+
+    private String resolveOwnerHandle(String ownerUserId) {
+        if (trimToNull(ownerUserId) != null && usersMapper != null) {
+            Users owner = usersMapper.selectById(ownerUserId);
+            if (owner != null && trimToNull(owner.getUsername()) != null) {
+                return owner.getUsername().trim();
+            }
+        }
+        return "未知作者";
+    }
+
+    private String extractSkillNameFromVersion(String versionId) {
+        if (trimToNull(versionId) == null || skillVersionFileMapper == null) {
+            return null;
+        }
+        String readmePath = null;
+        if (skillVersionMapper != null) {
+            SkillVersion version = skillVersionMapper.selectById(versionId);
+            if (version != null) {
+                readmePath = trimToNull(version.getReadmePath());
+            }
+        }
+        if (readmePath != null) {
+            SkillVersionFile readmeFile = skillVersionFileMapper.selectOne(new LambdaQueryWrapper<SkillVersionFile>()
+                    .eq(SkillVersionFile::getVersionId, versionId)
+                    .eq(SkillVersionFile::getPath, readmePath)
+                    .last("LIMIT 1"));
+            if (readmeFile != null) {
+                return SkillFrontmatter.extractName(readmeFile.getContent());
+            }
+        }
+        List<SkillVersionFile> versionFiles = skillVersionFileMapper.selectList(new LambdaQueryWrapper<SkillVersionFile>()
+                .eq(SkillVersionFile::getVersionId, versionId));
+        if (versionFiles != null) {
+            for (SkillVersionFile file : versionFiles) {
+                if (file != null && file.getPath() != null) {
+                    String lower = file.getPath().toLowerCase(Locale.ROOT);
+                    if ("skill.md".equals(lower) || "skills.md".equals(lower)) {
+                        return SkillFrontmatter.extractName(file.getContent());
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private String findFileContent(List<PreparedFile> files, String path) {
+        if (path == null) {
+            return null;
+        }
+        for (PreparedFile file : files) {
+            if (path.equals(file.path)) {
+                return file.content;
+            }
+        }
+        return null;
     }
 
     private SkillVersion getVersion(String skillId, String version) {

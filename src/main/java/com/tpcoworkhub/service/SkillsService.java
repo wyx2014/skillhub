@@ -50,6 +50,12 @@ public interface SkillsService extends IService<Skills> {
 
     void repairSummaries();
 
+    /** Resolves canonical skillName (stored -> SKILL.md frontmatter name -> slug) and caches it on the entity. */
+    String resolveSkillName(Skills skill);
+
+    /** Approves a skill for public listing after re-verifying admin role, scan risk, and public name/slug uniqueness. */
+    void approveSkill(AuthUser user, String skillId, boolean acknowledgeRisk);
+
     // ------------------------------------------------------------ 版本管理
 
     /**
@@ -115,6 +121,8 @@ public interface SkillsService extends IService<Skills> {
 
     @Data
     class PublishRequest {
+        private String skillId;
+        private String ownerHandle;
         private String slug;
         private String displayName;
         private String summary;
@@ -136,6 +144,7 @@ public interface SkillsService extends IService<Skills> {
         private Integer fileCount;
         private String safetyLevel;
         private Integer safetyScore;
+        private String skillName;
     }
 
     @Data

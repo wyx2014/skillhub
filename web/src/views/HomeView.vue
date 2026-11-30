@@ -228,6 +228,7 @@ const matchesQuery = ({ skill, ownerHandle }: SkillItem, query: string) =>
   [
     skill.displayName,
     skill.slug,
+    skill.skillName,
     skill.summary,
     skill.description,
     ownerHandle,
