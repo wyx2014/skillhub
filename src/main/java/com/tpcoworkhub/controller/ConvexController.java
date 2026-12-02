@@ -581,6 +581,7 @@ public class ConvexController {
                 publishRequest.setTags((String) tags);
             }
             publishRequest.setApprovalStatus("pending");
+            publishRequest.setPreserveExistingFiles(asBooleanArg(args.get("preserveExistingFiles")));
             
             List<MultipartFile> multipartFiles = new ArrayList<>();
             for (Object fObj : filesList) {
@@ -652,6 +653,13 @@ public class ConvexController {
 
     private static String asStringArg(Object value) {
         return value instanceof String ? (String) value : null;
+    }
+
+    private static boolean asBooleanArg(Object value) {
+        if (value instanceof Boolean) {
+            return (Boolean) value;
+        }
+        return value instanceof String && "true".equalsIgnoreCase(((String) value).trim());
     }
 
     private static String trimToNull(String value) {

@@ -39,7 +39,7 @@ npm run dev
 - 每次发布保存独立的文件快照、更新日志、时间与文件指纹，已有版本不会被覆盖。
 - 详情页可切换版本，阅读对应说明、预览文件并下载对应 ZIP，URL 中的 `?version=1.0.0` 可分享指定版本。
 - 新版本需要重新审核，通过后对外公开。审核期间作者和管理员可查看；访客无法下载待审内容。
-- 当前上传支持 UTF-8 文本文件，根目录需包含 `SKILL.md` 或 `skills.md`；最多 200 个文件，单文件 1 MB，合计 10 MB。
+- 当前上传支持 UTF-8 文本文件，根目录必须包含精确大写命名的 `SKILL.md` 并具备符合 TP Cowork 规范的 YAML Frontmatter（自动剥离 `SKILL.md` 与 `toolbox.json` 的 UTF-8 BOM）；同时校验 Markdown 相对资源链接（跳过代码块）与 `toolbox.json` `requiredFiles`/`checksums`，升级发布时支持保留上一版本未重新上传的其余文件（增量更新）；最多 200 个文件，单文件 1 MB，合计 10 MB。
 
 ## 本地容器部署
 

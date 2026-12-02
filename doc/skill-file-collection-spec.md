@@ -5,7 +5,7 @@
 把 tpcoworkhub 的 skill 从单条 `content` 记录升级为“文件集合 + 版本”的模型，基础能力模仿 ClawHub：
 
 - 用户登录后管理自己的 skills。
-- 一个 skill 是一个目录/文件集合，根目录必须包含 `SKILL.md`，兼容 `skills.md`。
+- 一个 skill 是一个目录/文件集合，根目录必须包含精确大写命名的 `SKILL.md`（历史读取兼容旧 `skills.md`）。
 - 每次发布/更新生成一个 skill version。
 - 每个 version 保存完整文件列表、文件内容、文件 hash 和 bundle fingerprint。
 - Web 支持上传目录/多文件、查看文件树、预览 `SKILL.md`、查看版本。
@@ -69,22 +69,28 @@ version 内的单个文件。
 
 ## 文件规则
 
-上传时服务端必须校验：
+上传时服务端必须校验（与桌面端 TP Cowork 校验口径一致）：
 
 - 至少 1 个文件。
-- 根目录必须有 `SKILL.md` 或 `skills.md`，大小写不敏感。
-- 只接收文本文件。
+- 根目录必须有精确大写命名的 `SKILL.md`（拒绝仅上传小写 `skill.md` 或 `skills.md`）。
+- 根目录 `SKILL.md` 与 `toolbox.json` 若含前导 UTF-8 BOM，服务端入库前自动剥离并按剥离后的字节重新计算 `size`、`sha256` 与 `content`。
+- `SKILL.md` 必须包含合法 YAML Frontmatter（首尾分隔行精确为 `---`，必填 kebab-case `name` <= 64 与非空 `description`，禁止旧驼峰键 `disableModelInvocation` / `modelInvocable` / `userInvocable`）。
+- 剥离围栏代码块和行内代码后的 `SKILL.md` 正文中，所有 `]((scripts|references|assets)/...)` 相对引用必须存在于本次最终版本文件集合中；若存在 `toolbox.json`，校验 `requiredFiles` 全部存在且 `checksums` 与实际文件 SHA-256 一致。
+- 更新已有技能时支持传入 `preserveExistingFiles=true` 继承上一版本未重新上传的其余文件，并对合并后的完整文件集合执行全部校验与安全扫描。
+- 只接收 UTF-8 文本文件（不含 NUL 字节）。
 - 路径不能包含：
   - 空段
   - `.` / `..`
-  - 反斜杠
+  - 反斜杠 `\`、冒号 `:`、NUL 字符
   - 绝对路径
-  - 以 `.` 开头的路径段
-- 忽略本地元数据：
-  - `.git/`
+  - `.git`、`.toolbox-install.json` 或其他以 `.` 开头的隐藏路径段
+  - 大小写/NFC 冲突或文件/目录名冲突
+- 自动忽略良性本地元数据：
   - `node_modules/`
+  - `__pycache__/`
   - `.clawhub/`
   - `.clawdhub/`
+  - `.DS_Store` / `Thumbs.db` / `desktop.ini`
   - `skill-card.md`
 - 基础版限制：
   - 单文件 <= 1MB

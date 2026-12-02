@@ -20,6 +20,7 @@ import com.tpcoworkhub.security.SecurityFinding;
 import com.tpcoworkhub.security.Severity;
 import com.tpcoworkhub.security.SkillSecurityScanner;
 import com.tpcoworkhub.service.SkillsService;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -27,23 +28,37 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.text.Normalizer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 @Service
 public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> implements SkillsService {
     private static final long MAX_FILE_BYTES = 1024L * 1024L;
     private static final long MAX_TOTAL_BYTES = 10L * 1024L * 1024L;
     private static final int MAX_FILE_COUNT = 200;
+    private static final String CANONICAL_README_PATH = "SKILL.md";
+    private static final String TOOLBOX_MANIFEST_PATH = "toolbox.json";
+    private static final String INSTALL_MARKER_NAME = ".toolbox-install.json";
+    private static final Pattern RESOURCE_LINK_PATTERN =
+            Pattern.compile("\\]\\(((?:scripts|references|assets)/[^)\\s]+)\\)");
 
     @Autowired
     private SkillVersionMapper skillVersionMapper;
@@ -128,15 +143,6 @@ public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> impleme
         }
 
         List<PreparedFile> prepared = prepareFiles(files);
-        String readmePath = findReadmePath(prepared);
-        if (readmePath == null) {
-            throw new IllegalArgumentException("根目录必须包含 SKILL.md");
-        }
-        String readmeContent = findFileContent(prepared, readmePath);
-        String fingerprint = fingerprint(prepared);
-        // 在写库之前扫描，严重问题（如泄露的密钥）直接拒绝发布。
-        ScanReport scan = securityScanner.scan(contentMap(prepared));
-        enforceScanPolicy(scan);
 
         // 同一发布者的发布串行化，并从数据库重新校验当前角色，避免使用过期的管理员令牌越权更新。
         Users publisher = usersMapper.selectOne(new LambdaQueryWrapper<Users>()
@@ -194,8 +200,23 @@ public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> impleme
             }
         }
 
-        String skillName = SkillFrontmatter.resolveSkillName(readmeContent, slug);
-        String targetVisibility = defaultString(request.getVisibility(), "private");
+        if (!creatingNewSkill && request.isPreserveExistingFiles() && skill.getLatestVersionId() != null) {
+            prepared = mergeWithPreviousVersionFiles(prepared, skill.getLatestVersionId());
+        }
+
+        // 在最终完整版本文件集合上执行桌面端契约校验与安全扫描，确保可直接下载安装。
+        SkillFrontmatter.ParsedFrontmatter frontmatter = validatePreparedBundle(prepared);
+        String readmePath = CANONICAL_README_PATH;
+        String fingerprint = fingerprint(prepared);
+        ScanReport scan = securityScanner.scan(contentMap(prepared));
+        enforceScanPolicy(scan);
+
+        String skillName = frontmatter.getName();
+        String fallbackSummary = summarizeFrontmatterDescription(frontmatter.getDescription());
+        String requestedVisibility = trimToNull(request.getVisibility());
+        String targetVisibility = requestedVisibility != null
+                ? requestedVisibility
+                : (!creatingNewSkill && trimToNull(previousVisibility) != null ? previousVisibility.trim() : "private");
         if ("public".equalsIgnoreCase(targetVisibility)) {
             String previousSkillName = skill == null ? null : trimToNull(skill.getSkillName());
             boolean enteringPublic = creatingNewSkill || !"public".equalsIgnoreCase(previousVisibility);
@@ -214,7 +235,7 @@ public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> impleme
             skill.setSkillName(skillName);
             skill.setName(displayName);
             skill.setDisplayName(displayName);
-            skill.setDescription(extractSummary(prepared, readmePath));
+            skill.setDescription(defaultString(request.getSummary(), fallbackSummary));
             skill.setSummary(skill.getDescription());
             skill.setVisibility(targetVisibility);
             skill.setCategory(defaultString(request.getCategory(), "general"));
@@ -265,7 +286,7 @@ public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> impleme
         skill.setSkillName(skillName);
         skill.setName(displayName);
         skill.setDisplayName(displayName);
-        skill.setDescription(defaultString(request.getSummary(), extractSummary(prepared, readmePath)));
+        skill.setDescription(defaultString(request.getSummary(), fallbackSummary));
         skill.setSummary(skill.getDescription());
         skill.setVisibility(targetVisibility);
         skill.setCategory(defaultString(request.getCategory(), "general"));
@@ -851,17 +872,22 @@ public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> impleme
 
     private List<PreparedFile> prepareFiles(MultipartFile[] files) {
         Map<String, PreparedFile> prepared = new LinkedHashMap<>();
+        Map<String, String> seenCanonical = new LinkedHashMap<>();
         long total = 0;
         for (MultipartFile file : files) {
             String path = sanitizePath(file.getOriginalFilename());
-            if (path == null || shouldIgnore(path)) {
+            if (path == null) {
                 continue;
             }
+            checkAndRecordCanonicalPath(seenCanonical, path);
             byte[] bytes;
             try {
                 bytes = file.getBytes();
             } catch (Exception e) {
                 throw new IllegalArgumentException("读取文件失败: " + path);
+            }
+            if (shouldStripBom(path)) {
+                bytes = stripUtf8Bom(bytes);
             }
             if (bytes.length > MAX_FILE_BYTES) {
                 throw new IllegalArgumentException("单文件不能超过 1MB: " + path);
@@ -881,30 +907,472 @@ public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> impleme
         return result;
     }
 
-    private String sanitizePath(String rawPath) {
-        if (rawPath == null) return null;
-        String normalized = rawPath.replace("\\", "/").replaceAll("^/+", "").replaceAll("^\\./+", "");
-        if (normalized.isEmpty() || normalized.endsWith("/")) return null;
-        String[] segments = normalized.split("/");
-        for (String segment : segments) {
-            if (segment.isEmpty() || ".".equals(segment) || "..".equals(segment) || segment.startsWith(".")) {
-                return null;
-            }
+    /**
+     * Merges newly uploaded files on top of the previous version's snapshot when incremental preservation is enabled.
+     * Uploaded files override previous entries with the same exact or NFC/case-folded path.
+     */
+    private List<PreparedFile> mergeWithPreviousVersionFiles(List<PreparedFile> uploaded, String previousVersionId) {
+        List<SkillVersionFile> previousRows = skillVersionFileMapper.selectList(
+                new LambdaQueryWrapper<SkillVersionFile>()
+                        .eq(SkillVersionFile::getVersionId, previousVersionId)
+                        .orderByAsc(SkillVersionFile::getPath));
+        if (previousRows == null || previousRows.isEmpty()) {
+            return uploaded;
         }
-        return normalized;
+        Map<String, PreparedFile> mergedByCanonical = new LinkedHashMap<>();
+        Map<String, String> seenCanonical = new LinkedHashMap<>();
+        long total = 0;
+        for (PreparedFile file : uploaded) {
+            String canonical = canonicalPathKey(file.path);
+            mergedByCanonical.put(canonical, file);
+            seenCanonical.put(canonical, file.path);
+            total += file.bytes.length;
+        }
+        for (SkillVersionFile existingFile : previousRows) {
+            if (existingFile == null || existingFile.getPath() == null) {
+                continue;
+            }
+            String path = sanitizePath(existingFile.getPath());
+            if (path == null) {
+                continue;
+            }
+            String canonical = canonicalPathKey(path);
+            if (mergedByCanonical.containsKey(canonical)) {
+                continue;
+            }
+            checkPathPrefixConflict(seenCanonical, canonical, path);
+            String rawContent = existingFile.getContent() == null ? "" : existingFile.getContent();
+            byte[] bytes = rawContent.getBytes(StandardCharsets.UTF_8);
+            if (shouldStripBom(path)) {
+                bytes = stripUtf8Bom(bytes);
+            }
+            if (bytes.length > MAX_FILE_BYTES) {
+                throw new IllegalArgumentException("单文件不能超过 1MB: " + path);
+            }
+            if (mergedByCanonical.size() + 1 > MAX_FILE_COUNT) {
+                throw new IllegalArgumentException("文件数量不能超过 " + MAX_FILE_COUNT);
+            }
+            total += bytes.length;
+            if (total > MAX_TOTAL_BYTES) {
+                throw new IllegalArgumentException("总文件大小不能超过 10MB");
+            }
+            String content = decodeText(bytes, path);
+            String ct = existingFile.getContentType();
+            if (ct == null || ct.trim().isEmpty()) {
+                ct = path.toLowerCase(Locale.ROOT).endsWith(".md") ? "text/markdown" : "text/plain";
+            }
+            mergedByCanonical.put(canonical, new PreparedFile(path, bytes, content, sha256(bytes), ct));
+            seenCanonical.put(canonical, path);
+        }
+        List<PreparedFile> result = new ArrayList<>(mergedByCanonical.values());
+        Collections.sort(result, Comparator.comparing(file -> file.path));
+        return result;
     }
 
-    private boolean shouldIgnore(String path) {
-        String lower = path.toLowerCase(Locale.ROOT);
-        if ("skill-card.md".equals(lower)) return true;
-        String[] segments = lower.split("/");
+    /**
+     * Enforces desktop TP Cowork installability on the complete version bundle before writing to the database:
+     * exact root SKILL.md, strict YAML frontmatter, relative Markdown resource links (excluding code blocks),
+     * and toolbox.json requiredFiles/checksums.
+     */
+    private SkillFrontmatter.ParsedFrontmatter validatePreparedBundle(List<PreparedFile> prepared) {
+        Map<String, PreparedFile> fileMap = new LinkedHashMap<>();
+        for (PreparedFile file : prepared) {
+            fileMap.put(file.path, file);
+        }
+        PreparedFile readme = fileMap.get(CANONICAL_README_PATH);
+        if (readme == null) {
+            String wrongEntry = findCaseVariantReadmePath(prepared);
+            if (wrongEntry != null) {
+                throw new IllegalArgumentException(
+                        "技能根目录必须包含精确命名的 SKILL.md 文件（当前为 " + wrongEntry + "，请重命名为大写 SKILL.md）");
+            }
+            throw new IllegalArgumentException("技能根目录必须包含精确命名的 SKILL.md 文件");
+        }
+        SkillFrontmatter.ParsedFrontmatter frontmatter = SkillFrontmatter.parseAndValidate(readme.content);
+        validateMarkdownResourceLinks(frontmatter.getBody(), fileMap);
+        PreparedFile toolbox = fileMap.get(TOOLBOX_MANIFEST_PATH);
+        if (toolbox != null) {
+            validateToolboxManifest(toolbox.content, fileMap);
+        }
+        return frontmatter;
+    }
+
+    private void validateMarkdownResourceLinks(String body, Map<String, PreparedFile> fileMap) {
+        if (body == null || body.isEmpty()) {
+            return;
+        }
+        String stripped = stripMarkdownCode(body);
+        Matcher matcher = RESOURCE_LINK_PATTERN.matcher(stripped);
+        Set<String> missing = new LinkedHashSet<>();
+        while (matcher.find()) {
+            String rawRef = matcher.group(1);
+            int hashIdx = rawRef.indexOf('#');
+            String withoutHash = hashIdx >= 0 ? rawRef.substring(0, hashIdx) : rawRef;
+            String decoded = decodeUriComponent(withoutHash, rawRef);
+            validateSafeResourcePath(decoded, "SKILL.md 中引用的资源路径不合法");
+            if (!fileMap.containsKey(decoded)) {
+                missing.add(decoded);
+            }
+        }
+        if (!missing.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "SKILL.md 引用了缺失的资源文件：" + String.join("、", missing)
+                            + "。请一并上传这些文件，或在升级时勾选保留上一版本未重新上传的文件");
+        }
+    }
+
+    private void validateToolboxManifest(String content, Map<String, PreparedFile> fileMap) {
+        JsonNode root;
+        try {
+            root = JSON.readTree(content);
+        } catch (Exception e) {
+            throw new IllegalArgumentException("toolbox.json 格式无效，必须是合法的 JSON 对象");
+        }
+        if (root == null || !root.isObject()) {
+            throw new IllegalArgumentException("toolbox.json 格式无效，必须是合法的 JSON 对象");
+        }
+        JsonNode requiredNode = root.get("requiredFiles");
+        if (requiredNode == null || !requiredNode.isArray()) {
+            throw new IllegalArgumentException("toolbox.json 缺少合法的 requiredFiles 数组");
+        }
+        Set<String> missingRequired = new LinkedHashSet<>();
+        for (JsonNode item : requiredNode) {
+            if (!item.isTextual()) {
+                throw new IllegalArgumentException("toolbox.json 的 requiredFiles 只能包含字符串路径");
+            }
+            String reqPath = item.asText();
+            validateSafeResourcePath(reqPath, "toolbox.json 中的文件路径不合法");
+            if (!fileMap.containsKey(reqPath)) {
+                missingRequired.add(reqPath);
+            }
+        }
+        if (!missingRequired.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "toolbox.json 的 requiredFiles 声明了缺失的文件：" + String.join("、", missingRequired));
+        }
+
+        JsonNode checksumsNode = root.get("checksums");
+        if (checksumsNode != null) {
+            if (!checksumsNode.isObject()) {
+                throw new IllegalArgumentException("toolbox.json 的 checksums 必须是路径到 SHA-256 的映射对象");
+            }
+            Set<String> missingChecksumFiles = new LinkedHashSet<>();
+            Set<String> mismatchedChecksumFiles = new LinkedHashSet<>();
+            Iterator<Map.Entry<String, JsonNode>> fields = checksumsNode.fields();
+            while (fields.hasNext()) {
+                Map.Entry<String, JsonNode> entry = fields.next();
+                String targetPath = entry.getKey();
+                JsonNode hashNode = entry.getValue();
+                if (!hashNode.isTextual()) {
+                    throw new IllegalArgumentException("toolbox.json 中文件 " + targetPath + " 的校验和必须是字符串");
+                }
+                validateSafeResourcePath(targetPath, "toolbox.json 中的文件路径不合法");
+                PreparedFile actual = fileMap.get(targetPath);
+                if (actual == null) {
+                    missingChecksumFiles.add(targetPath);
+                } else if (!actual.sha256.equals(hashNode.asText())) {
+                    mismatchedChecksumFiles.add(targetPath);
+                }
+            }
+            if (!missingChecksumFiles.isEmpty()) {
+                throw new IllegalArgumentException(
+                        "toolbox.json 的 checksums 引用了不存在的文件：" + String.join("、", missingChecksumFiles));
+            }
+            if (!mismatchedChecksumFiles.isEmpty()) {
+                throw new IllegalArgumentException(
+                        "toolbox.json 文件校验和不一致：" + String.join("、", mismatchedChecksumFiles)
+                                + "。修改文件后请同步更新或移除 toolbox.json 中的 checksums");
+            }
+        }
+    }
+
+    /**
+     * Validates an uploaded path against TP Cowork {@code safeResource()} and SkillHub dotfile rules.
+     * Returns {@code null} only for benign ignored OS/tooling entries; unsafe paths throw {@link IllegalArgumentException}.
+     */
+    private String sanitizePath(String rawPath) {
+        if (rawPath == null || rawPath.isEmpty()) {
+            throw new IllegalArgumentException("文件路径不能为空");
+        }
+        if (rawPath.indexOf('\0') >= 0) {
+            throw new IllegalArgumentException("文件路径不能包含空字符：" + rawPath);
+        }
+        if (rawPath.indexOf('\\') >= 0) {
+            throw new IllegalArgumentException("文件路径不能包含反斜杠：" + rawPath);
+        }
+        if (rawPath.indexOf(':') >= 0) {
+            throw new IllegalArgumentException("文件路径不能包含冒号 :：" + rawPath);
+        }
+        if (rawPath.startsWith("/") || rawPath.endsWith("/")) {
+            throw new IllegalArgumentException("文件路径不能为绝对路径或目录：" + rawPath);
+        }
+        if (INSTALL_MARKER_NAME.equalsIgnoreCase(rawPath)) {
+            throw new IllegalArgumentException("文件路径不能包含受保护文件 .toolbox-install.json：" + rawPath);
+        }
+        String[] segments = rawPath.split("/", -1);
         for (String segment : segments) {
-            if (".git".equals(segment) || "node_modules".equals(segment) ||
-                    ".clawhub".equals(segment) || ".clawdhub".equals(segment)) {
+            if (segment.isEmpty() || ".".equals(segment) || "..".equals(segment)) {
+                throw new IllegalArgumentException("文件路径不合法（不能包含空段、. 或 ..）：" + rawPath);
+            }
+            if (".git".equalsIgnoreCase(segment)) {
+                throw new IllegalArgumentException("文件路径不能包含 .git：" + rawPath);
+            }
+            if (INSTALL_MARKER_NAME.equalsIgnoreCase(segment)) {
+                throw new IllegalArgumentException("文件路径不能包含受保护文件 .toolbox-install.json：" + rawPath);
+            }
+        }
+        if (shouldIgnore(rawPath, segments)) {
+            return null;
+        }
+        for (String segment : segments) {
+            if (segment.startsWith(".")) {
+                throw new IllegalArgumentException("文件路径不能包含隐藏文件或目录：" + rawPath);
+            }
+        }
+        return rawPath;
+    }
+
+    private void validateSafeResourcePath(String path, String errorPrefix) {
+        if (path == null || path.isEmpty() || path.indexOf('\\') >= 0 || path.indexOf('\0') >= 0
+                || path.indexOf(':') >= 0 || path.startsWith("/") || path.endsWith("/")
+                || INSTALL_MARKER_NAME.equalsIgnoreCase(path)) {
+            throw new IllegalArgumentException(errorPrefix + "：" + path);
+        }
+        String[] segments = path.split("/", -1);
+        for (String segment : segments) {
+            if (segment.isEmpty() || ".".equals(segment) || "..".equals(segment)
+                    || ".git".equalsIgnoreCase(segment) || INSTALL_MARKER_NAME.equalsIgnoreCase(segment)) {
+                throw new IllegalArgumentException(errorPrefix + "：" + path);
+            }
+        }
+    }
+
+    private boolean shouldIgnore(String path, String[] segments) {
+        if ("skill-card.md".equalsIgnoreCase(path)) {
+            return true;
+        }
+        for (String segment : segments) {
+            String lower = segment.toLowerCase(Locale.ROOT);
+            if ("node_modules".equals(lower) || "__pycache__".equals(lower)
+                    || ".clawhub".equals(lower) || ".clawdhub".equals(lower)
+                    || ".ds_store".equals(lower) || "thumbs.db".equals(lower) || "desktop.ini".equals(lower)) {
                 return true;
             }
         }
         return false;
+    }
+
+    private static String canonicalPathKey(String path) {
+        return Normalizer.normalize(path, Normalizer.Form.NFC).toLowerCase(Locale.ROOT);
+    }
+
+    private static void checkAndRecordCanonicalPath(Map<String, String> seenCanonical, String path) {
+        String canonical = canonicalPathKey(path);
+        String existing = seenCanonical.get(canonical);
+        if (existing != null) {
+            throw new IllegalArgumentException("存在重复或大小写/规范化冲突的文件路径：" + existing + " 与 " + path);
+        }
+        checkPathPrefixConflict(seenCanonical, canonical, path);
+        seenCanonical.put(canonical, path);
+    }
+
+    private static void checkPathPrefixConflict(Map<String, String> seenCanonical, String canonical, String path) {
+        for (Map.Entry<String, String> entry : seenCanonical.entrySet()) {
+            String other = entry.getKey();
+            if (canonical.startsWith(other + "/") || other.startsWith(canonical + "/")) {
+                throw new IllegalArgumentException("存在文件路径与目录名冲突：" + entry.getValue() + " 与 " + path);
+            }
+        }
+    }
+
+    private static boolean shouldStripBom(String path) {
+        return CANONICAL_README_PATH.equals(path) || TOOLBOX_MANIFEST_PATH.equals(path);
+    }
+
+    private static byte[] stripUtf8Bom(byte[] bytes) {
+        if (bytes.length >= 3
+                && (bytes[0] & 0xFF) == 0xEF
+                && (bytes[1] & 0xFF) == 0xBB
+                && (bytes[2] & 0xFF) == 0xBF) {
+            return Arrays.copyOfRange(bytes, 3, bytes.length);
+        }
+        return bytes;
+    }
+
+    private static String findCaseVariantReadmePath(List<PreparedFile> files) {
+        for (PreparedFile file : files) {
+            String lower = file.path.toLowerCase(Locale.ROOT);
+            if (("skill.md".equals(lower) || "skills.md".equals(lower)) && !CANONICAL_README_PATH.equals(file.path)) {
+                return file.path;
+            }
+        }
+        return null;
+    }
+
+    /** Strips CommonMark fenced code blocks (``` / ~~~) and inline code spans (`...`) before scanning Markdown links. */
+    private static String stripMarkdownCode(String markdown) {
+        String[] lines = markdown.split("\n", -1);
+        StringBuilder withoutFences = new StringBuilder(markdown.length());
+        boolean inFence = false;
+        char fenceChar = 0;
+        int fenceLen = 0;
+        for (int idx = 0; idx < lines.length; idx++) {
+            if (idx > 0) {
+                withoutFences.append('\n');
+            }
+            String rawLine = lines[idx];
+            String line = (!rawLine.isEmpty() && rawLine.charAt(rawLine.length() - 1) == '\r')
+                    ? rawLine.substring(0, rawLine.length() - 1)
+                    : rawLine;
+            String trimmedPrefix = stripLeadingWhitespaceAndQuotes(line);
+            if (!inFence) {
+                if (trimmedPrefix.length() >= 3
+                        && (trimmedPrefix.charAt(0) == '`' || trimmedPrefix.charAt(0) == '~')) {
+                    char candidate = trimmedPrefix.charAt(0);
+                    int run = countLeadingChar(trimmedPrefix, candidate);
+                    String info = trimmedPrefix.substring(run);
+                    if (run >= 3 && (candidate == '~' || info.indexOf('`') < 0)) {
+                        inFence = true;
+                        fenceChar = candidate;
+                        fenceLen = run;
+                        continue;
+                    }
+                }
+                withoutFences.append(line);
+            } else {
+                if (trimmedPrefix.length() >= fenceLen && trimmedPrefix.charAt(0) == fenceChar) {
+                    int run = countLeadingChar(trimmedPrefix, fenceChar);
+                    if (run >= fenceLen && trimmedPrefix.substring(run).trim().isEmpty()) {
+                        inFence = false;
+                    }
+                }
+            }
+        }
+        return stripInlineCodeSpans(withoutFences.toString());
+    }
+
+    private static String stripLeadingWhitespaceAndQuotes(String line) {
+        int i = 0;
+        int len = line.length();
+        while (i < len) {
+            char c = line.charAt(i);
+            if (c == ' ' || c == '\t' || c == '>') {
+                i++;
+            } else {
+                break;
+            }
+        }
+        return line.substring(i);
+    }
+
+    private static int countLeadingChar(String text, char target) {
+        int i = 0;
+        while (i < text.length() && text.charAt(i) == target) {
+            i++;
+        }
+        return i;
+    }
+
+    private static String stripInlineCodeSpans(String text) {
+        StringBuilder out = new StringBuilder(text.length());
+        int len = text.length();
+        int i = 0;
+        while (i < len) {
+            char c = text.charAt(i);
+            if (c == '\\' && i + 1 < len && text.charAt(i + 1) == '`') {
+                out.append(c).append('`');
+                i += 2;
+                continue;
+            }
+            if (c == '`') {
+                int run = 0;
+                while (i + run < len && text.charAt(i + run) == '`') {
+                    run++;
+                }
+                int close = findMatchingBacktickRun(text, i + run, run);
+                if (close >= 0) {
+                    out.append(' ');
+                    i = close + run;
+                } else {
+                    out.append(text, i, i + run);
+                    i += run;
+                }
+                continue;
+            }
+            out.append(c);
+            i++;
+        }
+        return out.toString();
+    }
+
+    private static int findMatchingBacktickRun(String text, int from, int targetRun) {
+        int len = text.length();
+        int i = from;
+        while (i < len) {
+            if (text.charAt(i) == '`') {
+                int run = 0;
+                while (i + run < len && text.charAt(i + run) == '`') {
+                    run++;
+                }
+                if (run == targetRun) {
+                    return i;
+                }
+                i += run;
+            } else {
+                i++;
+            }
+        }
+        return -1;
+    }
+
+    /** Percent-decodes a URI path component without turning '+' into space (matches JS {@code decodeURIComponent}). */
+    private static String decodeUriComponent(String encoded, String rawForError) {
+        StringBuilder result = new StringBuilder(encoded.length());
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        int len = encoded.length();
+        for (int i = 0; i < len; i++) {
+            char c = encoded.charAt(i);
+            if (c == '%') {
+                if (i + 2 >= len) {
+                    throw new IllegalArgumentException("SKILL.md 中引用的资源路径编码无效：" + rawForError);
+                }
+                int hi = Character.digit(encoded.charAt(i + 1), 16);
+                int lo = Character.digit(encoded.charAt(i + 2), 16);
+                if (hi < 0 || lo < 0) {
+                    throw new IllegalArgumentException("SKILL.md 中引用的资源路径编码无效：" + rawForError);
+                }
+                buffer.write((hi << 4) | lo);
+                i += 2;
+            } else {
+                flushUtf8Buffer(buffer, result, rawForError);
+                result.append(c);
+            }
+        }
+        flushUtf8Buffer(buffer, result, rawForError);
+        return result.toString();
+    }
+
+    private static void flushUtf8Buffer(ByteArrayOutputStream buffer, StringBuilder target, String rawForError) {
+        if (buffer.size() == 0) {
+            return;
+        }
+        try {
+            target.append(StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(buffer.toByteArray())));
+            buffer.reset();
+        } catch (CharacterCodingException e) {
+            throw new IllegalArgumentException("SKILL.md 中引用的资源路径编码无效：" + rawForError);
+        }
+    }
+
+    private static String summarizeFrontmatterDescription(String description) {
+        if (description == null) {
+            return "";
+        }
+        String collapsed = description.trim().replaceAll("\\s+", " ");
+        return collapsed.length() > 512 ? collapsed.substring(0, 512) : collapsed;
     }
 
     private String decodeText(byte[] bytes, String path) {
@@ -914,20 +1382,14 @@ public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> impleme
             }
         }
         try {
-            return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+            return StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes))
+                    .toString();
         } catch (CharacterCodingException e) {
             throw new IllegalArgumentException("只支持 UTF-8 文本文件: " + path);
         }
-    }
-
-    private String findReadmePath(List<PreparedFile> files) {
-        for (PreparedFile file : files) {
-            String lower = file.path.toLowerCase(Locale.ROOT);
-            if ("skill.md".equals(lower) || "skills.md".equals(lower)) {
-                return file.path;
-            }
-        }
-        return null;
     }
 
     private String fingerprint(List<PreparedFile> files) {

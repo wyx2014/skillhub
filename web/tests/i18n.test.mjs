@@ -63,6 +63,16 @@ test('interpolation preserves parameters and translates dynamic backend validati
     t('公开技能库中已存在同名技能「self-improvement」（对应技能 self-improving-agent，作者：wangyb），请由原作者或管理员在原技能页面发布新版本，不要重复创建'),
     'A public skill named "self-improvement" (skill self-improving-agent, author: wangyb) already exists. Have the author or an administrator publish a new version on the existing skill page instead of creating a duplicate.',
   )
+  assert.equal(
+    t('文件路径不能包含冒号 :：references/note:v2.md'),
+    'File path cannot contain colons (:): references/note:v2.md',
+  )
+  assert.equal(
+    t('SKILL.md 的 YAML Frontmatter 不支持旧字段 disableModelInvocation，请改用 disable-model-invocation'),
+    'SKILL.md YAML frontmatter does not support legacy field disableModelInvocation; use disable-model-invocation instead.',
+  )
+  assert.equal(t('本次未包含上一版本的 {count} 个文件', { count: 1 }), '1 file from the previous version is not in this upload')
+  assert.equal(t('本次未包含上一版本的 {count} 个文件', { count: 3 }), '3 files from the previous version are not in this upload')
   assert.equal(t('用户名或密码错误'), 'Incorrect username or password')
   assert.equal(t('Unknown server message'), 'Unknown server message')
   setLocale('zh-CN')

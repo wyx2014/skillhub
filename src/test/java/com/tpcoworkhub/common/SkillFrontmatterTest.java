@@ -54,4 +54,62 @@ class SkillFrontmatterTest {
         assertNotNull(extracted);
         assertEquals(SkillFrontmatter.MAX_SKILL_NAME_LENGTH, extracted.length());
     }
+
+    @Test
+    void parseAndValidateAcceptsCanonicalFrontmatterMatchingDesktopContract() {
+        SkillFrontmatter.ParsedFrontmatter parsed = SkillFrontmatter.parseAndValidate(
+                "---\r\n"
+                        + "name: pdf-tools-2\r\n"
+                        + "description: \"功能: 编辑与提取 PDF\"\r\n"
+                        + "disable-model-invocation: true\r\n"
+                        + "user-invocable: \"yes\"\r\n"
+                        + "metadata:\r\n"
+                        + "  author: alice\r\n"
+                        + "---\r\n"
+                        + "# Body\r\nUse tools.");
+        assertEquals("pdf-tools-2", parsed.getName());
+        assertEquals("功能: 编辑与提取 PDF", parsed.getDescription());
+        assertTrue(parsed.getBody().contains("# Body"));
+
+        // YAML 1.2 keeps date-like and yes/on words as strings instead of coercing to Date/Boolean.
+        SkillFrontmatter.ParsedFrontmatter yaml12 = SkillFrontmatter.parseAndValidate(
+                "---\nname: 2026-01-01\ndescription: |\n  Line one\n  Line two\n---\nBody");
+        assertEquals("2026-01-01", yaml12.getName());
+        assertTrue(yaml12.getDescription().contains("Line one"));
+    }
+
+    @Test
+    void parseAndValidateRejectsInvalidDelimitersYamlFieldsAndLegacyKeys() {
+        assertThrows(IllegalArgumentException.class, () -> SkillFrontmatter.parseAndValidate("# Plain markdown"));
+        assertThrows(IllegalArgumentException.class, () -> SkillFrontmatter.parseAndValidate(
+                "\uFEFF---\nname: bom-skill\ndescription: Has BOM\n---\n"));
+        assertThrows(IllegalArgumentException.class, () -> SkillFrontmatter.parseAndValidate(
+                "--- \nname: trailing-open\ndescription: Space on opening\n---\n"));
+        assertThrows(IllegalArgumentException.class, () -> SkillFrontmatter.parseAndValidate(
+                "---\nname: trailing-close\ndescription: Space on closing\n--- \n"));
+        assertThrows(IllegalArgumentException.class, () -> SkillFrontmatter.parseAndValidate(
+                "---\nname: dot-close\ndescription: Dot closing\n...\n# Body"));
+        assertThrows(IllegalArgumentException.class, () -> SkillFrontmatter.parseAndValidate(
+                "---\nname: unquoted-colon\ndescription: 功能: 更新说明\n---\n"));
+        assertThrows(IllegalArgumentException.class, () -> SkillFrontmatter.parseAndValidate(
+                "---\nname: MySkill\ndescription: Uppercase name\n---\n"));
+        assertThrows(IllegalArgumentException.class, () -> SkillFrontmatter.parseAndValidate(
+                "---\nname: 123\ndescription: Numeric name\n---\n"));
+        assertThrows(IllegalArgumentException.class, () -> SkillFrontmatter.parseAndValidate(
+                "---\nname: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ndescription: Too long\n---\n"));
+        assertThrows(IllegalArgumentException.class, () -> SkillFrontmatter.parseAndValidate(
+                "---\nname: missing-desc\n---\n"));
+        assertThrows(IllegalArgumentException.class, () -> SkillFrontmatter.parseAndValidate(
+                "---\nname: blank-desc\ndescription: \"   \"\n---\n"));
+        assertThrows(IllegalArgumentException.class, () -> SkillFrontmatter.parseAndValidate(
+                "---\nname: legacy-1\ndescription: ok\ndisableModelInvocation: true\n---\n"));
+        assertThrows(IllegalArgumentException.class, () -> SkillFrontmatter.parseAndValidate(
+                "---\nname: legacy-2\ndescription: ok\nmodelInvocable: false\n---\n"));
+        assertThrows(IllegalArgumentException.class, () -> SkillFrontmatter.parseAndValidate(
+                "---\nname: legacy-3\ndescription: ok\nuserInvocable: true\n---\n"));
+        assertThrows(IllegalArgumentException.class, () -> SkillFrontmatter.parseAndValidate(
+                "---\nname: bad-bool\ndescription: ok\nuser-invocable: maybe\n---\n"));
+        assertThrows(IllegalArgumentException.class, () -> SkillFrontmatter.parseAndValidate(
+                "---\nname: bad-meta\ndescription: ok\nmetadata: not-a-map\n---\n"));
+    }
 }

@@ -132,6 +132,7 @@ public interface SkillsService extends IService<Skills> {
         private String category;
         private String tags;
         private String approvalStatus;
+        private boolean preserveExistingFiles;
     }
 
     @Data

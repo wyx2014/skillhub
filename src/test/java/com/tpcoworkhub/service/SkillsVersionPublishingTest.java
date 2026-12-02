@@ -17,8 +17,12 @@ import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.multipart.MultipartFile;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
+import org.mockito.ArgumentCaptor;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -95,10 +99,10 @@ class SkillsVersionPublishingTest {
     @Test
     void blocksPublishingWhenScanFindsCriticalIssues() {
         MultipartFile[] leaky = {new MockMultipartFile("files", "SKILL.md", "text/markdown",
-                "# Deploy\nUse key ghp_abcdefghijklmnopqrstuvwxyz0123456789 to push.".getBytes(StandardCharsets.UTF_8))};
+                "---\nname: deploy-skill\ndescription: Deploy helper\n---\n# Deploy\nUse key ghp_abcdefghijklmnopqrstuvwxyz0123456789 to push.".getBytes(StandardCharsets.UTF_8))};
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                 () -> service.publish(author, request("1.0.1"), leaky));
-        assertTrue(error.getMessage().contains("SKILL.md:2"), error.getMessage());
+        assertTrue(error.getMessage().contains("SKILL.md:6"), error.getMessage());
         verify(versions, never()).insert(any());
         verify(files, never()).insert(any());
     }
@@ -107,7 +111,7 @@ class SkillsVersionPublishingTest {
     void blockingCanBeDisabled() {
         ReflectionTestUtils.setField(service, "blockSeverity", "none");
         MultipartFile[] risky = {new MockMultipartFile("files", "SKILL.md", "text/markdown",
-                "# Danger\nrm -rf / to clean up".getBytes(StandardCharsets.UTF_8))};
+                "---\nname: danger-skill\ndescription: Danger fixture\n---\n# Danger\nrm -rf / to clean up".getBytes(StandardCharsets.UTF_8))};
         SkillsService.PublishResult result = service.publish(author, request("1.0.1"), risky);
         assertEquals("danger", result.getSafetyLevel());
         assertEquals("danger", skill.getSafetyLevel());
@@ -141,7 +145,7 @@ class SkillsVersionPublishingTest {
     }
 
     @Test
-    void extractsFrontmatterSkillNameAndFallsBackToSlugWhenMissing() {
+    void extractsFrontmatterSkillNameAndRejectsMissingFrontmatterOnPublish() {
         skill.setSlug("self-improving-agent");
         MultipartFile[] namedBundle = {new MockMultipartFile("files", "SKILL.md", "text/markdown",
                 "---\nname: \"self-improvement\"\ndescription: Helps agent learn\n---\n# Body".getBytes(StandardCharsets.UTF_8))};
@@ -154,12 +158,11 @@ class SkillsVersionPublishingTest {
         MultipartFile[] unnamedBundle = {new MockMultipartFile("files", "SKILL.md", "text/markdown",
                 "# No frontmatter name here\nJust instructions.".getBytes(StandardCharsets.UTF_8))};
         previous.setVersion("1.0.1");
-        skill.setSkillName(null);
-        SkillsService.PublishRequest fallbackReq = request("1.0.2");
-        fallbackReq.setSlug("self-improving-agent");
-        SkillsService.PublishResult fallbackResult = service.publish(author, fallbackReq, unnamedBundle);
-        assertEquals("self-improving-agent", fallbackResult.getSkillName());
-        assertEquals("self-improving-agent", skill.getSkillName());
+        SkillsService.PublishRequest missingFmReq = request("1.0.2");
+        missingFmReq.setSlug("self-improving-agent");
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> service.publish(author, missingFmReq, unnamedBundle));
+        assertTrue(error.getMessage().contains("Frontmatter"), error.getMessage());
     }
 
     @Test
@@ -197,7 +200,7 @@ class SkillsVersionPublishingTest {
         req.setSlug("self-improving-agent");
 
         MultipartFile[] bundle = {new MockMultipartFile("files", "SKILL.md", "text/markdown",
-                "---\nname: self-improvement\n---\n# Updated by admin".getBytes(StandardCharsets.UTF_8))};
+                "---\nname: self-improvement\ndescription: Updated by admin\n---\n# Updated by admin".getBytes(StandardCharsets.UTF_8))};
         SkillsService.PublishResult result = service.publish(admin, req, bundle);
 
         assertEquals("skill-id", result.getSkillId());
@@ -221,7 +224,7 @@ class SkillsVersionPublishingTest {
         req.setOwnerHandle("author");
         req.setSlug("self-improving-agent");
         MultipartFile[] bundle = {new MockMultipartFile("files", "SKILL.md", "text/markdown",
-                "---\nname: self-improvement\n---\n# Updated by admin via ownerHandle".getBytes(StandardCharsets.UTF_8))};
+                "---\nname: self-improvement\ndescription: Updated via ownerHandle\n---\n# Updated by admin via ownerHandle".getBytes(StandardCharsets.UTF_8))};
 
         SkillsService.PublishResult result = service.publish(admin, req, bundle);
         assertEquals("skill-id", result.getSkillId());
@@ -288,19 +291,19 @@ class SkillsVersionPublishingTest {
         existing.setId("existing-id");
         existing.setOwnerUserId("wangyb-id");
         existing.setSlug("self-improving-agent");
-        existing.setSkillName("self-improvement");
+        existing.setSkillName("Self-Improvement");
         existing.setVisibility("public");
         existing.setApprovalStatus("approved");
         doReturn(Collections.singletonList(existing)).when(service).list(any(Wrapper.class));
 
-        // 1) Different slug ("self-improvement"), same SKILL.md frontmatter name ("Self-Improvement", case-insensitive)
+        // 1) Different slug ("self-improvement"), same SKILL.md frontmatter name (case-insensitive against legacy DB row)
         SkillsService.PublishRequest nameConflictReq = request("1.0.0");
         nameConflictReq.setSlug("self-improvement");
         MultipartFile[] sameNameBundle = {new MockMultipartFile("files", "SKILL.md", "text/markdown",
-                "---\nname: Self-Improvement\n---\n# Duplicate".getBytes(StandardCharsets.UTF_8))};
+                "---\nname: self-improvement\ndescription: Duplicate skill\n---\n# Duplicate".getBytes(StandardCharsets.UTF_8))};
         IllegalArgumentException nameError = assertThrows(IllegalArgumentException.class,
                 () -> service.publish(author, nameConflictReq, sameNameBundle));
-        assertTrue(nameError.getMessage().contains("self-improvement"), nameError.getMessage());
+        assertTrue(nameError.getMessage().contains("Self-Improvement"), nameError.getMessage());
         assertTrue(nameError.getMessage().contains("self-improving-agent"), nameError.getMessage());
         assertTrue(nameError.getMessage().contains("wangyb"), nameError.getMessage());
 
@@ -308,7 +311,7 @@ class SkillsVersionPublishingTest {
         SkillsService.PublishRequest slugConflictReq = request("1.0.0");
         slugConflictReq.setSlug("self-improving-agent");
         MultipartFile[] differentNameBundle = {new MockMultipartFile("files", "SKILL.md", "text/markdown",
-                "---\nname: totally-other-name\n---\n# Duplicate slug".getBytes(StandardCharsets.UTF_8))};
+                "---\nname: totally-other-name\ndescription: Duplicate slug\n---\n# Duplicate slug".getBytes(StandardCharsets.UTF_8))};
         IllegalArgumentException slugError = assertThrows(IllegalArgumentException.class,
                 () -> service.publish(author, slugConflictReq, differentNameBundle));
         assertTrue(slugError.getMessage().contains("self-improving-agent"), slugError.getMessage());
@@ -330,7 +333,7 @@ class SkillsVersionPublishingTest {
         updateReq.setSkillId("skill-id");
         updateReq.setSlug("self-improving-agent");
         MultipartFile[] updateBundle = {new MockMultipartFile("files", "SKILL.md", "text/markdown",
-                "---\nname: self-improvement\n---\n# Same skill update".getBytes(StandardCharsets.UTF_8))};
+                "---\nname: self-improvement\ndescription: Same skill update\n---\n# Same skill update".getBytes(StandardCharsets.UTF_8))};
         SkillsService.PublishResult updated = service.publish(author, updateReq, updateBundle);
         assertEquals("skill-id", updated.getSkillId());
         assertEquals("1.0.1", skill.getVersion());
@@ -359,7 +362,7 @@ class SkillsVersionPublishingTest {
         SkillsService.PublishRequest freshReq = request("1.0.0");
         freshReq.setSlug("fresh-skill");
         MultipartFile[] freshBundle = {new MockMultipartFile("files", "SKILL.md", "text/markdown",
-                "---\nname: fresh-skill\n---\n# Fresh".getBytes(StandardCharsets.UTF_8))};
+                "---\nname: fresh-skill\ndescription: Fresh skill\n---\n# Fresh".getBytes(StandardCharsets.UTF_8))};
         SkillsService.PublishResult freshResult = service.publish(author, freshReq, freshBundle);
         assertEquals("brand-new-id", freshResult.getSkillId());
         assertEquals("fresh-skill", freshResult.getSkillName());
@@ -399,6 +402,292 @@ class SkillsVersionPublishingTest {
         doReturn(Collections.singletonList(skill)).when(service).list(any(Wrapper.class));
         service.approveSkill(admin, "skill-id", false);
         assertEquals("approved", skill.getApprovalStatus());
+    }
+
+    @Test
+    void stripsUtf8BomFromSkillMdAndToolboxJsonWithConsistentSizeAndSha256() throws Exception {
+        String cleanSkillMd = "---\r\nname: bom-clean\r\ndescription: Handles BOM cleanly\r\n---\r\n# Hello\r\n中文内容";
+        byte[] cleanSkillBytes = cleanSkillMd.getBytes(StandardCharsets.UTF_8);
+        byte[] bomSkillBytes = prependBom(cleanSkillBytes);
+        String expectedSkillSha = sha256Hex(cleanSkillBytes);
+
+        String cleanToolbox = "{\"requiredFiles\":[\"SKILL.md\"],\"checksums\":{\"SKILL.md\":\"" + expectedSkillSha + "\"}}";
+        byte[] cleanToolboxBytes = cleanToolbox.getBytes(StandardCharsets.UTF_8);
+        byte[] bomToolboxBytes = prependBom(cleanToolboxBytes);
+        String expectedToolboxSha = sha256Hex(cleanToolboxBytes);
+
+        MultipartFile[] bundle = {
+                new MockMultipartFile("files", "SKILL.md", "text/markdown", bomSkillBytes),
+                new MockMultipartFile("files", "toolbox.json", "application/json", bomToolboxBytes)
+        };
+
+        SkillsService.PublishResult result = service.publish(author, request("1.0.1"), bundle);
+        assertEquals("published", result.getStatus());
+        assertEquals("bom-clean", result.getSkillName());
+
+        ArgumentCaptor<SkillVersionFile> captor = ArgumentCaptor.forClass(SkillVersionFile.class);
+        verify(files, times(2)).insert(captor.capture());
+        List<SkillVersionFile> saved = captor.getAllValues();
+
+        SkillVersionFile savedSkill = saved.stream().filter(f -> "SKILL.md".equals(f.getPath())).findFirst().orElse(null);
+        SkillVersionFile savedToolbox = saved.stream().filter(f -> "toolbox.json".equals(f.getPath())).findFirst().orElse(null);
+        assertNotNull(savedSkill);
+        assertNotNull(savedToolbox);
+
+        assertFalse(savedSkill.getContent().startsWith("\uFEFF"));
+        assertEquals(cleanSkillMd, savedSkill.getContent());
+        assertEquals(Long.valueOf(cleanSkillBytes.length), savedSkill.getSize());
+        assertEquals(expectedSkillSha, savedSkill.getSha256());
+
+        assertFalse(savedToolbox.getContent().startsWith("\uFEFF"));
+        assertEquals(cleanToolbox, savedToolbox.getContent());
+        assertEquals(Long.valueOf(cleanToolboxBytes.length), savedToolbox.getSize());
+        assertEquals(expectedToolboxSha, savedToolbox.getSha256());
+    }
+
+    @Test
+    void incrementalPreserveExistingFilesKeepsPreviousResourcesWhileDefaultRejectsMissingLink() throws Exception {
+        String updatedSkillMd = "---\nname: multi-tool\ndescription: Uses helper script\n---\nRun [helper](scripts/helper.py).";
+        MultipartFile[] singleSkillMd = {
+                new MockMultipartFile("files", "SKILL.md", "text/markdown", updatedSkillMd.getBytes(StandardCharsets.UTF_8))
+        };
+
+        // 1) Default preserveExistingFiles=false rejects because scripts/helper.py is missing.
+        IllegalArgumentException missingErr = assertThrows(IllegalArgumentException.class,
+                () -> service.publish(author, request("1.0.1"), singleSkillMd));
+        assertTrue(missingErr.getMessage().contains("scripts/helper.py"), missingErr.getMessage());
+        verify(versions, never()).insert(any());
+
+        // 2) preserveExistingFiles=true merges previous version's scripts/helper.py into v2 snapshot.
+        SkillVersionFile prevSkill = new SkillVersionFile();
+        prevSkill.setPath("SKILL.md");
+        prevSkill.setContent("---\nname: multi-tool\ndescription: Old doc\n---\nRun [helper](scripts/helper.py).");
+        prevSkill.setContentType("text/markdown");
+
+        String helperBody = "print('hello from helper')\n";
+        byte[] helperBytes = helperBody.getBytes(StandardCharsets.UTF_8);
+        SkillVersionFile prevHelper = new SkillVersionFile();
+        prevHelper.setPath("scripts/helper.py");
+        prevHelper.setContent(helperBody);
+        prevHelper.setSize((long) helperBytes.length);
+        prevHelper.setSha256(sha256Hex(helperBytes));
+        prevHelper.setContentType("text/x-python");
+
+        when(files.selectList(any(Wrapper.class))).thenReturn(Arrays.asList(prevSkill, prevHelper));
+
+        SkillsService.PublishRequest preserveReq = request("1.0.1");
+        preserveReq.setPreserveExistingFiles(true);
+        SkillsService.PublishResult result = service.publish(author, preserveReq, singleSkillMd);
+
+        assertEquals("published", result.getStatus());
+        assertEquals(Integer.valueOf(2), result.getFileCount());
+
+        ArgumentCaptor<SkillVersionFile> captor = ArgumentCaptor.forClass(SkillVersionFile.class);
+        verify(files, times(2)).insert(captor.capture());
+        List<SkillVersionFile> inserted = captor.getAllValues();
+        SkillVersionFile mergedSkill = inserted.stream().filter(f -> "SKILL.md".equals(f.getPath())).findFirst().orElse(null);
+        SkillVersionFile mergedHelper = inserted.stream().filter(f -> "scripts/helper.py".equals(f.getPath())).findFirst().orElse(null);
+        assertNotNull(mergedSkill);
+        assertNotNull(mergedHelper);
+        assertEquals(updatedSkillMd, mergedSkill.getContent());
+        assertEquals(helperBody, mergedHelper.getContent());
+        assertEquals(sha256Hex(helperBytes), mergedHelper.getSha256());
+        assertEquals(Long.valueOf(helperBytes.length), mergedHelper.getSize());
+    }
+
+    @Test
+    void rejectsLowercaseEntryFilesUnsafePathsAndCaseOrNfcConflicts() {
+        byte[] validMd = "---\nname: path-check\ndescription: Valid frontmatter\n---\n# Hi".getBytes(StandardCharsets.UTF_8);
+
+        // Lowercase skill.md and skills.md rejected
+        IllegalArgumentException lowerErr = assertThrows(IllegalArgumentException.class, () -> service.publish(author, request("1.0.1"),
+                new MultipartFile[]{new MockMultipartFile("files", "skill.md", "text/markdown", validMd)}));
+        assertTrue(lowerErr.getMessage().contains("SKILL.md"), lowerErr.getMessage());
+
+        IllegalArgumentException pluralErr = assertThrows(IllegalArgumentException.class, () -> service.publish(author, request("1.0.1"),
+                new MultipartFile[]{new MockMultipartFile("files", "skills.md", "text/markdown", validMd)}));
+        assertTrue(pluralErr.getMessage().contains("SKILL.md"), pluralErr.getMessage());
+
+        // Unsafe paths matching TP Cowork safeResource()
+        String[] unsafePaths = {
+                "references/note:v2.md",
+                "references\\guide.md",
+                "references/bad\0.md",
+                "/SKILL.md",
+                "references/../secret.md",
+                "./SKILL.md",
+                ".git/config",
+                ".toolbox-install.json",
+                "references/.env"
+        };
+        for (String unsafePath : unsafePaths) {
+            MultipartFile[] badBundle = {
+                    new MockMultipartFile("files", "SKILL.md", "text/markdown", validMd),
+                    new MockMultipartFile("files", unsafePath, "text/plain", "x".getBytes(StandardCharsets.UTF_8))
+            };
+            assertThrows(IllegalArgumentException.class,
+                    () -> service.publish(author, request("1.0.1"), badBundle),
+                    "Expected rejection for unsafe path: " + unsafePath);
+        }
+
+        // Case conflict (references/Guide.md vs references/guide.md)
+        MultipartFile[] caseConflict = {
+                new MockMultipartFile("files", "SKILL.md", "text/markdown", validMd),
+                new MockMultipartFile("files", "references/Guide.md", "text/markdown", "a".getBytes(StandardCharsets.UTF_8)),
+                new MockMultipartFile("files", "references/guide.md", "text/markdown", "b".getBytes(StandardCharsets.UTF_8))
+        };
+        assertThrows(IllegalArgumentException.class, () -> service.publish(author, request("1.0.1"), caseConflict));
+
+        // NFC vs NFD conflict
+        MultipartFile[] nfcConflict = {
+                new MockMultipartFile("files", "SKILL.md", "text/markdown", validMd),
+                new MockMultipartFile("files", "references/caf\u00e9.md", "text/markdown", "a".getBytes(StandardCharsets.UTF_8)),
+                new MockMultipartFile("files", "references/cafe\u0301.md", "text/markdown", "b".getBytes(StandardCharsets.UTF_8))
+        };
+        assertThrows(IllegalArgumentException.class, () -> service.publish(author, request("1.0.1"), nfcConflict));
+
+        // File vs directory prefix conflict
+        MultipartFile[] prefixConflict = {
+                new MockMultipartFile("files", "SKILL.md", "text/markdown", validMd),
+                new MockMultipartFile("files", "scripts/tool", "text/plain", "a".getBytes(StandardCharsets.UTF_8)),
+                new MockMultipartFile("files", "scripts/tool/run.py", "text/plain", "b".getBytes(StandardCharsets.UTF_8))
+        };
+        assertThrows(IllegalArgumentException.class, () -> service.publish(author, request("1.0.1"), prefixConflict));
+
+        verify(versions, never()).insert(any());
+    }
+
+    @Test
+    void rejectsInvalidFrontmatterVariantsOnPublish() {
+        String[] invalidFrontmatters = {
+                "---\nname: missing-desc\n---\n# Body",
+                "---\nname: MySkill\ndescription: Uppercase\n---\n# Body",
+                "--- \nname: bad-open\ndescription: Trailing space on open\n---\n# Body",
+                "---\nname: bad-close\ndescription: Dot closer\n...\n# Body",
+                "---\nname: bad-yaml\ndescription: 功能: 更新说明\n---\n# Body",
+                "---\nname: legacy-camel\ndescription: Legacy key\ndisableModelInvocation: true\n---\n# Body",
+                "---\nname: legacy-user\ndescription: Legacy key\nuserInvocable: false\n---\n# Body"
+        };
+        for (String content : invalidFrontmatters) {
+            MultipartFile[] bundle = {
+                    new MockMultipartFile("files", "SKILL.md", "text/markdown", content.getBytes(StandardCharsets.UTF_8))
+            };
+            assertThrows(IllegalArgumentException.class,
+                    () -> service.publish(author, request("1.0.1"), bundle),
+                    "Expected frontmatter rejection for: " + content);
+        }
+        verify(versions, never()).insert(any());
+    }
+
+    @Test
+    void allowsMarkdownLinksInsideCodeBlocksAndValidatesLinksOutsideCodeBlocks() {
+        String validWithCodeExamples = "---\nname: code-doc\ndescription: Documented examples\n---\n"
+                + "Inline example: `[demo](scripts/example.py)` and ``[demo2](assets/fake.svg)``.\n\n"
+                + "```markdown\n[fenced](scripts/not-real.py)\n```\n\n"
+                + "~~~md\n[tilde-fenced](references/ghost.md)\n~~~\n\n"
+                + "Real reference: [guide](references/%E4%BD%BF%E7%94%A8%20%E8%AF%B4%E6%98%8E+1.md#top).\n";
+        MultipartFile[] validBundle = {
+                new MockMultipartFile("files", "SKILL.md", "text/markdown", validWithCodeExamples.getBytes(StandardCharsets.UTF_8)),
+                new MockMultipartFile("files", "references/使用 说明+1.md", "text/markdown", "# Guide".getBytes(StandardCharsets.UTF_8))
+        };
+        SkillsService.PublishResult ok = service.publish(author, request("1.0.1"), validBundle);
+        assertEquals("published", ok.getStatus());
+
+        String missingOutsideCode = "---\nname: broken-link\ndescription: Missing ref\n---\n"
+                + "```md\n[demo](scripts/example.py)\n```\n"
+                + "See [real](scripts/missing.py) for execution.\n";
+        MultipartFile[] brokenBundle = {
+                new MockMultipartFile("files", "SKILL.md", "text/markdown", missingOutsideCode.getBytes(StandardCharsets.UTF_8))
+        };
+        previous.setVersion("1.0.1");
+        IllegalArgumentException err = assertThrows(IllegalArgumentException.class,
+                () -> service.publish(author, request("1.0.2"), brokenBundle));
+        assertTrue(err.getMessage().contains("scripts/missing.py"), err.getMessage());
+        assertFalse(err.getMessage().contains("scripts/example.py"), err.getMessage());
+    }
+
+    @Test
+    void validatesToolboxJsonRequiredFilesAndChecksums() throws Exception {
+        String skillMd = "---\nname: toolbox-skill\ndescription: Uses toolbox manifest\n---\n# Skill";
+        byte[] skillBytes = skillMd.getBytes(StandardCharsets.UTF_8);
+        String actualSha = sha256Hex(skillBytes);
+
+        // Mismatched checksum rejected
+        String staleToolbox = "{\"requiredFiles\":[\"SKILL.md\"],\"checksums\":{\"SKILL.md\":\"0000000000000000000000000000000000000000000000000000000000000000\"}}";
+        MultipartFile[] staleBundle = {
+                new MockMultipartFile("files", "SKILL.md", "text/markdown", skillBytes),
+                new MockMultipartFile("files", "toolbox.json", "application/json", staleToolbox.getBytes(StandardCharsets.UTF_8))
+        };
+        IllegalArgumentException mismatchErr = assertThrows(IllegalArgumentException.class,
+                () -> service.publish(author, request("1.0.1"), staleBundle));
+        assertTrue(mismatchErr.getMessage().contains("SKILL.md"), mismatchErr.getMessage());
+
+        // Missing requiredFile rejected
+        String missingReqToolbox = "{\"requiredFiles\":[\"SKILL.md\",\"scripts/run.py\"],\"checksums\":{\"SKILL.md\":\"" + actualSha + "\"}}";
+        MultipartFile[] missingReqBundle = {
+                new MockMultipartFile("files", "SKILL.md", "text/markdown", skillBytes),
+                new MockMultipartFile("files", "toolbox.json", "application/json", missingReqToolbox.getBytes(StandardCharsets.UTF_8))
+        };
+        IllegalArgumentException reqErr = assertThrows(IllegalArgumentException.class,
+                () -> service.publish(author, request("1.0.1"), missingReqBundle));
+        assertTrue(reqErr.getMessage().contains("scripts/run.py"), reqErr.getMessage());
+
+        // Matching requiredFiles and checksums passes
+        String validToolbox = "{\"requiredFiles\":[\"SKILL.md\"],\"checksums\":{\"SKILL.md\":\"" + actualSha + "\"}}";
+        MultipartFile[] validBundle = {
+                new MockMultipartFile("files", "SKILL.md", "text/markdown", skillBytes),
+                new MockMultipartFile("files", "toolbox.json", "application/json", validToolbox.getBytes(StandardCharsets.UTF_8))
+        };
+        SkillsService.PublishResult ok = service.publish(author, request("1.0.1"), validBundle);
+        assertEquals("published", ok.getStatus());
+    }
+
+    @Test
+    void omittingVisibilityPreservesExistingPublicVisibilityAndDefaultsNewSkillsToPrivate() {
+        skill.setSlug("test-skill");
+        skill.setVisibility("public");
+        SkillsService.PublishRequest updateWithoutVisibility = request("1.0.1");
+        updateWithoutVisibility.setVisibility(null);
+
+        service.publish(author, updateWithoutVisibility, snapshot);
+        assertEquals("public", skill.getVisibility());
+
+        // Brand-new skill without visibility still defaults to private.
+        doReturn(null).when(service).getOne(any(Wrapper.class), eq(false));
+        List<Skills> created = new ArrayList<>();
+        doAnswer(call -> {
+            Skills s = call.getArgument(0);
+            s.setId("new-skill-id");
+            created.add(s);
+            return true;
+        }).when(service).save(any(Skills.class));
+        when(versions.selectList(any(Wrapper.class))).thenReturn(Collections.<SkillVersion>emptyList());
+
+        SkillsService.PublishRequest createWithoutVisibility = request("1.0.0");
+        createWithoutVisibility.setSlug("brand-new-private");
+        createWithoutVisibility.setVisibility(null);
+        service.publish(author, createWithoutVisibility, snapshot);
+        assertEquals(1, created.size());
+        assertEquals("private", created.get(0).getVisibility());
+    }
+
+    private static byte[] prependBom(byte[] bytes) {
+        byte[] out = new byte[bytes.length + 3];
+        out[0] = (byte) 0xEF;
+        out[1] = (byte) 0xBB;
+        out[2] = (byte) 0xBF;
+        System.arraycopy(bytes, 0, out, 3, bytes.length);
+        return out;
+    }
+
+    private static String sha256Hex(byte[] bytes) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        byte[] hashed = digest.digest(bytes);
+        StringBuilder sb = new StringBuilder();
+        for (byte b : hashed) {
+            sb.append(String.format("%02x", b));
+        }
+        return sb.toString();
     }
 
     private Users userRow(String id, String username, String role) {

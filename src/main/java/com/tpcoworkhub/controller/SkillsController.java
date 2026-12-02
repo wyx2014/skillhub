@@ -61,9 +61,10 @@ public class SkillsController {
             @RequestParam(required = false) String summary,
             @RequestParam(defaultValue = "1.0.0") String version,
             @RequestParam(defaultValue = "") String changelog,
-            @RequestParam(defaultValue = "private") String visibility,
+            @RequestParam(required = false) String visibility,
             @RequestParam(defaultValue = "general") String category,
             @RequestParam(defaultValue = "") String tags,
+            @RequestParam(defaultValue = "false") boolean preserveExistingFiles,
             @RequestParam("files") MultipartFile[] files,
             HttpServletRequest request) {
         SkillsService.PublishRequest publishRequest = new SkillsService.PublishRequest();
@@ -77,6 +78,7 @@ public class SkillsController {
         publishRequest.setVisibility(visibility);
         publishRequest.setCategory(category);
         publishRequest.setTags(tags);
+        publishRequest.setPreserveExistingFiles(preserveExistingFiles);
         try {
             return Result.success(skillsService.publish(currentUser(request), publishRequest, files));
         } catch (SecurityException e) {
