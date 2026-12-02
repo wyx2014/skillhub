@@ -161,14 +161,19 @@ Content-Type: multipart/form-data
 - `summary`：可选，最多 512 字符；留空时从 SKILL.md 提取
 - `version`
 - `changelog`
-- `visibility`
+- `visibility`：可选；新建技能留空时默认为 `private`，更新已有技能留空时沿用原技能的 `visibility`（不会将已有 `public` 技能覆盖为 `private`）
 - `category`
 - `tags`
+- `preserveExistingFiles`：可选布尔值（默认 `false`）；更新已有技能时设为 `true` 可保留上一版本中未重新上传的其余文件，仅覆盖本次上传的同名文件，并在合并后的完整文件集合上执行全部校验与安全扫描（Convex `skills:publishVersion` 同样支持同名布尔参数）
 - `files`
 
 规则：
 
-- 服务端会解析根目录 `SKILL.md` YAML frontmatter 的顶层 `name`（去除首尾空白与成对引号，解析不到时安全回退到 `slug`），并在列表与详情 DTO 中返回 `skillName` 字段（包含 `skills:listPublicPageV4`、`skills:getBySlug`、REST 列表/详情与发布响应）。
+- 根目录必须包含精确大写命名的 `SKILL.md`（不再接受仅上传小写 `skill.md` 或 `skills.md`；历史已入库记录的只读读取仍保留兼容）。
+- 根目录 `SKILL.md` 与 `toolbox.json` 若带有前导 UTF-8 BOM（`EF BB BF`），服务端会在入库前自动剥离并按剥离后的字节重新计算 `size`、`sha256` 与 `content`，保证库内内容、大小、哈希一致且直接兼容桌面端加载。
+- 服务端严格校验 `SKILL.md` 的 YAML frontmatter（与 TP Cowork / deepseek-harness 口径一致）：首行与结束分隔行均须精确为 `---`（不允许尾随空格或 `...`），正文为合法 YAML 键值对对象；必须包含匹配 `/^[a-z0-9]+(?:-[a-z0-9]+)*$/` 且长度不超过 64 的 `name` 以及非空 `description`；拒绝旧驼峰键 `disableModelInvocation`、`modelInvocable`、`userInvocable`，并校验 `disable-model-invocation`、`user-invocable` 为布尔值以及 `metadata` 为对象（若存在）。解析出的规范 `name` 作为 `skillName` 在列表与详情 DTO 中返回（历史无 `skillName` 记录在读取时仍回退到 `slug`）。
+- 服务端从 `SKILL.md` 正文剥离围栏代码块（```` ``` ```` / `~~~`）与行内代码（`` `...` ``）后，校验所有 `]((scripts|references|assets)/[^)\s]+)` 相对资源引用经安全 URL 解码后均存在于本次最终版本文件集合中。
+- 若最终版本文件集合包含 `toolbox.json`，服务端会校验其为合法 JSON 对象、`requiredFiles` 声明的路径全部存在，且 `checksums` 中每个路径的声明值与实际文件 SHA-256 完全一致。
 - 创建新的公开技能或审核通过公开上线时，服务端会校验公开库中是否已存在不同 `skillId` 的同 `slug` 或同 `skillName`（忽略大小写）技能；存在冲突时拒绝并返回明确提示，引导原作者或管理员在原技能下发布新版本。同一 `skillId` 下的版本迭代不受此拦截。
 - 版本号为稳定语义版本 `主版本.次版本.修订号`，例如 `1.0.0`，不支持前导零或预发布后缀。
 - 同一技能的版本号不可重复或覆盖，新版本号必须高于所有已发布的稳定版本。
@@ -179,11 +184,10 @@ Content-Type: multipart/form-data
 - 审核拒绝理由保存在 `skill.rejectionReason`，作者和管理员可在详情页查看；重新提交或审核通过时清空旧理由。
 
 - 必须上传至少一个文件。
-- 根目录必须包含 `SKILL.md` 或 `skills.md`。
-- 只支持 UTF-8 文本文件。
-- 单文件 <= 1MB，总大小 <= 10MB，文件数 <= 200。
-- 路径不能是绝对路径，不能包含 `.`、`..`、隐藏路径段或反斜杠。
-- 自动忽略 `.git/`、`node_modules/`、`.clawhub/`、`.clawdhub/`、`skill-card.md`。
+- 只支持 UTF-8 文本文件（不含 NUL 字节）。
+- 单文件 <= 1MB，总大小 <= 10MB，文件数 <= 200（启用 `preserveExistingFiles` 时按合并后的完整文件集合计算）。
+- 路径安全对齐 TP Cowork `safeResource()`：拒绝绝对路径、空段、`.`、`..`、反斜杠 `\`、冒号 `:`、NUL 字符、`.git`、`.toolbox-install.json`、其他隐藏路径段，以及大小写/NFC 冲突与文件/目录前缀冲突。
+- 自动忽略 `node_modules/`、`__pycache__/`、`.clawhub/`、`.clawdhub/`、`.DS_Store`、`Thumbs.db`、`desktop.ini`、`skill-card.md`。
 
 成功：
 

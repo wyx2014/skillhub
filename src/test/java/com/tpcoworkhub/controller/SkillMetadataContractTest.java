@@ -25,6 +25,9 @@ import java.util.Arrays;
 import java.util.Collections;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
@@ -230,5 +233,61 @@ class SkillMetadataContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(403))
                 .andExpect(jsonPath("$.message").value("仅作者本人和管理员可以发布新版本"));
+    }
+
+    @Test
+    void restAndConvexPublishForwardPreserveExistingFilesAndDoNotDefaultVisibilityOnRest() throws Exception {
+        MockMultipartFile file = new MockMultipartFile("files", "SKILL.md", "text/markdown",
+                "---\nname: self-improvement\ndescription: Updated doc\n---\n# Guide".getBytes(StandardCharsets.UTF_8));
+        when(skillsService.publish(eq(author), any(SkillsService.PublishRequest.class), any()))
+                .thenReturn(new SkillsService.PublishResult("published", "skill-a", "ver-2", "fp", 2, "safe", 100, "self-improvement"));
+
+        // REST publish omitting visibility leaves visibility null so existing public skills stay public.
+        mvc.perform(multipart("/tpcoworkapi/skills/publish")
+                        .file(file)
+                        .param("skillId", "skill-a")
+                        .param("displayName", "Self Improving Agent")
+                        .param("version", "1.0.1")
+                        .param("preserveExistingFiles", "true")
+                        .header("Authorization", "Bearer author-token"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.fileCount").value(2));
+
+        ArgumentCaptor<SkillsService.PublishRequest> restCaptor = ArgumentCaptor.forClass(SkillsService.PublishRequest.class);
+        verify(skillsService).publish(eq(author), restCaptor.capture(), any());
+        assertNull(restCaptor.getValue().getVisibility());
+        assertTrue(restCaptor.getValue().isPreserveExistingFiles());
+
+        // Convex skills:publishVersion forwards preserveExistingFiles flag.
+        String uploadResp = mvc.perform(post("/tpcoworkapi/convex/upload")
+                        .contentType(MediaType.TEXT_PLAIN)
+                        .content("---\nname: self-improvement\ndescription: Updated doc\n---\n# Guide"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        String storageId = uploadResp.replaceAll(".*\"storageId\":\"([^\"]+)\".*", "$1");
+
+        String convexBody = "{\"path\":\"skills:publishVersion\",\"args\":{"
+                + "\"skillId\":\"skill-a\","
+                + "\"ownerHandle\":\"wangyb\","
+                + "\"slug\":\"self-improving-agent\","
+                + "\"displayName\":\"Self Improving Agent\","
+                + "\"version\":\"1.0.2\","
+                + "\"changelog\":\"Incremental update\","
+                + "\"preserveExistingFiles\":true,"
+                + "\"files\":[{\"path\":\"SKILL.md\",\"storageId\":\"" + storageId + "\",\"contentType\":\"text/markdown\"}]"
+                + "}}";
+
+        mvc.perform(post("/tpcoworkapi/convex/action")
+                        .header("Authorization", "Bearer author-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(convexBody))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.versionId").value("ver-2"));
+
+        ArgumentCaptor<SkillsService.PublishRequest> convexCaptor = ArgumentCaptor.forClass(SkillsService.PublishRequest.class);
+        verify(skillsService, times(2)).publish(eq(author), convexCaptor.capture(), any());
+        assertTrue(convexCaptor.getAllValues().get(1).isPreserveExistingFiles());
+        assertFalse(restCaptor.getValue().getSkillId().isEmpty());
     }
 }
