@@ -17,6 +17,10 @@ export default defineConfig({
       '/tpcoworkapi': {
         target: 'http://localhost:8080',
         changeOrigin: true
+      },
+      '/api/updates': {
+        target: 'http://localhost:8080',
+        changeOrigin: true
       }
     }
   }

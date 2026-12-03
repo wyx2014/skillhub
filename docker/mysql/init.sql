@@ -113,5 +113,9 @@ CREATE TABLE IF NOT EXISTS `skill_version_files` (
 
 -- 初始化测试数据
 INSERT INTO `users` (`id`, `username`, `password_hash`, `role`, `created_at`, `updated_at`)
-VALUES ('1', 'admin', '123456', 'admin', UNIX_TIMESTAMP(NOW()) * 1000, UNIX_TIMESTAMP(NOW()) * 1000)
-ON DUPLICATE KEY UPDATE `password_hash` = VALUES(`password_hash`);
+VALUES
+  ('1', 'admin', '123456', 'admin', UNIX_TIMESTAMP(NOW()) * 1000, UNIX_TIMESTAMP(NOW()) * 1000),
+  ('2', 'zzq01', '123456', 'user', UNIX_TIMESTAMP(NOW()) * 1000, UNIX_TIMESTAMP(NOW()) * 1000),
+  ('3', 'zzq02', '123456', 'user', UNIX_TIMESTAMP(NOW()) * 1000, UNIX_TIMESTAMP(NOW()) * 1000),
+  ('4', 'zzq03', '123456', 'user', UNIX_TIMESTAMP(NOW()) * 1000, UNIX_TIMESTAMP(NOW()) * 1000)
+ON DUPLICATE KEY UPDATE `password_hash` = VALUES(`password_hash`), `role` = VALUES(`role`);

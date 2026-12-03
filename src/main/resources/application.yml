@@ -22,6 +22,8 @@ tpcoworkhub:
   security-scan:
     # 发布时出现该级别及以上的扫描结果将拒绝发布：critical / high / medium / low / none
     block-severity: ${TPCOWORKHUB_SCAN_BLOCK_SEVERITY:critical}
+  updates:
+    storage-dir: ${TPCOWORKHUB_UPDATES_DIR:./data/updates}
 
 spring:
   datasource:
