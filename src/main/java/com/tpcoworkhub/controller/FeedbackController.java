@@ -9,6 +9,7 @@ import com.tpcoworkhub.auth.AuthUser;
 import com.tpcoworkhub.common.Result;
 import com.tpcoworkhub.entity.Feedback;
 import com.tpcoworkhub.mapper.FeedbackMapper;
+import com.tpcoworkhub.service.ClientPresenceService;
 import lombok.Data;
 import lombok.Value;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -23,6 +24,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import javax.servlet.http.HttpServletRequest;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.Collections;
@@ -60,6 +62,8 @@ public class FeedbackController {
         private String content;
         private String solution;
         private String contact;
+        private String appVersion;
+        private String platform;
         private List<String> images;
         private String logArchive;
     }
@@ -103,8 +107,9 @@ public class FeedbackController {
 
     @PostMapping("/issues")
     public Result<String> submitIssue(@RequestAttribute(AuthInterceptor.AUTH_USER_ATTR) AuthUser principal,
-                                      @RequestBody Submission submission) throws JsonProcessingException {
-        return submit(principal, submission, "issue");
+                                      @RequestBody Submission submission,
+                                      HttpServletRequest request) throws JsonProcessingException {
+        return submit(principal, submission, "issue", request);
     }
 
     @PutMapping("/issues/{id}/attachments")
@@ -132,11 +137,13 @@ public class FeedbackController {
 
     @PostMapping("/feature-requests")
     public Result<String> submitFeature(@RequestAttribute(AuthInterceptor.AUTH_USER_ATTR) AuthUser principal,
-                                        @RequestBody Submission submission) throws JsonProcessingException {
-        return submit(principal, submission, "feature");
+                                        @RequestBody Submission submission,
+                                        HttpServletRequest request) throws JsonProcessingException {
+        return submit(principal, submission, "feature", request);
     }
 
-    private Result<String> submit(AuthUser principal, Submission submission, String type) throws JsonProcessingException {
+    private Result<String> submit(AuthUser principal, Submission submission, String type,
+                                  HttpServletRequest request) throws JsonProcessingException {
         String content = blankToNull(submission.getContent());
         String solution = blankToNull(submission.getSolution());
         String contact = blankToNull(submission.getContact());
@@ -159,6 +166,20 @@ public class FeedbackController {
         } catch (IllegalArgumentException | NullPointerException error) {
             return Result.error(400, "无效的提交编号");
         }
+        String rawUserAgent = request == null ? null : request.getHeader("User-Agent");
+        String appVersion = ClientPresenceService.normalizeVersion(ClientPresenceService.firstNonBlank(
+                submission.getAppVersion(),
+                request == null ? null : request.getHeader(ClientPresenceService.HEADER_VERSION),
+                request == null ? null : request.getHeader(ClientPresenceService.HEADER_APP_VERSION),
+                ClientPresenceService.extractVersionFromUserAgent(rawUserAgent)));
+        String resolvedPlatform = ClientPresenceService.normalizePlatform(
+                ClientPresenceService.firstNonBlank(
+                        submission.getPlatform(),
+                        request == null ? null : request.getHeader(ClientPresenceService.HEADER_PLATFORM)),
+                request == null ? null : request.getHeader(ClientPresenceService.HEADER_SEC_CH_UA_PLATFORM),
+                rawUserAgent);
+        String platform = "unknown".equals(resolvedPlatform) ? null : resolvedPlatform;
+
         String identity = principal.getId() + ":" + type + ":" + requestId;
         Feedback feedback = new Feedback();
         feedback.setId(UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8)).toString());
@@ -169,6 +190,8 @@ public class FeedbackController {
         feedback.setContent(content);
         feedback.setSolution(feature ? solution : null);
         feedback.setContact(contact);
+        feedback.setAppVersion(appVersion);
+        feedback.setPlatform(platform);
         feedback.setImagesJson(objectMapper.writeValueAsString(images));
         feedback.setLogArchive(archive);
         feedback.setIncludeLogs(archive == null ? 0L : 1L);

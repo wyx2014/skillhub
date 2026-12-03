@@ -67,7 +67,7 @@ function handleLogout() {
           <Blocks :size="18" :stroke-width="2.2" />
         </span>
         <span class="adm-brand-copy">
-          <strong>TP CoWork</strong>
+          <strong>TP Cowork</strong>
           <small>{{ t('管理控制台') }}</small>
         </span>
       </RouterLink>

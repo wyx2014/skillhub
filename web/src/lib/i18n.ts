@@ -65,9 +65,9 @@ export function initI18n() {
     try { localStorage.setItem(storageKey, value) } catch { /* Keep switching available without storage. */ }
     if (typeof document !== 'undefined') {
       document.documentElement.lang = value
-      document.title = t('TP CoWork · 发现你的下一个 AI 技能')
+      document.title = t('TP Cowork · 发现你的下一个 AI 技能')
       document.querySelector('meta[name="description"]')?.setAttribute('content',
-        t('在 TP CoWork 发现、分享与复用优质 AI Skills。完整版本管理，让专业能力持续进化。'),
+        t('在 TP Cowork 发现、分享与复用优质 AI Skills。完整版本管理，让专业能力持续进化。'),
       )
     }
   }, { immediate: true, flush: 'sync' })

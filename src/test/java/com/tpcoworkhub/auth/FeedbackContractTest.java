@@ -170,4 +170,30 @@ class FeedbackContractTest {
                 .andExpect(jsonPath("$.data").value("9f1f66e7-8fd6-4a5d-b3d4-a566e8dc3043"));
         verify(feedback, never()).insert(any(Feedback.class));
     }
+
+    @Test
+    void submissionsCaptureNormalizedAppVersionAndPlatformFromHeaders() throws Exception {
+        String issue = "{" + SUBMISSION + ",\"images\":[]}";
+        mvc.perform(post(ROUTE + "/issues").header("Authorization", "Bearer user-session")
+                        .header("X-Cowork-Version", "v0.1.0-rc.68")
+                        .header("X-Cowork-Platform", "macos")
+                        .contentType(MediaType.APPLICATION_JSON).content(issue))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(200));
+
+        String feature = "{" + SUBMISSION + ",\"solution\":\"Track version automatically\"}";
+        mvc.perform(post(ROUTE + "/feature-requests").header("Authorization", "Bearer user-session")
+                        .header("X-Cowork-Version", "V0.1.0-rc.68")
+                        .header("X-Cowork-Platform", "win32")
+                        .contentType(MediaType.APPLICATION_JSON).content(feature))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(200));
+
+        ArgumentCaptor<Feedback> saved = ArgumentCaptor.forClass(Feedback.class);
+        verify(feedback, times(2)).insert(saved.capture());
+        Feedback issueRow = saved.getAllValues().get(0);
+        Feedback featureRow = saved.getAllValues().get(1);
+        assertEquals("0.1.0-rc.68", issueRow.getAppVersion());
+        assertEquals("macos", issueRow.getPlatform());
+        assertEquals("0.1.0-rc.68", featureRow.getAppVersion());
+        assertEquals("windows", featureRow.getPlatform());
+    }
 }

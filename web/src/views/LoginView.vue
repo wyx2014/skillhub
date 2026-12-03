@@ -3,7 +3,7 @@
     <section class="login-story">
       <span class="eyebrow">YOUR NEXT SUPERPOWER STARTS HERE</span>
       <h1>{{ t('好用的技能，') }}<br />{{ t('让每一天') }}<br /><span>{{ t('多一点可能。') }}</span></h1>
-      <p>{{ t('加入 TP CoWork，与创作者一起') }}<br />{{ t('发现、分享与复用专业能力。') }}</p>
+      <p>{{ t('加入 TP Cowork，与创作者一起') }}<br />{{ t('发现、分享与复用专业能力。') }}</p>
       <div class="login-illustration" aria-hidden="true">
         <span class="login-piece piece-one">✳</span><span class="login-piece piece-two">↗</span
         ><span class="login-piece piece-three">⌘</span
@@ -35,7 +35,7 @@
         /></label>
         <p v-if="error" class="notice error" role="alert">{{ t(error) }}</p>
         <button type="submit" class="button button-purple login-submit" :disabled="loading">
-          {{ loading ? t('正在登录…') : t('登录 TP CoWork') }}<span aria-hidden="true">↗</span></button
+          {{ loading ? t('正在登录…') : t('登录 TP Cowork') }}<span aria-hidden="true">↗</span></button
         ><p class="login-account-hint">{{ t('还没有账号？请联系管理员开通。') }}</p>
         <router-link to="/" class="login-back">{{ t('← 先去技能广场逛逛') }}</router-link>
       </form>

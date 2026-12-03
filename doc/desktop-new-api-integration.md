@@ -1,17 +1,17 @@
-# TP CoWork 登录后加载 New API 模型｜内网开发接入指南
+# TP Cowork 登录后加载 New API 模型｜内网开发接入指南
 
-本文供 SkillHub 后端、内网网关、New API 运维及 TP CoWork 桌面开发使用。模型下发契约以 SkillHub 提交 `acb6b33` 为基准，客户端行为以 TP CoWork 提交 `08129fd` 为基准。网页登录细节以各环境实际部署版本为准。
+本文供 SkillHub 后端、内网网关、New API 运维及 TP Cowork 桌面开发使用。模型下发契约以 SkillHub 提交 `acb6b33` 为基准，客户端行为以 TP Cowork 提交 `08129fd` 为基准。网页登录细节以各环境实际部署版本为准。
 
 ## 1. 用户登录后会发生什么
 
-用户在 TP CoWork 点击「开始登录」，通过系统浏览器确认 SkillHub 账号。桌面 Host 验证该账号后，自动向 SkillHub 请求个人模型配置。SkillHub 用服务端的绑定关系找到该用户对应的 New API 令牌，再用这张令牌查询有权使用的模型。用户可以直接从模型列表开始对话，无需手填 API Key。
+用户在 TP Cowork 点击「开始登录」，通过系统浏览器确认 SkillHub 账号。桌面 Host 验证该账号后，自动向 SkillHub 请求个人模型配置。SkillHub 用服务端的绑定关系找到该用户对应的 New API 令牌，再用这张令牌查询有权使用的模型。用户可以直接从模型列表开始对话，无需手填 API Key。
 
 浏览器授权只交付 **SkillHub 登录凭证**。模型配置由桌面 Host 在授权完成后单独请求，**New API 模型 Key 由 Host 持有**。对话请求由桌面直接发往 New API，SkillHub 只负责身份验证和配置下发。
 
 ```mermaid
 sequenceDiagram
     participant B as 系统浏览器
-    participant D as TP CoWork 桌面 Host
+    participant D as TP Cowork 桌面 Host
     participant S as SkillHub
     participant N as New API
     D->>B: 打开 /tp-cowork/desktop/authorize
@@ -94,7 +94,7 @@ SkillHub 使用用户 ID 查绑定，令牌同名是额外校验。**只有令�
 | 变量 | 用途 |
 | --- | --- |
 | `NEWAPI_API_URL` | SkillHub 服务进程或容器可达的 New API 根地址。若网关挂载在 `/modelgw`，保留该前缀。地址结尾不带 `/v1` |
-| `NEWAPI_PUBLIC_BASE_URL` | TP CoWork 所在电脑可达的模型地址，结尾必须是 `/v1`，例如 `https://model.intranet.example/modelgw/v1` |
+| `NEWAPI_PUBLIC_BASE_URL` | TP Cowork 所在电脑可达的模型地址，结尾必须是 `/v1`，例如 `https://model.intranet.example/modelgw/v1` |
 | `NEWAPI_MANAGEMENT_TOKEN` | 默认集成账户的 New API 管理 PAT，仅部署到 SkillHub 后端 |
 | `NEWAPI_MANAGEMENT_USER_ID` | 上述 PAT 所属的 New API 用户 ID |
 | `NEWAPI_BINDINGS_JSON` | SkillHub 用户 ID 到 New API 令牌的 JSON 映射 |

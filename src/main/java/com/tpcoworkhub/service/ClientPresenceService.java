@@ -517,7 +517,7 @@ public class ClientPresenceService {
                 && !LEGACY_DEVICE_ID.equalsIgnoreCase(trimmed);
     }
 
-    static String normalizeVersion(String rawVersion) {
+    public static String normalizeVersion(String rawVersion) {
         String cleaned = sanitizeText(rawVersion, 64);
         if (cleaned == null) {
             return null;
@@ -526,7 +526,7 @@ public class ClientPresenceService {
         return sanitizeText(stripped, 64);
     }
 
-    static String extractVersionFromUserAgent(String userAgent) {
+    public static String extractVersionFromUserAgent(String userAgent) {
         if (isBlank(userAgent)) {
             return null;
         }
@@ -557,7 +557,7 @@ public class ClientPresenceService {
         return normalizePlatform(rawPlatform, null, userAgent);
     }
 
-    static String normalizePlatform(String rawPlatform, String secChUaPlatform, String userAgent) {
+    public static String normalizePlatform(String rawPlatform, String secChUaPlatform, String userAgent) {
         String fromPlatform = matchPlatformToken(rawPlatform);
         if (fromPlatform != null) {
             return fromPlatform;
@@ -638,7 +638,7 @@ public class ClientPresenceService {
         return trimmed.length() > maxLength ? trimmed.substring(0, maxLength) : trimmed;
     }
 
-    private static String firstNonBlank(String... values) {
+    public static String firstNonBlank(String... values) {
         if (values == null) return null;
         for (String value : values) {
             if (!isBlank(value)) return value;

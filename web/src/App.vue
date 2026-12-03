@@ -3,9 +3,9 @@
   <div v-else class="app-shell">
     <header class="site-header">
       <div class="header-inner">
-        <router-link to="/" class="brand" :aria-label="t('TP CoWork 首页')">
+        <router-link to="/" class="brand" :aria-label="t('TP Cowork 首页')">
           <span class="brand-icon"><Blocks :size="23" :stroke-width="2.4" /></span>
-          <span>TP CoWork</span>
+          <span>TP Cowork</span>
         </router-link>
         <nav class="main-nav" :aria-label="t('主导航')">
           <router-link
@@ -58,10 +58,10 @@
     <footer class="site-footer">
       <div class="footer-inner">
         <router-link to="/" class="brand footer-brand"
-          ><span class="brand-icon"><Blocks :size="19" /></span> TP CoWork</router-link
+          ><span class="brand-icon"><Blocks :size="19" /></span> TP Cowork</router-link
         >
         <span>{{ t('让每一份专业能力，都能被发现与复用。') }}</span>
-        <small>© {{ new Date().getFullYear() }} TP CoWork</small>
+        <small>© {{ new Date().getFullYear() }} TP Cowork</small>
       </div>
     </footer>
   </div>
