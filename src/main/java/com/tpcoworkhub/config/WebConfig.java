@@ -27,7 +27,8 @@ public class WebConfig implements WebMvcConfigurer {
                         "/tpcoworkapi/client-config", "/api/v1/client-config",
                         "/tpcoworkapi/client/heartbeat", "/tpcoworkapi/client/offline",
                         "/tpcoworkapi/admin/model-fallback", "/tpcoworkapi/admin/model-fallback/models",
-                        "/tpcoworkapi/model-fallback/status", "/tpcoworkapi/feedback/issues", "/tpcoworkapi/feedback/issues/**",
+                        "/tpcoworkapi/model-fallback/status", "/tpcoworkapi/feedback",
+                        "/tpcoworkapi/feedback/issues", "/tpcoworkapi/feedback/issues/**",
                         "/tpcoworkapi/feedback/feature-requests", "/tpcoworkapi/admin/feedback",
                         "/tpcoworkapi/admin/feedback/**", "/tpcoworkapi/admin/online-users",
                         "/tpcoworkapi/admin/online-users/**");

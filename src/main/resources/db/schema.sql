@@ -119,9 +119,39 @@ CREATE TABLE IF NOT EXISTS `feedback` (
   `include_logs` BIGINT DEFAULT 0,
   `app_version` VARCHAR(64),
   `platform` VARCHAR(64),
+  `device_id` VARCHAR(128),
+  `arch` VARCHAR(32),
+  `os_version` VARCHAR(128),
+  `client_ip` VARCHAR(64),
+  `user_agent` VARCHAR(512),
+  `log_status` VARCHAR(32),
+  `log_error` VARCHAR(512),
+  `log_size_bytes` BIGINT,
+  `has_session_log` TINYINT(1) NOT NULL DEFAULT 0,
+  `error_count` INT NOT NULL DEFAULT 0,
+  `warn_count` INT NOT NULL DEFAULT 0,
+  `image_count` INT NOT NULL DEFAULT 0,
+  `diagnostics_summary_json` LONGTEXT,
+  `server_context_json` TEXT,
   `created_at` BIGINT NOT NULL,
   PRIMARY KEY (`id`),
-  KEY `idx_feedback_created_at` (`created_at`)
+  KEY `idx_feedback_created_at` (`created_at`),
+  KEY `idx_feedback_type_status_created` (`feedback_type`, `status`, `created_at`),
+  KEY `idx_feedback_user_id` (`user_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `feedback_attachments` (
+  `id` VARCHAR(64),
+  `feedback_id` VARCHAR(64) NOT NULL,
+  `kind` VARCHAR(32) NOT NULL,
+  `filename` VARCHAR(255) NOT NULL,
+  `content_type` VARCHAR(128) NOT NULL,
+  `byte_size` BIGINT NOT NULL,
+  `sha256` VARCHAR(64) NOT NULL,
+  `storage_path` VARCHAR(512) NOT NULL,
+  `created_at` BIGINT NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_feedback_attachments_feedback_id` (`feedback_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `cowork_client_sessions` (

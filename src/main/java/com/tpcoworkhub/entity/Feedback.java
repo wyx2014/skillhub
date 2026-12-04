@@ -36,5 +36,33 @@ public class Feedback {
 
     private String platform;
 
+    private String deviceId;
+
+    private String arch;
+
+    private String osVersion;
+
+    private String clientIp;
+
+    private String userAgent;
+
+    private String logStatus;
+
+    private String logError;
+
+    private Long logSizeBytes;
+
+    private Boolean hasSessionLog;
+
+    private Integer errorCount;
+
+    private Integer warnCount;
+
+    private Integer imageCount;
+
+    private String diagnosticsSummaryJson;
+
+    private String serverContextJson;
+
     private Long createdAt;
 }

@@ -537,7 +537,7 @@ public class ClientPresenceService {
         return normalizeVersion(matcher.group(1));
     }
 
-    static String extractArchFromUserAgent(String userAgent) {
+    public static String extractArchFromUserAgent(String userAgent) {
         if (isBlank(userAgent)) {
             return null;
         }
@@ -603,7 +603,7 @@ public class ClientPresenceService {
         return trimmed;
     }
 
-    static String normalizeArch(String rawArch) {
+    public static String normalizeArch(String rawArch) {
         String candidate = sanitizeText(rawArch, 32);
         if (candidate == null) return null;
         String lower = candidate.toLowerCase(Locale.ROOT);
@@ -612,7 +612,7 @@ public class ClientPresenceService {
         return lower;
     }
 
-    static String extractClientIp(HttpServletRequest request) {
+    public static String extractClientIp(HttpServletRequest request) {
         if (request == null) return null;
         String forwarded = request.getHeader("X-Forwarded-For");
         if (!isBlank(forwarded)) {

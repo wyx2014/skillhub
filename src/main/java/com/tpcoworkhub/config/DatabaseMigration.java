@@ -78,8 +78,24 @@ public class DatabaseMigration implements CommandLineRunner {
                 "`include_logs` BIGINT DEFAULT 0," +
                 "`app_version` VARCHAR(64)," +
                 "`platform` VARCHAR(64)," +
+                "`device_id` VARCHAR(128)," +
+                "`arch` VARCHAR(32)," +
+                "`os_version` VARCHAR(128)," +
+                "`client_ip` VARCHAR(64)," +
+                "`user_agent` VARCHAR(512)," +
+                "`log_status` VARCHAR(32)," +
+                "`log_error` VARCHAR(512)," +
+                "`log_size_bytes` BIGINT," +
+                "`has_session_log` TINYINT(1) NOT NULL DEFAULT 0," +
+                "`error_count` INT NOT NULL DEFAULT 0," +
+                "`warn_count` INT NOT NULL DEFAULT 0," +
+                "`image_count` INT NOT NULL DEFAULT 0," +
+                "`diagnostics_summary_json` LONGTEXT," +
+                "`server_context_json` TEXT," +
                 "`created_at` BIGINT NOT NULL," +
-                "KEY `idx_feedback_created_at` (`created_at`)" +
+                "KEY `idx_feedback_created_at` (`created_at`)," +
+                "KEY `idx_feedback_type_status_created` (`feedback_type`, `status`, `created_at`)," +
+                "KEY `idx_feedback_user_id` (`user_id`)" +
                 ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
         ensureColumn("feedback", "user_id", "VARCHAR(64)");
         ensureColumn("feedback", "feedback_type", "VARCHAR(16) NOT NULL DEFAULT 'issue'");
@@ -87,12 +103,42 @@ public class DatabaseMigration implements CommandLineRunner {
         ensureColumn("feedback", "solution", "VARCHAR(2000)");
         ensureColumn("feedback", "contact", "VARCHAR(250)");
         ensureColumn("feedback", "log_archive", "MEDIUMTEXT");
+        ensureColumn("feedback", "app_version", "VARCHAR(64)");
+        ensureColumn("feedback", "platform", "VARCHAR(64)");
+        ensureColumn("feedback", "device_id", "VARCHAR(128)");
+        ensureColumn("feedback", "arch", "VARCHAR(32)");
+        ensureColumn("feedback", "os_version", "VARCHAR(128)");
+        ensureColumn("feedback", "client_ip", "VARCHAR(64)");
+        ensureColumn("feedback", "user_agent", "VARCHAR(512)");
+        ensureColumn("feedback", "log_status", "VARCHAR(32)");
+        ensureColumn("feedback", "log_error", "VARCHAR(512)");
+        ensureColumn("feedback", "log_size_bytes", "BIGINT");
+        ensureColumn("feedback", "has_session_log", "TINYINT(1) NOT NULL DEFAULT 0");
+        ensureColumn("feedback", "error_count", "INT NOT NULL DEFAULT 0");
+        ensureColumn("feedback", "warn_count", "INT NOT NULL DEFAULT 0");
+        ensureColumn("feedback", "image_count", "INT NOT NULL DEFAULT 0");
+        ensureColumn("feedback", "diagnostics_summary_json", "LONGTEXT");
+        ensureColumn("feedback", "server_context_json", "TEXT");
+        ensureIndex("feedback", "idx_feedback_type_status_created", "`feedback_type`, `status`, `created_at`");
+        ensureIndex("feedback", "idx_feedback_user_id", "`user_id`");
         Integer feedbackLength = jdbcTemplate.queryForObject(
                 "SELECT CHARACTER_MAXIMUM_LENGTH FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'feedback' AND COLUMN_NAME = 'content'",
                 Integer.class);
         if (feedbackLength != null && feedbackLength < 4000) {
             jdbcTemplate.execute("ALTER TABLE `feedback` MODIFY COLUMN `content` VARCHAR(4000) NOT NULL");
         }
+        jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS `feedback_attachments` (" +
+                "`id` VARCHAR(64) PRIMARY KEY," +
+                "`feedback_id` VARCHAR(64) NOT NULL," +
+                "`kind` VARCHAR(32) NOT NULL," +
+                "`filename` VARCHAR(255) NOT NULL," +
+                "`content_type` VARCHAR(128) NOT NULL," +
+                "`byte_size` BIGINT NOT NULL," +
+                "`sha256` VARCHAR(64) NOT NULL," +
+                "`storage_path` VARCHAR(512) NOT NULL," +
+                "`created_at` BIGINT NOT NULL," +
+                "KEY `idx_feedback_attachments_feedback_id` (`feedback_id`)" +
+                ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
         jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS `cowork_client_sessions` (" +
                 "`id` VARCHAR(64) PRIMARY KEY," +
                 "`user_id` VARCHAR(64) NOT NULL," +
@@ -124,6 +170,18 @@ public class DatabaseMigration implements CommandLineRunner {
         );
         if (count == null || count == 0) {
             jdbcTemplate.execute("ALTER TABLE `" + table + "` ADD COLUMN `" + column + "` " + definition);
+        }
+    }
+
+    private void ensureIndex(String table, String indexName, String columnsSql) {
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ?",
+                Integer.class,
+                table,
+                indexName
+        );
+        if (count == null || count == 0) {
+            jdbcTemplate.execute("ALTER TABLE `" + table + "` ADD INDEX `" + indexName + "` (" + columnsSql + ")");
         }
     }
 

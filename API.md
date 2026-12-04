@@ -12,19 +12,27 @@
 }
 ```
 
-## TP Cowork 反馈
+## TP Cowork 反馈与诊断日志
 
-两个提交接口都使用 SkillHub 登录令牌，响应的 `data` 为反馈编号。同一账号重试时复用同一个 `requestId`。
+所有反馈与管理接口均需携带 `Authorization: Bearer <accessToken>`（服务端实时查库校验账号存在性与角色），并统一返回 `Cache-Control: no-store`。同一账号重试提交时复用同一个 `requestId` 实现幂等。
 
-| 方法 | 路径 | 请求字段 |
+| 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| POST | `/tpcoworkapi/feedback/issues` | `requestId`（UUID）、`content`（最多 300 字）、`images`（选填，最多 4 张，每张 2 MB） |
-| POST | `/tpcoworkapi/feedback/feature-requests` | `requestId`（UUID）、`content` 和 `solution`（各最多 2000 字）、`contact`（选填） |
-| GET | `/tpcoworkapi/admin/feedback` | `type`（`issue` 或 `feature`）、`page`、`status`、`search` |
-| GET | `/tpcoworkapi/admin/feedback/{id}` | 返回完整内容与截图附件 |
-| PUT | `/tpcoworkapi/admin/feedback/{id}/status` | `status`（`new`、`in_progress` 或 `closed`） |
+| GET | `/tpcoworkapi/feedback/issues` | 分页查询当前用户的历史问题上报（`page`，默认 1，每页 20） |
+| POST | `/tpcoworkapi/feedback/issues` | 提交问题上报：`requestId`（UUID）、`content`（最多 4000 字），选填 `contact`（最多 250 字）、`appVersion`、`platform`、`arch`、`osVersion`、`deviceId`、`includeLogs`、`includeSession`、`images`（最多 5 张，每张 <= 2 MB）、`logArchive`。自动读取 `X-Cowork-Version` / `X-Cowork-Platform` / `X-Cowork-Arch` / `X-Cowork-Device-Id` / `User-Agent` 及客户端 IP，并快照 `cowork_client_sessions` 与 `model_fallback` 状态。响应 `data` 为工单 UUID |
+| POST | `/tpcoworkapi/feedback/issues/{id}/attachments/upload` | `multipart/form-data` 二进制直传诊断包与截图：`logArchive`（选填 ZIP，最大 50 MiB，流式落盘校验，支持 ZIP Comment/ZIP64 并拦截路径穿越、超过 200 条目及解压超 256 MiB 的 Zip Bomb；超 50 MiB 返回 HTTP 413 触发客户端自动降级 compact 重试）、`images`（选填 0–5 张 PNG/JPEG/WebP，单张 <= 2 MiB，魔数校验）、`includeLogs`、`includeSession`、`logStatus`（`uploaded`/`failed`/`not_requested`/`pending`）、`logError`（<= 500 字）。单边上传互不清空已有另一类附件。成功返回 `{ id, logStatus, logSizeBytes, imageCount, hasSessionLog, errorCount }` |
+| PUT | `/tpcoworkapi/feedback/issues/{id}/attachments` | 向后兼容的 JSON 附件补传接口（仅更新显式传入的 `images` 或 `logArchive` 字段，不清空未传项） |
+| POST | `/tpcoworkapi/feedback/feature-requests` | 提交产品需求：`requestId`（UUID）、`content` 和 `solution`（各最多 2000 字）、`contact`（选填） |
+| GET | `/tpcoworkapi/admin/feedback` | 管理员列表：`type`（`issue` 或 `feature`）、`page`、`status`、`search`（匹配描述/提交人/工单 ID）、`version`、`platform`、`hasLogs`、`hasErrors`。返回含版本、平台、日志状态与体积、ERROR/WARN 计数、含会话与截图数的摘要 |
+| GET | `/tpcoworkapi/admin/feedback/{id}` | 管理员详情：返回基础与设备信息、截图受保护 URL（兼容老数据 Data URL）、`environmentSummary`、`errorSummary`、`sessionSummary` 及压缩包文件索引 `entries`（避免加载旧表 `log_archive` 大字段） |
+| GET | `/tpcoworkapi/admin/feedback/{id}/attachments/{attachmentId}` | 管理员读取落盘截图附件流 |
+| GET | `/tpcoworkapi/admin/feedback/{id}/logs/timeline` | 管理员在线过滤日志时间线：`levels`、`modules`、`processes`、`q`、`page`、`pageSize`（默认 100，最大 500）；支持 v2 结构化 JSONL 与 v1 纯文本历史日志 |
+| GET | `/tpcoworkapi/admin/feedback/{id}/logs/session` | 管理员在线查看出问题会话记录（按轮次整理提示词、回复、工具调用入参/出参、LLM 重试/报错与子代理） |
+| GET | `/tpcoworkapi/admin/feedback/{id}/logs/entry` | 管理员按行分页预览压缩包内文本文件：`path`、`offset`（默认 0）、`limit`（默认 300，最大 1000） |
+| GET | `/tpcoworkapi/admin/feedback/{id}/logs` | 管理员流式下载原始诊断压缩包（优先磁盘流式输出，兼容回退旧表 `log_archive`） |
+| PUT | `/tpcoworkapi/admin/feedback/{id}/status` | 管理员更新工单状态：`status`（`new`、`in_progress` 或 `closed`） |
 
-截图使用 PNG、JPEG 或 WebP 的 Base64 数据地址。管理接口仅管理员可访问。
+管理接口仅管理员可访问。截图仅支持 PNG、JPEG 或 WebP（校验文件魔数）。
 
 ## TP Cowork 在线状态（在线用户）
 

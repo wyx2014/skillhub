@@ -62,7 +62,8 @@ docker compose logs --tail=100 app
   ```
 
 - 浏览器登录存储改为 `tpcoworkhub.token`，升级后需要重新登录一次。
-- 启动时自动补齐版本表并扩展简介字段；不会清空技能或历史版本。
+- 启动时自动补齐版本表、反馈诊断表（`feedback` 扩展列与 `feedback_attachments`）并扩展简介字段；不会清空技能或历史版本。
+- 反馈诊断包与截图默认落盘到 `TPCOWORKHUB_FEEDBACK_STORAGE_DIR`（本地默认 `./data/feedback-uploads`，Docker Compose 持久化挂载 `/data/feedback-uploads`），Nginx 需将 `client_max_body_size` 配置为 `64m` 以支持最大 50 MiB 诊断包上传。
 - 已有技能如有版本记录可直接查看。只有旧式单条记录、没有文件快照的技能需由作者发布一次文件版本；页面不会虚构历史版本。
 
 ## 生产部署
