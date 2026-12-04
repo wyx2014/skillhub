@@ -15,7 +15,6 @@ services:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_unicode_ci
       - --default-authentication-plugin=mysql_native_password
-      - --max-allowed-packet=67108864
     healthcheck:
       test: ["CMD-SHELL", "mysqladmin ping -h localhost -u root -p$${MYSQL_ROOT_PASSWORD} --silent"]
       interval: 10s
@@ -54,6 +53,7 @@ services:
       NEWAPI_DEFAULT_MODEL: ${NEWAPI_DEFAULT_MODEL:-}
       NEWAPI_TIMEOUT_MS: ${NEWAPI_TIMEOUT_MS:-4000}
       TPCOWORKHUB_FEEDBACK_STORAGE_DIR: ${TPCOWORKHUB_FEEDBACK_STORAGE_DIR:-/data/feedback-uploads}
+      TPCOWORKHUB_FEEDBACK_MAX_STORAGE_BYTES: ${TPCOWORKHUB_FEEDBACK_MAX_STORAGE_BYTES:-2147483648}
     volumes:
       - feedback-uploads:/data/feedback-uploads
     expose:

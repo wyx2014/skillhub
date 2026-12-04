@@ -24,13 +24,15 @@ tpcoworkhub:
     block-severity: ${TPCOWORKHUB_SCAN_BLOCK_SEVERITY:critical}
   feedback:
     storage-dir: ${TPCOWORKHUB_FEEDBACK_STORAGE_DIR:./data/feedback-uploads}
+    max-storage-bytes: ${TPCOWORKHUB_FEEDBACK_MAX_STORAGE_BYTES:2147483648}
 
 spring:
   servlet:
     multipart:
-      max-file-size: 55MB
-      max-request-size: 64MB
+      max-file-size: 12MB
+      max-request-size: 25MB
       file-size-threshold: 1MB
+      resolve-lazily: true
   datasource:
     url: jdbc:mysql://${DB_HOST:127.0.0.1}:${DB_PORT:3306}/${DB_DATABASE:tpcoworkhub}?useUnicode=true&characterEncoding=UTF-8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true
     username: ${DB_USERNAME:root}
