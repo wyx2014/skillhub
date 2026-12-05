@@ -6,8 +6,8 @@ import { logout, token } from '../../lib/auth'
 import { locale, t } from '../../lib/i18n'
 import {
   extractEnvironmentDigest, formatByteSize, formatLogTimestamp, formatPlatformDisplay,
-  formatVersionDisplay, isProtectedAttachmentUrl, normalizeLogStatus, shortFeedbackId,
-  type FeedbackDetail, type FeedbackStatus, type FeedbackSummary,
+  formatVersionDisplay, isSameFeedbackDetail, normalizeLogStatus, resolveFeedbackImages, shortFeedbackId,
+  type FeedbackDetail, type FeedbackStatus, type FeedbackSummary, type ResolvedFeedbackImage,
 } from '../../lib/feedback-diagnostics'
 import { useRouter } from 'vue-router'
 
@@ -29,7 +29,7 @@ const busy = ref(false), saving = ref(false), downloading = ref(false)
 const loadError = ref(''), detailError = ref(''), copiedId = ref('')
 const detail = ref<FeedbackDetail>(), selected = ref<string>(), selectedStatus = ref<FeedbackStatus>('new')
 const dialog = ref<HTMLDialogElement>()
-const resolvedImages = ref<string[]>([])
+const resolvedImages = ref<ResolvedFeedbackImage[]>([])
 const createdBlobUrls: string[] = []
 const lightboxUrl = ref<string | null>(null), lightboxTitle = ref('')
 let listRequest: AbortController | undefined, detailRequest: AbortController | undefined
@@ -43,7 +43,6 @@ const isTruncated = computed(() => Boolean(detail.value && (detail.value.truncat
 
 const statusBadgeClass = (value: FeedbackStatus) => value === 'in_progress' ? 'adm-badge-warn' : value === 'closed' ? 'adm-badge-success' : 'adm-badge-info'
 const date = (timestamp: number) => new Date(timestamp).toLocaleString(locale.value)
-const imageExtension = (image: string) => image.startsWith('data:image/jpeg;') ? 'jpg' : image.startsWith('data:image/webp;') ? 'webp' : 'png'
 
 function revokeImageBlobUrls() {
   while (createdBlobUrls.length > 0) { const url = createdBlobUrls.pop(); if (url) URL.revokeObjectURL(url) }
@@ -111,19 +110,20 @@ function resetListFilters() {
 
 async function resolveImagesForDetail(entry: FeedbackDetail, signal: AbortSignal) {
   revokeImageBlobUrls()
-  const urls: string[] = []
-  for (const raw of entry.images) {
-    if (signal.aborted) return
-    if (isProtectedAttachmentUrl(raw)) {
-      try {
-        const blob = await (await authorizedRawFetch(raw, { signal })).blob()
-        if (signal.aborted) return
-        const objectUrl = URL.createObjectURL(blob)
-        createdBlobUrls.push(objectUrl); urls.push(objectUrl)
-      } catch { /* skip unreadable screenshot */ }
-    } else urls.push(raw)
+  const resolved = await resolveFeedbackImages(entry, {
+    fetchProtectedBlob: async (url, reqSignal) => (await authorizedRawFetch(url, { signal: reqSignal })).blob(),
+    createObjectUrl: blob => URL.createObjectURL(blob),
+    revokeObjectUrl: url => URL.revokeObjectURL(url),
+    isCurrentDetail: () => isSameFeedbackDetail(detail.value, entry),
+    signal,
+  })
+  if (!resolved) return
+  if (signal.aborted || !isSameFeedbackDetail(detail.value, entry)) {
+    for (const url of resolved.blobUrls) URL.revokeObjectURL(url)
+    return
   }
-  if (!signal.aborted && detail.value === entry) resolvedImages.value = urls
+  createdBlobUrls.push(...resolved.blobUrls)
+  resolvedImages.value = resolved.images
 }
 
 async function openEntry(id: string) {
@@ -149,29 +149,31 @@ function closeEntry() {
 async function saveStatus() {
   const entry = detail.value
   if (!entry || saving.value) return
+  const id = entry.entry.id
   saving.value = true; detailError.value = ''
   try {
     const next = selectedStatus.value
-    await request('/' + encodeURIComponent(entry.entry.id) + '/status', { method: 'PUT', body: JSON.stringify({ status: next }) })
-    if (detail.value === entry) detail.value = { ...entry, entry: { ...entry.entry, status: next } }
-    rows.value = rows.value.map(row => row.id === entry.entry.id ? { ...row, status: next } : row)
+    await request('/' + encodeURIComponent(id) + '/status', { method: 'PUT', body: JSON.stringify({ status: next }) })
+    if (isSameFeedbackDetail(detail.value, id)) detail.value = { ...detail.value, entry: { ...detail.value.entry, status: next } }
+    rows.value = rows.value.map(row => row.id === id ? { ...row, status: next } : row)
   } catch {
-    if (detail.value === entry) detailError.value = t('保存失败，请重试')
+    if (isSameFeedbackDetail(detail.value, id)) detailError.value = t('保存失败，请重试')
   } finally { saving.value = false }
 }
 
 async function downloadLogs() {
   const entry = detail.value
   if (!entry || downloading.value) return
+  const id = entry.entry.id
   downloading.value = true; detailError.value = ''
   try {
-    const blob = await (await authorizedFetch('/' + encodeURIComponent(entry.entry.id) + '/logs')).blob()
+    const blob = await (await authorizedFetch('/' + encodeURIComponent(id) + '/logs')).blob()
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
-    link.href = url; link.download = `feedback-${entry.entry.id}-logs.zip`; link.click()
+    link.href = url; link.download = `feedback-${id}-logs.zip`; link.click()
     setTimeout(() => URL.revokeObjectURL(url), 1000)
   } catch {
-    if (detail.value === entry) detailError.value = t('下载失败，请稍后重试。')
+    if (isSameFeedbackDetail(detail.value, id)) detailError.value = t('下载失败，请稍后重试。')
   } finally { downloading.value = false }
 }
 
@@ -421,11 +423,11 @@ onBeforeUnmount(() => { listRequest?.abort(); detailRequest?.abort(); revokeImag
               <h3>{{ t('截图附件') }} ({{ detail.images.length }})</h3>
               <div class="feedback-images">
                 <div v-for="(image, index) in resolvedImages" :key="index" class="feedback-image-card">
-                  <button type="button" class="feedback-image-thumb" :aria-label="t('放大查看')" @click="openLightbox(image, index)">
-                    <img :src="image" :alt="`${t('截图附件')} ${index + 1}`" />
+                  <button type="button" class="feedback-image-thumb" :aria-label="t('放大查看')" @click="openLightbox(image.url, index)">
+                    <img :src="image.url" :alt="`${t('截图附件')} ${index + 1}`" />
                     <span class="feedback-image-zoom"><ZoomIn :size="14" /></span>
                   </button>
-                  <a class="feedback-image-download" :href="image" :download="`feedback-${detail.entry.id}-${index + 1}.${imageExtension(image)}`">
+                  <a class="feedback-image-download" :href="image.url" :download="`feedback-${detail.entry.id}-${index + 1}.${image.ext}`">
                     <Download :size="13" /><span>{{ t('下载') }} {{ index + 1 }}</span>
                   </a>
                 </div>

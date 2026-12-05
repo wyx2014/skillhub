@@ -74,8 +74,79 @@ export function formatLogTimestamp(ts: string | null | undefined): string {
   return match ? `${match[1]} ${match[2]}` : trimmed
 }
 
+export type FeedbackImageExtension = 'jpg' | 'webp' | 'png'
+
+export interface ResolvedFeedbackImage {
+  url: string
+  ext: FeedbackImageExtension
+}
+
+export interface ResolveFeedbackImagesOptions {
+  fetchProtectedBlob: (url: string, signal: AbortSignal) => Promise<Blob>
+  createObjectUrl: (blob: Blob) => string
+  revokeObjectUrl: (url: string) => void
+  isCurrentDetail: () => boolean
+  signal: AbortSignal
+}
+
 export function isProtectedAttachmentUrl(url: string | null | undefined): boolean {
   return typeof url === 'string' && url.startsWith('/tpcoworkapi/')
+}
+
+/** Matches feedback details by ticket id so Vue reactive proxies compare safely against raw API objects. */
+export function isSameFeedbackDetail(
+  current: FeedbackDetail | null | undefined,
+  target: FeedbackDetail | string | null | undefined,
+): current is FeedbackDetail {
+  const currentId = current?.entry.id
+  const targetId = typeof target === 'string' ? target : target?.entry.id
+  return Boolean(currentId && targetId && currentId === targetId)
+}
+
+export function imageExtensionFromMime(mime: string | null | undefined): FeedbackImageExtension {
+  const normalized = (mime ?? '').trim().toLowerCase().split(';', 1)[0].trim()
+  if (normalized === 'image/jpeg' || normalized === 'image/jpg') return 'jpg'
+  if (normalized === 'image/webp') return 'webp'
+  return 'png'
+}
+
+export function imageExtensionFromDataUrl(url: string | null | undefined): FeedbackImageExtension {
+  const match = /^data:([^;,]+)/i.exec((url ?? '').trim())
+  return imageExtensionFromMime(match?.[1])
+}
+
+/** Resolves protected attachment URLs to object URLs and derives download extensions from blob MIME or data URLs. */
+export async function resolveFeedbackImages(
+  entry: FeedbackDetail,
+  options: ResolveFeedbackImagesOptions,
+): Promise<{ images: ResolvedFeedbackImage[]; blobUrls: string[] } | null> {
+  const images: ResolvedFeedbackImage[] = []
+  const blobUrls: string[] = []
+  const cleanup = () => {
+    while (blobUrls.length > 0) {
+      const url = blobUrls.pop()
+      if (url) options.revokeObjectUrl(url)
+    }
+  }
+  for (const raw of entry.images) {
+    if (options.signal.aborted) { cleanup(); return null }
+    if (isProtectedAttachmentUrl(raw)) {
+      try {
+        const blob = await options.fetchProtectedBlob(raw, options.signal)
+        if (options.signal.aborted) { cleanup(); return null }
+        const objectUrl = options.createObjectUrl(blob)
+        blobUrls.push(objectUrl)
+        images.push({ url: objectUrl, ext: imageExtensionFromMime(blob.type) })
+      } catch { /* skip unreadable screenshot */ }
+    } else {
+      images.push({ url: raw, ext: imageExtensionFromDataUrl(raw) })
+    }
+  }
+  if (options.signal.aborted || !options.isCurrentDetail()) {
+    cleanup()
+    return null
+  }
+  return { images, blobUrls }
 }
 
 const asRec = (v: unknown): Record<string, unknown> | null => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : null)
