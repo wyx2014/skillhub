@@ -111,6 +111,77 @@ CREATE TABLE IF NOT EXISTS `skill_version_files` (
   KEY `idx_skill_version_files_version` (`version_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS `feedback` (
+  `id` VARCHAR(64),
+  `username` VARCHAR(128),
+  `user_id` VARCHAR(64),
+  `feedback_type` VARCHAR(16) NOT NULL DEFAULT 'issue',
+  `status` VARCHAR(16) NOT NULL DEFAULT 'new',
+  `content` VARCHAR(4000) NOT NULL,
+  `solution` VARCHAR(2000),
+  `contact` VARCHAR(250),
+  `images_json` LONGTEXT,
+  `log_archive` MEDIUMTEXT,
+  `include_logs` BIGINT DEFAULT 0,
+  `app_version` VARCHAR(64),
+  `platform` VARCHAR(64),
+  `device_id` VARCHAR(128),
+  `arch` VARCHAR(32),
+  `os_version` VARCHAR(128),
+  `client_ip` VARCHAR(64),
+  `user_agent` VARCHAR(512),
+  `log_status` VARCHAR(32),
+  `log_error` VARCHAR(512),
+  `log_size_bytes` BIGINT,
+  `has_session_log` TINYINT(1) NOT NULL DEFAULT 0,
+  `error_count` INT NOT NULL DEFAULT 0,
+  `warn_count` INT NOT NULL DEFAULT 0,
+  `image_count` INT NOT NULL DEFAULT 0,
+  `diagnostics_summary_json` LONGTEXT,
+  `server_context_json` TEXT,
+  `created_at` BIGINT NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_feedback_created_at` (`created_at`),
+  KEY `idx_feedback_type_status_created` (`feedback_type`, `status`, `created_at`),
+  KEY `idx_feedback_user_id` (`user_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `feedback_attachments` (
+  `id` VARCHAR(64),
+  `feedback_id` VARCHAR(64) NOT NULL,
+  `kind` VARCHAR(32) NOT NULL,
+  `filename` VARCHAR(255) NOT NULL,
+  `content_type` VARCHAR(128) NOT NULL,
+  `byte_size` BIGINT NOT NULL,
+  `sha256` VARCHAR(64) NOT NULL,
+  `storage_path` VARCHAR(512) NOT NULL,
+  `created_at` BIGINT NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_feedback_attachments_feedback_id` (`feedback_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `cowork_client_sessions` (
+  `id` VARCHAR(64),
+  `user_id` VARCHAR(64) NOT NULL,
+  `username` VARCHAR(128) NOT NULL,
+  `device_id` VARCHAR(128) NOT NULL,
+  `source` VARCHAR(24) NOT NULL,
+  `status` VARCHAR(16) NOT NULL,
+  `app_version` VARCHAR(64),
+  `platform` VARCHAR(32),
+  `arch` VARCHAR(32),
+  `client_ip` VARCHAR(64),
+  `user_agent` VARCHAR(255),
+  `online_since` BIGINT NOT NULL,
+  `last_seen_at` BIGINT NOT NULL,
+  `offline_at` BIGINT,
+  `created_at` BIGINT NOT NULL,
+  `updated_at` BIGINT NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_cowork_sessions_user_device` (`user_id`, `device_id`),
+  KEY `idx_cowork_sessions_last_seen` (`last_seen_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- 初始化测试数据
 INSERT INTO `users` (`id`, `username`, `password_hash`, `role`, `created_at`, `updated_at`)
 VALUES ('1', 'admin', '123456', 'admin', UNIX_TIMESTAMP(NOW()) * 1000, UNIX_TIMESTAMP(NOW()) * 1000)

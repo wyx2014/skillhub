@@ -22,8 +22,17 @@ tpcoworkhub:
   security-scan:
     # 发布时出现该级别及以上的扫描结果将拒绝发布：critical / high / medium / low / none
     block-severity: ${TPCOWORKHUB_SCAN_BLOCK_SEVERITY:critical}
+  feedback:
+    storage-dir: ${TPCOWORKHUB_FEEDBACK_STORAGE_DIR:./data/feedback-uploads}
+    max-storage-bytes: ${TPCOWORKHUB_FEEDBACK_MAX_STORAGE_BYTES:2147483648}
 
 spring:
+  servlet:
+    multipart:
+      max-file-size: 12MB
+      max-request-size: 25MB
+      file-size-threshold: 1MB
+      resolve-lazily: true
   datasource:
     url: jdbc:mysql://${DB_HOST:127.0.0.1}:${DB_PORT:3306}/${DB_DATABASE:tpcoworkhub}?useUnicode=true&characterEncoding=UTF-8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true
     username: ${DB_USERNAME:root}
@@ -39,7 +48,6 @@ spring:
 mybatis-plus:
   configuration:
     map-underscore-to-camel-case: true
-    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
   global-config:
     db-config:
       id-type: assign-uuid

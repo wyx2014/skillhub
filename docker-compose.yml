@@ -57,6 +57,10 @@ services:
       NEWAPI_BINDINGS_JSON: ${NEWAPI_BINDINGS_JSON:-{}}
       NEWAPI_DEFAULT_MODEL: ${NEWAPI_DEFAULT_MODEL:-}
       NEWAPI_TIMEOUT_MS: ${NEWAPI_TIMEOUT_MS:-4000}
+      TPCOWORKHUB_FEEDBACK_STORAGE_DIR: ${TPCOWORKHUB_FEEDBACK_STORAGE_DIR:-/data/feedback-uploads}
+      TPCOWORKHUB_FEEDBACK_MAX_STORAGE_BYTES: ${TPCOWORKHUB_FEEDBACK_MAX_STORAGE_BYTES:-2147483648}
+    volumes:
+      - feedback-uploads:/data/feedback-uploads
     ports:
       - "8080:8080"
     networks:
@@ -64,6 +68,8 @@ services:
 
 volumes:
   mysql-data:
+    driver: local
+  feedback-uploads:
     driver: local
 
 networks:

@@ -24,6 +24,10 @@ class DatabaseMigrationTest {
                 .thenReturn(1);
         when(jdbc.queryForObject(contains("INFORMATION_SCHEMA.COLUMNS"), eq(Integer.class), eq("skills"), eq("skill_name")))
                 .thenReturn(0);
+        when(jdbc.queryForObject(contains("INFORMATION_SCHEMA.COLUMNS"), eq(Integer.class), eq("feedback"), eq("diagnostics_summary_json")))
+                .thenReturn(0);
+        when(jdbc.queryForObject(contains("INFORMATION_SCHEMA.STATISTICS"), eq(Integer.class), any(), any()))
+                .thenReturn(0);
         when(jdbc.queryForObject(contains("CHARACTER_MAXIMUM_LENGTH"), eq(Integer.class)))
                 .thenReturn(512, 4000);
 
@@ -54,6 +58,10 @@ class DatabaseMigrationTest {
         migration.run();
 
         verify(jdbc).execute("ALTER TABLE `skills` ADD COLUMN `skill_name` VARCHAR(128)");
+        verify(jdbc).execute("ALTER TABLE `feedback` ADD COLUMN `diagnostics_summary_json` LONGTEXT");
+        verify(jdbc).execute("ALTER TABLE `feedback` ADD INDEX `idx_feedback_type_status_created` (`feedback_type`, `status`, `created_at`)");
+        verify(jdbc).execute("ALTER TABLE `feedback` ADD INDEX `idx_feedback_user_id` (`user_id`)");
+        verify(jdbc).execute(contains("CREATE TABLE IF NOT EXISTS `feedback_attachments`"));
         verify(jdbc).update(contains("UPDATE `skills` SET `skill_name` = ?"), eq("self-improvement"), eq("skill-1"));
         verify(jdbc).update(contains("UPDATE `skills` SET `skill_name` = ?"), eq("legacy-skill"), eq("skill-2"));
     }
