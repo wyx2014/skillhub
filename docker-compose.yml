@@ -8,7 +8,7 @@ services:
       MYSQL_DATABASE: "tpcoworkhub"
       TZ: Asia/Shanghai
     ports:
-      - "3306:3306"
+      - "8306:3306"
     volumes:
       - mysql-data:/var/lib/mysql
       - ./docker/mysql/init.sql:/docker-entrypoint-initdb.d/init.sql
@@ -59,8 +59,10 @@ services:
       NEWAPI_TIMEOUT_MS: ${NEWAPI_TIMEOUT_MS:-4000}
       TPCOWORKHUB_FEEDBACK_STORAGE_DIR: ${TPCOWORKHUB_FEEDBACK_STORAGE_DIR:-/data/feedback-uploads}
       TPCOWORKHUB_FEEDBACK_MAX_STORAGE_BYTES: ${TPCOWORKHUB_FEEDBACK_MAX_STORAGE_BYTES:-2147483648}
+      TPCOWORKHUB_UPDATES_DIR: ${TPCOWORKHUB_UPDATES_DIR:-/app/data/updates}
     volumes:
       - feedback-uploads:/data/feedback-uploads
+      - ./data/updates:/app/data/updates:ro
     ports:
       - "8080:8080"
     networks:

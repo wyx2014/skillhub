@@ -54,8 +54,10 @@ services:
       NEWAPI_TIMEOUT_MS: ${NEWAPI_TIMEOUT_MS:-4000}
       TPCOWORKHUB_FEEDBACK_STORAGE_DIR: ${TPCOWORKHUB_FEEDBACK_STORAGE_DIR:-/data/feedback-uploads}
       TPCOWORKHUB_FEEDBACK_MAX_STORAGE_BYTES: ${TPCOWORKHUB_FEEDBACK_MAX_STORAGE_BYTES:-2147483648}
+      TPCOWORKHUB_UPDATES_DIR: ${TPCOWORKHUB_UPDATES_DIR:-/app/data/updates}
     volumes:
       - feedback-uploads:/data/feedback-uploads
+      - ./data/updates:/app/data/updates:ro
     expose:
       - "8080"
     networks:
