@@ -5,8 +5,10 @@ import com.tpcoworkhub.auth.AuthUser;
 import com.tpcoworkhub.entity.SkillVersion;
 import com.tpcoworkhub.entity.SkillVersionFile;
 import com.tpcoworkhub.entity.Skills;
+import com.tpcoworkhub.entity.Users;
 import com.tpcoworkhub.mapper.SkillVersionFileMapper;
 import com.tpcoworkhub.mapper.SkillVersionMapper;
+import com.tpcoworkhub.mapper.UsersMapper;
 import com.tpcoworkhub.security.ScanReport;
 import com.tpcoworkhub.security.SkillSecurityScanner;
 import com.tpcoworkhub.service.impl.SkillsServiceImpl;
@@ -25,6 +27,8 @@ class SkillsVersionManagementTest {
     private SkillsServiceImpl service;
     private SkillVersionMapper versions;
     private SkillVersionFileMapper files;
+    private UsersMapper usersMapper;
+    private Users adminUserRow;
     private Skills skill;
     private SkillVersion v100, v110, v120;
     private final AuthUser author = new AuthUser("author-id", "author", "user");
@@ -36,9 +40,21 @@ class SkillsVersionManagementTest {
         service = spy(new SkillsServiceImpl());
         versions = mock(SkillVersionMapper.class);
         files = mock(SkillVersionFileMapper.class);
+        usersMapper = mock(UsersMapper.class);
         ReflectionTestUtils.setField(service, "skillVersionMapper", versions);
         ReflectionTestUtils.setField(service, "skillVersionFileMapper", files);
+        ReflectionTestUtils.setField(service, "usersMapper", usersMapper);
         ReflectionTestUtils.setField(service, "securityScanner", new SkillSecurityScanner());
+
+        Users authorRow = new Users();
+        authorRow.setId(author.getId()); authorRow.setUsername(author.getUsername()); authorRow.setRole("user");
+        adminUserRow = new Users();
+        adminUserRow.setId(admin.getId()); adminUserRow.setUsername(admin.getUsername()); adminUserRow.setRole("admin");
+        Users strangerRow = new Users();
+        strangerRow.setId(stranger.getId()); strangerRow.setUsername(stranger.getUsername()); strangerRow.setRole("user");
+        when(usersMapper.selectById(author.getId())).thenReturn(authorRow);
+        when(usersMapper.selectById(admin.getId())).thenReturn(adminUserRow);
+        when(usersMapper.selectById(stranger.getId())).thenReturn(strangerRow);
 
         skill = new Skills();
         skill.setId("skill-id");
@@ -130,6 +146,21 @@ class SkillsVersionManagementTest {
         service.setCurrentVersion(admin, "v110");
         assertEquals("v110", skill.getLatestVersionId());
         assertEquals("approved", skill.getApprovalStatus());
+    }
+
+    @Test
+    void staleAdminTokenCannotBypassReviewOrManageOtherSkillsOnSwitchCurrent() {
+        // Demote admin in DB while token still carries role="admin".
+        adminUserRow.setRole("user");
+        assertThrows(SecurityException.class, () -> service.setCurrentVersion(admin, "v110"));
+        assertThrows(SecurityException.class, () -> service.withdrawVersion(admin, "v100"));
+
+        // Even when the demoted admin owns the skill, switchCurrent must reset approvalStatus to pending.
+        skill.setOwnerUserId(admin.getId());
+        skill.setApprovalStatus("approved");
+        service.setCurrentVersion(admin, "v110");
+        assertEquals("v110", skill.getLatestVersionId());
+        assertEquals("pending", skill.getApprovalStatus());
     }
 
     @Test

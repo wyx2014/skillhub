@@ -214,6 +214,10 @@
               ><span v-if="version.safetyLevel" :class="['status-badge', safetyBadgeClass(version.safetyLevel)]">{{
                 safetyLabel(version.safetyLevel)
               }}</span
+              ><span
+                v-if="version.authGrantStatus && version.authGrantStatus !== 'none'"
+                :class="['status-badge', authGrantBadgeClass(version.authGrantStatus)]"
+              >{{ authGrantLabel(version.authGrantStatus) }}</span
               ><time>{{ formatDate(version.createdAt) }}</time>
             </div>
             <p class="release-changelog">{{ version.changelog || t('此版本暂无更新说明。') }}</p>
@@ -233,6 +237,13 @@
             </div>
             <div v-if="canManage" class="release-manage">
               <button
+                v-if="isAdmin && version.authGrantStatus === 'approved'"
+                class="button button-outline withdraw-button"
+                :disabled="!!versionBusy"
+                @click="revokeAuthGrant(version)"
+              >
+                <ShieldAlert :size="12" />{{ versionBusy === version._id ? t('撤销中…') : t('撤销 Token 授权') }}</button
+              ><button
                 v-if="version._id !== latestVersionId"
                 class="button button-outline"
                 :disabled="!!versionBusy"
@@ -470,6 +481,16 @@ const tabs = [
 ]
 const safetyIcon = (level?: string | null) =>
   level === 'safe' ? ShieldCheck : level === 'warning' || level === 'danger' ? ShieldAlert : ShieldQuestion
+const authGrantLabel = (status?: string | null) =>
+  status === 'approved'
+    ? t('Token 已授权')
+    : status === 'pending'
+      ? t('Token 待审核')
+      : status === 'revoked'
+        ? t('Token 已撤销')
+        : ''
+const authGrantBadgeClass = (status?: string | null) =>
+  status === 'approved' ? 'approved' : status === 'pending' ? 'pending' : status === 'revoked' ? 'rejected' : ''
 const selectedVersion = computed(() => versions.value.find((v) => v._id === selectedVersionId.value))
 const viewingOldVersion = computed(() => !!selectedVersion.value && selectedVersionId.value !== latestVersionId.value)
 const deleteCancel = ref<HTMLButtonElement | null>(null)
@@ -588,6 +609,20 @@ function setCurrent(version: SkillVersion) {
 }
 function withdraw() {
   if (withdrawTarget.value) void changeCurrentVersion(withdrawTarget.value, 'skills:withdrawVersion')
+}
+async function revokeAuthGrant(version: SkillVersion) {
+  if (!isAdmin.value || !window.confirm(t('撤销后，该版本的 Token 自动放行背书将失效。确定撤销？'))) return
+  versionBusy.value = version._id
+  operationError.value = ''
+  const keep = selectedVersion.value?.version
+  try {
+    await api('mutation', 'skills:revokeAuthGrant', { versionId: version._id })
+    await loadSkill(keep)
+  } catch (e) {
+    operationError.value = e instanceof Error ? e.message : '撤销 Token 授权失败，请重试。'
+  } finally {
+    versionBusy.value = ''
+  }
 }
 async function changeVersion() {
   const requestId = ++readmeRequest

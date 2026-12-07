@@ -4,11 +4,13 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.tpcoworkhub.auth.AuthUser;
 import com.tpcoworkhub.auth.TokenService;
+import com.tpcoworkhub.common.SkillAuthManifest;
 import com.tpcoworkhub.entity.SkillVersion;
 import com.tpcoworkhub.entity.Skills;
 import com.tpcoworkhub.entity.Users;
 import com.tpcoworkhub.service.SkillsService;
 import com.tpcoworkhub.service.UsersService;
+import com.tpcoworkhub.service.impl.SkillsServiceImpl;
 import lombok.Data;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
@@ -251,7 +253,7 @@ public class ConvexController {
                         SkillsService.SkillDetail detail = skillsService.detail(user, s.getId());
                         SkillVersion versionObj = detail.getLatestVersion();
                         if (versionObj != null) {
-                            entry.put("latestVersion", mapVersion(versionObj));
+                            entry.put("latestVersion", mapVersion(versionObj, s));
                         }
                     } catch (Exception ignored) {}
                 }
@@ -330,7 +332,7 @@ public class ConvexController {
                     SkillsService.SkillDetail detail = skillsService.detail(user, s.getId());
                     SkillVersion versionObj = detail.getLatestVersion();
                     if (versionObj != null) {
-                        entry.put("latestVersion", mapVersion(versionObj));
+                        entry.put("latestVersion", mapVersion(versionObj, s));
                     }
                 } catch (Exception ignored) {}
             }
@@ -352,9 +354,10 @@ public class ConvexController {
                 return Collections.emptyList();
             }
             List<SkillVersion> versions = skillsService.versions(user, skillId);
+            Skills parentSkill = skillsService.getById(skillId);
             List<Map<String, Object>> mapped = new ArrayList<>();
             for (SkillVersion v : versions) {
-                mapped.add(mapVersion(v));
+                mapped.add(mapVersion(v, parentSkill));
             }
             return mapped;
         }
@@ -386,17 +389,34 @@ public class ConvexController {
             List<Map<String, Object>> result = new ArrayList<>();
             for (Skills s : list) {
                 // 历史数据可能尚未扫描，审核前补扫，保证管理员看到的是当前规则的结果。
+                SkillVersion latest = null;
                 if (s.getLatestVersionId() != null) {
                     try {
-                        SkillVersion latest = skillsService.ensureScanned(s.getLatestVersionId());
-                        s.setSafetyLevel(latest.getSafetyLevel());
-                        s.setSafetyScore(latest.getSafetyScore() == null ? null : latest.getSafetyScore().longValue());
+                        latest = skillsService.ensureScanned(s.getLatestVersionId());
+                        if (latest != null) {
+                            s.setSafetyLevel(latest.getSafetyLevel());
+                            s.setSafetyScore(latest.getSafetyScore() == null ? null : latest.getSafetyScore().longValue());
+                        }
                     } catch (Exception ignored) {}
+                    if (latest == null) {
+                        latest = skillVersionMapper.selectById(s.getLatestVersionId());
+                    }
                 }
                 Map<String, Object> entry = new HashMap<>();
                 Map<String, Object> skillMap = mapSkill(s);
                 skillMap.put("approvalStatus", s.getApprovalStatus());
                 entry.put("skill", skillMap);
+                if (latest != null) {
+                    entry.put("latestVersion", mapVersion(latest, s));
+                }
+                SkillVersion previousApproved = findPreviousApprovedAuthVersion(s.getId(), latest == null ? null : latest.getId());
+                SkillAuthManifest previousManifest = previousApproved == null
+                        ? null
+                        : SkillAuthManifest.fromJsonOrNull(previousApproved.getAuthManifestJson());
+                String latestManifestJson = latest == null ? null : trimToNull(latest.getAuthManifestJson());
+                String previousManifestJson = previousApproved == null ? null : trimToNull(previousApproved.getAuthManifestJson());
+                entry.put("previousApprovedAuthManifest", previousManifest);
+                entry.put("authManifestChanged", !Objects.equals(latestManifestJson, previousManifestJson));
                 Users skillOwner = usersService.getById(s.getOwnerUserId());
                 if (skillOwner != null) {
                     entry.put("ownerHandle", skillOwner.getUsername());
@@ -408,6 +428,10 @@ public class ConvexController {
                 result.add(entry);
             }
             return result;
+        }
+
+        if ("skills:listAuthVersions".equals(path)) {
+            return skillsService.listAuthGrantVersions(user);
         }
 
         return null;
@@ -451,8 +475,18 @@ public class ConvexController {
         }
 
         if ("skills:approve".equals(path)) {
-            skillsService.approveSkill(user, asStringArg(args.get("skillId")), Boolean.TRUE.equals(args.get("acknowledgeRisk")));
+            boolean acknowledgeRisk = asBooleanArg(args.get("acknowledgeRisk"));
+            boolean approveAuthGrant = asBooleanArg(args.get("approveAuthGrant"));
+            if (approveAuthGrant) {
+                skillsService.approveSkill(user, asStringArg(args.get("skillId")), acknowledgeRisk, true);
+            } else {
+                skillsService.approveSkill(user, asStringArg(args.get("skillId")), acknowledgeRisk);
+            }
             return true;
+        }
+
+        if ("skills:revokeAuthGrant".equals(path)) {
+            return skillsService.revokeAuthGrant(user, requireArg(args, "versionId"));
         }
 
         if ("skills:reject".equals(path)) {
@@ -696,7 +730,24 @@ public class ConvexController {
         return m;
     }
 
-    private Map<String, Object> mapVersion(SkillVersion v) {
+    private SkillVersion findPreviousApprovedAuthVersion(String skillId, String excludeVersionId) {
+        if (skillId == null || skillVersionMapper == null) {
+            return null;
+        }
+        LambdaQueryWrapper<SkillVersion> query = new LambdaQueryWrapper<SkillVersion>()
+                .eq(SkillVersion::getSkillId, skillId)
+                .isNull(SkillVersion::getDeletedAt)
+                .eq(SkillVersion::getAuthGrantStatus, "approved");
+        if (excludeVersionId != null) {
+            query.ne(SkillVersion::getId, excludeVersionId);
+        }
+        query.orderByDesc(SkillVersion::getAuthApprovedAt)
+                .orderByDesc(SkillVersion::getCreatedAt)
+                .last("LIMIT 1");
+        return skillVersionMapper.selectOne(query);
+    }
+
+    private Map<String, Object> mapVersion(SkillVersion v, Skills parentSkill) {
         Map<String, Object> vMap = new HashMap<>();
         vMap.put("_id", v.getId());
         vMap.put("skillId", v.getSkillId());
@@ -708,6 +759,23 @@ public class ConvexController {
         vMap.put("safetyLevel", v.getSafetyLevel());
         vMap.put("safetyScore", v.getSafetyScore());
         vMap.put("scannedAt", v.getScannedAt());
+        SkillAuthManifest manifest = v.getAuthManifest() != null
+                ? v.getAuthManifest()
+                : SkillAuthManifest.fromJsonOrNull(v.getAuthManifestJson());
+        String grantStatus = SkillsServiceImpl.normalizeAuthGrantStatus(v.getAuthGrantStatus());
+        String attestation = null;
+        if ("approved".equals(grantStatus) && parentSkill != null
+                && "approved".equals(parentSkill.getApprovalStatus())
+                && parentSkill.getDeletedAt() == null && v.getDeletedAt() == null) {
+            attestation = v.getAuthAttestation() != null
+                    ? v.getAuthAttestation()
+                    : skillsService.buildAuthAttestation(parentSkill, v);
+        }
+        vMap.put("authManifest", manifest);
+        vMap.put("authGrantStatus", grantStatus);
+        vMap.put("authApprovedBy", v.getAuthApprovedBy());
+        vMap.put("authApprovedAt", v.getAuthApprovedAt());
+        vMap.put("authAttestation", attestation);
         vMap.put("files", getVersionFiles(v.getId()));
         return vMap;
     }

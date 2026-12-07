@@ -1,6 +1,7 @@
 package com.tpcoworkhub.service;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.tpcoworkhub.dto.SkillAuthPolicyDto;
 import lombok.Getter;
 import lombok.Setter;
 
@@ -23,4 +24,6 @@ public class ClientModelConfiguration {
     private String assignmentReason;
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String fallbackRevision;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private SkillAuthPolicyDto.ClientConfigView skillAuth;
 }

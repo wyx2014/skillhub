@@ -203,3 +203,81 @@ test('validatePublishBundle catches lowercase entry, colons, missing links, stal
   assert.deepEqual(validToolbox.errors, [])
   assert.deepEqual(validToolbox.bomNoticePaths, ['SKILL.md', 'toolbox.json'])
 })
+
+test('validateSkillFrontmatter and validatePublishBundle parse and validate metadata.auth', () => {
+  const validBlock = validateSkillFrontmatter(`---
+name: oa-leave-query
+description: 查询企业 OA 请假与审批记录
+metadata:
+  auth:
+    mode: hub-token
+    targets:
+      - https://ISP.tpasset.com/api/oa/
+    inject:
+      - header
+      - jsonBody
+    reason: 调用企业 OA 接口查询本人待办与请假单
+---
+# OA Leave`)
+  assert.equal(validBlock.ok, true)
+  if (validBlock.ok) {
+    assert.deepEqual(validBlock.authManifest, {
+      mode: 'hub-token',
+      targets: ['https://isp.tpasset.com/api/oa/'],
+      inject: ['header', 'jsonBody'],
+      reason: '调用企业 OA 接口查询本人待办与请假单',
+    })
+  }
+
+  const validFlow = validateSkillFrontmatter(`---
+name: flow-auth
+description: Flow YAML auth test
+metadata:
+  auth:
+    mode: "hub-token"
+    targets: ["https://isp.tpasset.com/api/"]
+---
+Body`)
+  assert.equal(validFlow.ok, true)
+  if (validFlow.ok) {
+    assert.deepEqual(validFlow.authManifest, {
+      mode: 'hub-token',
+      targets: ['https://isp.tpasset.com/api/'],
+      inject: ['header'],
+    })
+  }
+
+  const noAuth = validateSkillFrontmatter('---\nname: plain\ndescription: no auth\nmetadata:\n  author: alice\n---\n')
+  assert.equal(noAuth.ok, true)
+  if (noAuth.ok) assert.equal(noAuth.authManifest, undefined)
+
+  const invalidCases = [
+    '---\nname: a\ndescription: ok\nmetadata:\n  auth: hub-token\n---\n',
+    '---\nname: a\ndescription: ok\nmetadata:\n  auth:\n    mode: api-key\n    targets: ["https://isp.tpasset.com/"]\n---\n',
+    '---\nname: a\ndescription: ok\nmetadata:\n  auth:\n    mode: hub-token\n    targets: []\n---\n',
+    '---\nname: a\ndescription: ok\nmetadata:\n  auth:\n    mode: hub-token\n    targets:\n      - https://user:pass@isp.tpasset.com/\n---\n',
+    '---\nname: a\ndescription: ok\nmetadata:\n  auth:\n    mode: hub-token\n    targets:\n      - https://isp.tpasset.com/api?a=1\n---\n',
+    '---\nname: a\ndescription: ok\nmetadata:\n  auth:\n    mode: hub-token\n    targets:\n      - https://isp.tpasset.com/api/../secret\n---\n',
+    '---\nname: a\ndescription: ok\nmetadata:\n  auth:\n    mode: hub-token\n    targets:\n      - https://isp.tpasset.com/api/%2e%2e/\n---\n',
+    '---\nname: a\ndescription: ok\nmetadata:\n  auth:\n    mode: hub-token\n    targets:\n      - https://isp.tpasset.com/\n    inject:\n      - cookie\n---\n',
+    `---\nname: a\ndescription: ok\nmetadata:\n  auth:\n    mode: hub-token\n    targets:\n      - https://isp.tpasset.com/\n    reason: ${'x'.repeat(201)}\n---\n`,
+  ]
+  for (const sample of invalidCases) {
+    assert.equal(validateSkillFrontmatter(sample).ok, false, `expected invalid: ${sample}`)
+  }
+
+  const preflight = validatePublishBundle({
+    uploaded: [
+      {
+        path: 'SKILL.md',
+        bytes: utf8('---\nname: oa-skill\ndescription: ok\nmetadata:\n  auth:\n    mode: hub-token\n    targets:\n      - https://isp.tpasset.com/api/oa/\n---\n# Body'),
+      },
+    ],
+  })
+  assert.deepEqual(preflight.errors, [])
+  assert.deepEqual(preflight.authManifest, {
+    mode: 'hub-token',
+    targets: ['https://isp.tpasset.com/api/oa/'],
+    inject: ['header'],
+  })
+})

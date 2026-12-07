@@ -51,6 +51,9 @@ class SkillsVersionPublishingTest {
         ReflectionTestUtils.setField(service, "usersMapper", users);
         ReflectionTestUtils.setField(service, "securityScanner", new SkillSecurityScanner());
         when(users.selectOne(any(Wrapper.class))).thenReturn(new Users());
+        Users adminRow = new Users();
+        adminRow.setId(admin.getId()); adminRow.setUsername(admin.getUsername()); adminRow.setRole("admin");
+        when(users.selectById(admin.getId())).thenReturn(adminRow);
         skill = new Skills(); skill.setId("skill-id"); skill.setOwnerUserId(author.getId());
         skill.setLatestVersionId("previous-id"); skill.setApprovalStatus("approved"); skill.setVisibility("public");
         previous = new SkillVersion(); previous.setId("previous-id"); previous.setVersion("1.0.0");

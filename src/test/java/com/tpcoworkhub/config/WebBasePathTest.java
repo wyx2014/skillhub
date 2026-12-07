@@ -46,8 +46,8 @@ class WebBasePathTest {
     @Test
     void servesPrefixedPagesOnDirectNavigationAndRefresh() throws Exception {
         for (String path : new String[]{"/tp-cowork", "/tp-cowork/", "/tp-cowork/login",
-                "/tp-cowork/desktop/authorize", "/tp-cowork/admin/review", "/tp-cowork/admin/online-users",
-                "/tp-cowork/skills/publish", "/tp-cowork/author/skills/sample"}) {
+                "/tp-cowork/desktop/authorize", "/tp-cowork/admin/review", "/tp-cowork/admin/skill-auth",
+                "/tp-cowork/admin/online-users", "/tp-cowork/skills/publish", "/tp-cowork/author/skills/sample"}) {
             mvc.perform(get(path).queryParam("state", "test-state"))
                     .andExpect(status().isOk()).andExpect(forwardedUrl("/index.html"));
         }

@@ -92,9 +92,14 @@ CREATE TABLE IF NOT EXISTS `skill_versions` (
   `safety_report` MEDIUMTEXT,
   `scanner_version` VARCHAR(32),
   `scanned_at` BIGINT,
+  `auth_manifest_json` TEXT NULL,
+  `auth_grant_status` VARCHAR(16) NOT NULL DEFAULT 'none',
+  `auth_approved_by` VARCHAR(64) NULL,
+  `auth_approved_at` BIGINT NULL,
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_skill_versions_skill_version` (`skill_id`, `version`),
-  KEY `idx_skill_versions_skill_created` (`skill_id`, `created_at`)
+  KEY `idx_skill_versions_skill_created` (`skill_id`, `created_at`),
+  KEY `idx_skill_versions_auth_grant_status` (`auth_grant_status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `skill_version_files` (
@@ -180,6 +185,14 @@ CREATE TABLE IF NOT EXISTS `cowork_client_sessions` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_cowork_sessions_user_device` (`user_id`, `device_id`),
   KEY `idx_cowork_sessions_last_seen` (`last_seen_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `skill_auth_policy` (
+  `id` BIGINT PRIMARY KEY,
+  `policy_json` MEDIUMTEXT NOT NULL,
+  `revision` VARCHAR(64) NOT NULL,
+  `updated_by` VARCHAR(64) NULL,
+  `updated_at` BIGINT NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 初始化测试数据

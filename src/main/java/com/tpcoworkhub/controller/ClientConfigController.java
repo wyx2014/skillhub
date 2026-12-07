@@ -7,6 +7,7 @@ import com.tpcoworkhub.service.NewApiClientConfigService;
 import com.tpcoworkhub.service.ClientModelConfiguration;
 import com.tpcoworkhub.service.ClientPresenceService;
 import com.tpcoworkhub.service.FallbackModelService;
+import com.tpcoworkhub.service.SkillAuthPolicyService;
 import com.tpcoworkhub.service.UsersService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.CacheControl;
@@ -22,18 +23,27 @@ public class ClientConfigController {
     private final NewApiClientConfigService configs;
     private final FallbackModelService fallback;
     private final ClientPresenceService presence;
+    private final SkillAuthPolicyService skillAuthPolicy;
 
     public ClientConfigController(UsersService users, NewApiClientConfigService configs, FallbackModelService fallback) {
-        this(users, configs, fallback, null);
+        this(users, configs, fallback, null, null);
+    }
+
+    public ClientConfigController(UsersService users, NewApiClientConfigService configs,
+                                  FallbackModelService fallback, ClientPresenceService presence) {
+        this(users, configs, fallback, presence, null);
     }
 
     @Autowired
     public ClientConfigController(UsersService users, NewApiClientConfigService configs,
-                                  FallbackModelService fallback, ClientPresenceService presence) {
+                                  FallbackModelService fallback,
+                                  @Autowired(required = false) ClientPresenceService presence,
+                                  @Autowired(required = false) SkillAuthPolicyService skillAuthPolicy) {
         this.users = users;
         this.configs = configs;
         this.fallback = fallback;
         this.presence = presence;
+        this.skillAuthPolicy = skillAuthPolicy;
     }
 
     @GetMapping({"/tpcoworkapi/client-config", "/api/v1/client-config"})
@@ -45,6 +55,10 @@ public class ClientConfigController {
             presence.touchFromClientConfig(user, request);
         }
         ClientModelConfiguration backup = fallback.configuration(user);
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(backup == null ? configs.configuration(user) : backup);
+        ClientModelConfiguration configuration = backup == null ? configs.configuration(user) : backup;
+        if (configuration != null && skillAuthPolicy != null) {
+            configuration.setSkillAuth(skillAuthPolicy.clientView());
+        }
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(configuration);
     }
 }

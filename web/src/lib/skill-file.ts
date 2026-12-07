@@ -1,4 +1,10 @@
 import CryptoJS from 'crypto-js'
+import {
+  SKILL_AUTH_INJECT_MODES,
+  validateSkillAuthTargetUrl,
+  type SkillAuthInjectMode,
+  type SkillAuthManifest,
+} from './skill-auth.ts'
 
 export const MAX_SKILL_FILE_BYTES = 1024 * 1024
 export const MAX_SKILL_TOTAL_BYTES = 10 * 1024 * 1024
@@ -29,7 +35,7 @@ export interface UpgradeFilePlan {
 }
 
 export type FrontmatterValidationResult =
-  | { ok: true; name: string; description: string; body: string; hasBom: boolean }
+  | { ok: true; name: string; description: string; body: string; hasBom: boolean; authManifest?: SkillAuthManifest }
   | { ok: false; error: string; hasBom: boolean }
 
 export interface PublishPreflightInput {
@@ -45,6 +51,7 @@ export interface PublishPreflightReport {
   effectiveTotalBytes: number
   hasSkillMd: boolean
   frontmatter?: { name: string; description: string }
+  authManifest?: SkillAuthManifest
 }
 
 /** Read the display fields an author already declared in SKILL.md frontmatter. */
@@ -233,6 +240,8 @@ export function stripMarkdownCode(markdown: string): string {
 interface ParsedYamlField {
   kind: 'string' | 'boolean' | 'number' | 'null' | 'map' | 'array'
   value?: string
+  rawLines?: string[]
+  rawFlow?: string
 }
 
 function stripInlineYamlComment(raw: string): string {
@@ -321,6 +330,7 @@ function parseFrontmatterYaml(yamlText: string): { ok: true; fields: Map<string,
 
     if (!rawRest || rawRest.startsWith('#')) {
       const children: string[] = []
+      const rawChildLines: string[] = []
       let j = i + 1
       while (j < lines.length) {
         const next = lines[j]!
@@ -330,14 +340,15 @@ function parseFrontmatterYaml(yamlText: string): { ok: true; fields: Map<string,
         }
         if (!/^[ \t]/.test(next)) break
         children.push(next.trim())
+        rawChildLines.push(next)
         j++
       }
       if (!children.length) {
         fields.set(key, { kind: 'null' })
       } else if (children[0]!.startsWith('- ') || children[0] === '-') {
-        fields.set(key, { kind: 'array' })
+        fields.set(key, { kind: 'array', rawLines: rawChildLines })
       } else {
-        fields.set(key, { kind: 'map' })
+        fields.set(key, { kind: 'map', rawLines: rawChildLines })
       }
       i = j
       continue
@@ -382,13 +393,13 @@ function parseFrontmatterYaml(yamlText: string): { ok: true; fields: Map<string,
     const plain = stripInlineYamlComment(rawRest)
     if (plain.startsWith('{')) {
       if (!plain.endsWith('}')) return { ok: false, error: syntaxError }
-      fields.set(key, { kind: 'map' })
+      fields.set(key, { kind: 'map', rawFlow: plain })
       i++
       continue
     }
     if (plain.startsWith('[')) {
       if (!plain.endsWith(']')) return { ok: false, error: syntaxError }
-      fields.set(key, { kind: 'array' })
+      fields.set(key, { kind: 'array', rawFlow: plain })
       i++
       continue
     }
@@ -541,7 +552,299 @@ export function validateSkillFrontmatter(rawText: string): FrontmatterValidation
     return { ok: false, error: 'SKILL.md 的 YAML Frontmatter 字段 metadata 必须为键值对对象', hasBom }
   }
 
-  return { ok: true, name: nameField.value, description: descField.value, body, hasBom }
+  let authManifest: SkillAuthManifest | undefined
+  if (metadataField && metadataField.kind === 'map') {
+    const authResult = parseMetadataAuth(metadataField)
+    if (!authResult.ok) {
+      return { ok: false, error: authResult.error, hasBom }
+    }
+    authManifest = authResult.manifest
+  }
+
+  return { ok: true, name: nameField.value, description: descField.value, body, hasBom, authManifest }
+}
+
+const ALLOWED_AUTH_INJECT = new Set<string>(SKILL_AUTH_INJECT_MODES)
+
+function lineIndent(line: string): number {
+  let count = 0
+  while (count < line.length && (line[count] === ' ' || line[count] === '\t')) count++
+  return count
+}
+
+function parseYamlScalarValue(raw: string): unknown {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  if (trimmed.startsWith('"') || trimmed.startsWith('\'')) {
+    const quoted = parseQuotedYamlString(trimmed)
+    return quoted.ok ? quoted.value : trimmed
+  }
+  const plain = stripInlineYamlComment(trimmed)
+  if (/^(?:~|null|Null|NULL)$/.test(plain)) return null
+  if (/^(?:true|True|TRUE)$/.test(plain)) return true
+  if (/^(?:false|False|FALSE)$/.test(plain)) return false
+  if (/^(?:[-+]?[0-9]+|[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?)$/.test(plain)) {
+    return Number(plain)
+  }
+  return plain
+}
+
+function splitTopLevelFlowItems(inner: string): string[] {
+  const items: string[] = []
+  let current = ''
+  let quote: '"' | '\'' | '' = ''
+  let depth = 0
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i]!
+    if (quote) {
+      current += ch
+      if (quote === '"' && ch === '\\' && i + 1 < inner.length) {
+        current += inner[++i]!
+      } else if (ch === quote) {
+        quote = ''
+      }
+      continue
+    }
+    if (ch === '"' || ch === '\'') {
+      quote = ch
+      current += ch
+    } else if (ch === '{' || ch === '[') {
+      depth++
+      current += ch
+    } else if (ch === '}' || ch === ']') {
+      depth--
+      current += ch
+    } else if (ch === ',' && depth === 0) {
+      items.push(current.trim())
+      current = ''
+    } else {
+      current += ch
+    }
+  }
+  if (current.trim()) items.push(current.trim())
+  return items
+}
+
+function parseFlowYamlValue(raw: string): { ok: true; value: unknown } | { ok: false } {
+  const trimmed = raw.trim()
+  if (trimmed.startsWith('[')) {
+    if (!trimmed.endsWith(']')) return { ok: false }
+    const inner = trimmed.slice(1, -1).trim()
+    if (!inner) return { ok: true, value: [] }
+    const result: unknown[] = []
+    for (const part of splitTopLevelFlowItems(inner)) {
+      const parsed = parseFlowYamlValue(part)
+      if (!parsed.ok) return { ok: false }
+      result.push(parsed.value)
+    }
+    return { ok: true, value: result }
+  }
+  if (trimmed.startsWith('{')) {
+    if (!trimmed.endsWith('}')) return { ok: false }
+    const inner = trimmed.slice(1, -1).trim()
+    if (!inner) return { ok: true, value: {} }
+    const obj: Record<string, unknown> = {}
+    for (const entry of splitTopLevelFlowItems(inner)) {
+      const match = /^(?:"([^"]+)"|'([^']+)'|([^:\s][^:]*?))\s*:\s*([\s\S]*)$/.exec(entry)
+      if (!match) return { ok: false }
+      const key = match[1] ?? match[2] ?? match[3]!.trim()
+      const parsed = parseFlowYamlValue(match[4]!)
+      if (!parsed.ok) return { ok: false }
+      obj[key] = parsed.value
+    }
+    return { ok: true, value: obj }
+  }
+  return { ok: true, value: parseYamlScalarValue(trimmed) }
+}
+
+function parseYamlBlockLines(rawLines: string[]): { ok: true; value: unknown } | { ok: false } {
+  const nonEmpty = rawLines.filter((line) => line.trim() && !line.trim().startsWith('#'))
+  if (!nonEmpty.length) return { ok: true, value: null }
+  const baseIndent = lineIndent(nonEmpty[0]!)
+  const firstTrimmed = nonEmpty[0]!.trim()
+
+  if (firstTrimmed.startsWith('- ') || firstTrimmed === '-') {
+    const arr: unknown[] = []
+    let i = 0
+    while (i < nonEmpty.length) {
+      const line = nonEmpty[i]!
+      const indent = lineIndent(line)
+      if (indent !== baseIndent) return { ok: false }
+      const trimmed = line.trim()
+      if (!trimmed.startsWith('-')) return { ok: false }
+      const rest = trimmed.slice(1).trim()
+      if (!rest) {
+        const sub: string[] = []
+        let j = i + 1
+        while (j < nonEmpty.length && lineIndent(nonEmpty[j]!) > baseIndent) {
+          sub.push(nonEmpty[j]!)
+          j++
+        }
+        const parsed = parseYamlBlockLines(sub)
+        if (!parsed.ok) return { ok: false }
+        arr.push(parsed.value)
+        i = j
+      } else {
+        const parsed = parseFlowYamlValue(rest)
+        if (!parsed.ok) return { ok: false }
+        arr.push(parsed.value)
+        i++
+      }
+    }
+    return { ok: true, value: arr }
+  }
+
+  const obj: Record<string, unknown> = {}
+  let i = 0
+  while (i < nonEmpty.length) {
+    const line = nonEmpty[i]!
+    const indent = lineIndent(line)
+    if (indent !== baseIndent) return { ok: false }
+    const trimmed = line.trim()
+    const keyMatch = /^(?:"([^"]+)"|'([^']+)'|([^:\s][^:]*?)):(?:([ \t]+.*)|[ \t]*)$/.exec(trimmed)
+    if (!keyMatch) return { ok: false }
+    const key = keyMatch[1] ?? keyMatch[2] ?? keyMatch[3]!.trim()
+    const rest = (keyMatch[4] ?? '').trim()
+    if (!rest || rest.startsWith('#')) {
+      const sub: string[] = []
+      let j = i + 1
+      while (j < nonEmpty.length && lineIndent(nonEmpty[j]!) > baseIndent) {
+        sub.push(nonEmpty[j]!)
+        j++
+      }
+      if (!sub.length) {
+        obj[key] = null
+      } else {
+        const parsed = parseYamlBlockLines(sub)
+        if (!parsed.ok) return { ok: false }
+        obj[key] = parsed.value
+      }
+      i = j
+    } else if (/^[|>][+-]?\d?(?:[ \t]*#.*)?$/.test(rest)) {
+      const folded = rest.startsWith('>')
+      const blockLines: string[] = []
+      let j = i + 1
+      while (j < nonEmpty.length && lineIndent(nonEmpty[j]!) > baseIndent) {
+        blockLines.push(nonEmpty[j]!.trim())
+        j++
+      }
+      obj[key] = folded ? blockLines.join(' ').trim() : blockLines.join('\n')
+      i = j
+    } else if (rest.startsWith('[') || rest.startsWith('{')) {
+      const parsed = parseFlowYamlValue(stripInlineYamlComment(rest))
+      if (!parsed.ok) return { ok: false }
+      obj[key] = parsed.value
+      i++
+    } else {
+      obj[key] = parseYamlScalarValue(rest)
+      i++
+    }
+  }
+  return { ok: true, value: obj }
+}
+
+function parseMetadataAuth(
+  metadataField: ParsedYamlField,
+): { ok: true; manifest?: SkillAuthManifest } | { ok: false; error: string } {
+  const parsed = metadataField.rawFlow
+    ? parseFlowYamlValue(metadataField.rawFlow)
+    : metadataField.rawLines
+      ? parseYamlBlockLines(metadataField.rawLines)
+      : { ok: true as const, value: null }
+  if (!parsed.ok || !parsed.value || typeof parsed.value !== 'object' || Array.isArray(parsed.value)) {
+    return { ok: true, manifest: undefined }
+  }
+  const metaObj = parsed.value as Record<string, unknown>
+  if (!('auth' in metaObj) || metaObj.auth === null || metaObj.auth === undefined) {
+    return { ok: true, manifest: undefined }
+  }
+  return validateAuthManifestObject(metaObj.auth)
+}
+
+export function validateAuthManifestObject(
+  rawAuth: unknown,
+): { ok: true; manifest?: SkillAuthManifest } | { ok: false; error: string } {
+  if (rawAuth === null || rawAuth === undefined) {
+    return { ok: true, manifest: undefined }
+  }
+  if (typeof rawAuth !== 'object' || Array.isArray(rawAuth)) {
+    return { ok: false, error: 'SKILL.md 的 metadata.auth 必须为键值对对象' }
+  }
+  const obj = rawAuth as Record<string, unknown>
+  if (typeof obj.mode !== 'string' || obj.mode.trim() !== 'hub-token') {
+    return { ok: false, error: 'SKILL.md 的 metadata.auth.mode 必须为 hub-token' }
+  }
+  if (!Array.isArray(obj.targets)) {
+    return { ok: false, error: 'SKILL.md 的 metadata.auth.targets 必须为非空 URL 前缀数组' }
+  }
+  if (obj.targets.length === 0) {
+    return { ok: false, error: 'SKILL.md 的 metadata.auth.targets 不能为空' }
+  }
+  if (obj.targets.length > 20) {
+    return { ok: false, error: 'SKILL.md 的 metadata.auth.targets 不能超过 20 个地址' }
+  }
+  const targets: string[] = []
+  const seenTargets = new Set<string>()
+  for (const item of obj.targets) {
+    if (typeof item !== 'string') {
+      return { ok: false, error: 'SKILL.md 的 metadata.auth.targets 只能包含字符串 URL 前缀' }
+    }
+    const urlCheck = validateSkillAuthTargetUrl(item)
+    if (!urlCheck.ok) return urlCheck
+    if (!seenTargets.has(urlCheck.url)) {
+      seenTargets.add(urlCheck.url)
+      targets.push(urlCheck.url)
+    }
+  }
+
+  let inject: SkillAuthInjectMode[] = ['header']
+  if (obj.inject !== undefined && obj.inject !== null) {
+    if (!Array.isArray(obj.inject)) {
+      return { ok: false, error: 'SKILL.md 的 metadata.auth.inject 必须为非空数组' }
+    }
+    if (obj.inject.length === 0) {
+      return { ok: false, error: 'SKILL.md 的 metadata.auth.inject 不能为空' }
+    }
+    const uniqueInject: SkillAuthInjectMode[] = []
+    const seenInject = new Set<string>()
+    for (const item of obj.inject) {
+      if (typeof item !== 'string') {
+        return { ok: false, error: 'SKILL.md 的 metadata.auth.inject 仅支持 header、query、jsonBody' }
+      }
+      const mode = item.trim()
+      if (!ALLOWED_AUTH_INJECT.has(mode)) {
+        return { ok: false, error: `SKILL.md 的 metadata.auth.inject 包含不支持的方式：${mode}` }
+      }
+      if (seenInject.has(mode)) {
+        return { ok: false, error: `SKILL.md 的 metadata.auth.inject 包含重复项：${mode}` }
+      }
+      seenInject.add(mode)
+      uniqueInject.push(mode as SkillAuthInjectMode)
+    }
+    inject = uniqueInject
+  }
+
+  let reason: string | undefined
+  if (obj.reason !== undefined && obj.reason !== null) {
+    if (typeof obj.reason !== 'string') {
+      return { ok: false, error: 'SKILL.md 的 metadata.auth.reason 必须为字符串' }
+    }
+    const trimmed = obj.reason.trim()
+    if (trimmed.length > 200) {
+      return { ok: false, error: 'SKILL.md 的 metadata.auth.reason 不能超过 200 个字符' }
+    }
+    if (trimmed) reason = trimmed
+  }
+
+  return {
+    ok: true,
+    manifest: {
+      mode: 'hub-token',
+      targets,
+      inject,
+      ...(reason ? { reason } : {}),
+    },
+  }
 }
 
 /** Compares newly selected files against the previous version snapshot during upgrade mode. */
@@ -685,6 +988,7 @@ export function validatePublishBundle(input: PublishPreflightInput): PublishPref
 
   const hasSkillMd = effectivePaths.has('SKILL.md')
   let frontmatterInfo: { name: string; description: string } | undefined
+  let authManifest: SkillAuthManifest | undefined
 
   if (!hasSkillMd) {
     const wrongCase = [...effectivePaths].find((p) => p !== 'SKILL.md' && /^(skill|skills)\.md$/i.test(p))
@@ -701,6 +1005,7 @@ export function validatePublishBundle(input: PublishPreflightInput): PublishPref
         errors.push(fm.error)
       } else {
         frontmatterInfo = { name: fm.name, description: fm.description }
+        authManifest = fm.authManifest
         const strippedBody = stripMarkdownCode(fm.body)
         const missingLinks = new Set<string>()
         for (const match of strippedBody.matchAll(RESOURCE_LINK_PATTERN)) {
@@ -742,6 +1047,7 @@ export function validatePublishBundle(input: PublishPreflightInput): PublishPref
     effectiveTotalBytes,
     hasSkillMd,
     frontmatter: frontmatterInfo,
+    authManifest,
   }
 }
 
