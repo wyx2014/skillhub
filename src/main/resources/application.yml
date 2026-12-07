@@ -22,6 +22,9 @@ tpcoworkhub:
   security-scan:
     # 发布时出现该级别及以上的扫描结果将拒绝发布：critical / high / medium / low / none
     block-severity: ${TPCOWORKHUB_SCAN_BLOCK_SEVERITY:critical}
+  skill-auth:
+    targets-json: '${TPCOWORKHUB_SKILL_AUTH_TARGETS_JSON:}'
+    insecure-hosts: '${TPCOWORKHUB_SKILL_AUTH_INSECURE_HOSTS:isptest.tpasset.com}'
   feedback:
     storage-dir: ${TPCOWORKHUB_FEEDBACK_STORAGE_DIR:./data/feedback-uploads}
     max-storage-bytes: ${TPCOWORKHUB_FEEDBACK_MAX_STORAGE_BYTES:2147483648}

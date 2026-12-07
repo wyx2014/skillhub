@@ -11,6 +11,7 @@ import {
   Lightbulb,
   LogOut,
   Server,
+  ShieldCheck,
   Users,
 } from 'lucide-vue-next'
 import { currentUser, logout } from '../../lib/auth'
@@ -38,6 +39,7 @@ const navGroups = [
     title: '内容与服务',
     items: [
       { name: 'admin-review', label: '审核管理', icon: ClipboardCheck },
+      { name: 'admin-skill-auth', label: 'Skill 白名单', icon: ShieldCheck },
       { name: 'admin-model-fallback', label: '模型兜底', icon: Server },
     ],
   },

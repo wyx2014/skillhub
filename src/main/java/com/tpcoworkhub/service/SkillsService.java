@@ -3,15 +3,18 @@ package com.tpcoworkhub.service;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.service.IService;
 import com.tpcoworkhub.auth.AuthUser;
+import com.tpcoworkhub.common.SkillAuthManifest;
 import com.tpcoworkhub.entity.SkillVersion;
 import com.tpcoworkhub.entity.SkillVersionFile;
 import com.tpcoworkhub.entity.Skills;
 import com.tpcoworkhub.security.ScanReport;
 import lombok.AllArgsConstructor;
 import lombok.Data;
+import lombok.NoArgsConstructor;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
+import java.util.Map;
 
 public interface SkillsService extends IService<Skills> {
 
@@ -55,6 +58,21 @@ public interface SkillsService extends IService<Skills> {
 
     /** Approves a skill for public listing after re-verifying admin role, scan risk, and public name/slug uniqueness. */
     void approveSkill(AuthUser user, String skillId, boolean acknowledgeRisk);
+
+    /** Approves a skill and, when {@code approveAuthGrant} is true, approves its latest version's pending hub-token grant. */
+    void approveSkill(AuthUser user, String skillId, boolean acknowledgeRisk, boolean approveAuthGrant);
+
+    /** Revokes a version's token auth grant and bumps the skill auth policy revision. Admin-only. */
+    AuthGrantRevokeResult revokeAuthGrant(AuthUser user, String versionId);
+
+    /** Builds a signed attestation string iff skill and version are active and approved with an auth manifest. */
+    String buildAuthAttestation(Skills skill, SkillVersion version);
+
+    /** Verifies a batch of installed skill versions (max 100) for desktop runtime trust decisions. */
+    Map<String, VerifyVersionResult> verifySkillAuthVersions(AuthUser user, List<VerifyVersionItem> versions);
+
+    /** Lists active skill versions that have approved or revoked auth grants for admin governance. */
+    List<AuthGrantVersionSummary> listAuthGrantVersions(AuthUser user);
 
     // ------------------------------------------------------------ 版本管理
 
@@ -173,5 +191,52 @@ public interface SkillsService extends IService<Skills> {
         private String sha256;
         private String contentType;
         private String content;
+    }
+
+    @Data
+    @AllArgsConstructor
+    class AuthGrantRevokeResult {
+        private String versionId;
+        private String skillId;
+        private String version;
+        private String authGrantStatus;
+        private String policyRevision;
+    }
+
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    class VerifyVersionItem {
+        private String versionId;
+        private String fingerprint;
+    }
+
+    @Data
+    @AllArgsConstructor
+    class VerifyVersionResult {
+        private boolean valid;
+        private String authGrantStatus;
+        private SkillAuthManifest authManifest;
+        private boolean fingerprintMatches;
+        private boolean skillApproved;
+        private String authAttestation;
+    }
+
+    @Data
+    @AllArgsConstructor
+    class AuthGrantVersionSummary {
+        private String versionId;
+        private String skillId;
+        private String slug;
+        private String skillName;
+        private String displayName;
+        private String ownerHandle;
+        private String version;
+        private String approvalStatus;
+        private String authGrantStatus;
+        private SkillAuthManifest authManifest;
+        private String authApprovedBy;
+        private Long authApprovedAt;
+        private Long createdAt;
     }
 }

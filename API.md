@@ -177,7 +177,7 @@ Content-Type: multipart/form-data
 
 - 根目录必须包含精确大写命名的 `SKILL.md`（不再接受仅上传小写 `skill.md` 或 `skills.md`；历史已入库记录的只读读取仍保留兼容）。
 - 根目录 `SKILL.md` 与 `toolbox.json` 若带有前导 UTF-8 BOM（`EF BB BF`），服务端会在入库前自动剥离并按剥离后的字节重新计算 `size`、`sha256` 与 `content`，保证库内内容、大小、哈希一致且直接兼容桌面端加载。
-- 服务端严格校验 `SKILL.md` 的 YAML frontmatter（与 TP Cowork / deepseek-harness 口径一致）：首行与结束分隔行均须精确为 `---`（不允许尾随空格或 `...`），正文为合法 YAML 键值对对象；必须包含匹配 `/^[a-z0-9]+(?:-[a-z0-9]+)*$/` 且长度不超过 64 的 `name` 以及非空 `description`；拒绝旧驼峰键 `disableModelInvocation`、`modelInvocable`、`userInvocable`，并校验 `disable-model-invocation`、`user-invocable` 为布尔值以及 `metadata` 为对象（若存在）。解析出的规范 `name` 作为 `skillName` 在列表与详情 DTO 中返回（历史无 `skillName` 记录在读取时仍回退到 `slug`）。
+- 服务端严格校验 `SKILL.md` 的 YAML frontmatter（与 TP Cowork / deepseek-harness 口径一致）：首行与结束分隔行均须精确为 `---`（不允许尾随空格或 `...`），正文为合法 YAML 键值对对象；必须包含匹配 `/^[a-z0-9]+(?:-[a-z0-9]+)*$/` 且长度不超过 64 的 `name` 以及非空 `description`；拒绝旧驼峰键 `disableModelInvocation`、`modelInvocable`、`userInvocable`，并校验 `disable-model-invocation`、`user-invocable` 为布尔值以及 `metadata` 为对象（若存在）。若 `metadata.auth` 非空，须为对象且满足 `mode: "hub-token"`、`targets` 为 1–20 个合法 `http://` 或 `https://` URL 前缀（禁止用户信息、查询参数、锚点与 `..`/`%2e`/`%2f`/`\`）、`inject` 为 `header`/`query`/`jsonBody` 的非空去重子集（默认 `["header"]`）、`reason` 最多 200 字符；规范化 JSON 写入 `skill_versions.auth_manifest_json`，新版本 `auth_grant_status` 置为 `pending`（不继承历史版本授权）。解析出的规范 `name` 作为 `skillName` 在列表与详情 DTO 中返回（历史无 `skillName` 记录在读取时仍回退到 `slug`）。
 - 服务端从 `SKILL.md` 正文剥离围栏代码块（```` ``` ```` / `~~~`）与行内代码（`` `...` ``）后，校验所有 `]((scripts|references|assets)/[^)\s]+)` 相对资源引用经安全 URL 解码后均存在于本次最终版本文件集合中。
 - 若最终版本文件集合包含 `toolbox.json`，服务端会校验其为合法 JSON 对象、`requiredFiles` 声明的路径全部存在，且 `checksums` 中每个路径的声明值与实际文件 SHA-256 完全一致。
 - 创建新的公开技能或审核通过公开上线时，服务端会校验公开库中是否已存在不同 `skillId` 的同 `slug` 或同 `skillName`（忽略大小写）技能；存在冲突时拒绝并返回明确提示，引导原作者或管理员在原技能下发布新版本。同一 `skillId` 下的版本迭代不受此拦截。
@@ -330,7 +330,48 @@ Authorization: Bearer <token>
 | query | `skills:getScanReport` | `versionId` |
 | mutation | `skills:rescanVersion` | `versionId` |
 | mutation | `admin:rescanAllVersions` | — |
-| mutation | `skills:approve` | `skillId`, `acknowledgeRisk?` |
+| mutation | `skills:approve` | `skillId`, `acknowledgeRisk?`, `approveAuthGrant?` |
+| mutation | `skills:revokeAuthGrant` | `versionId` |
+| query | `skills:listAuthVersions` | —（仅管理员） |
+
+## Skill 企业内网白名单与版本级 Token 授权
+
+`GET /tpcoworkapi/client-config`（正常 New API 模式与模型兜底模式均适用）新增可选增量字段 `skillAuth`，向桌面端下发当前启用的企业内网白名单及已撤销授权的版本列表（`Cache-Control: no-store`）：
+
+```json
+{
+  "skillAuth": {
+    "version": 1,
+    "revision": "1733550000000",
+    "targets": [
+      {
+        "id": "isp-main",
+        "label": "企业 ISP 网关",
+        "schemes": ["https"],
+        "hostPattern": "isp.tpasset.com",
+        "ports": [443],
+        "pathPrefixes": ["/"],
+        "inject": ["header", "query", "jsonBody"],
+        "tokenForms": ["bearer", "raw"],
+        "enabled": true
+      }
+    ],
+    "revokedVersionIds": ["ver-123"]
+  }
+}
+```
+
+每个版本对象（Convex `skills:getBySlug` `latestVersion`、`skills:listVersions`、`skills:listPendingReview` 及 REST `GET /tpcoworkapi/skills/{id}` / `GET /tpcoworkapi/skills/{id}/versions`）均透出 `authManifest`、`authGrantStatus`（`none` / `pending` / `approved` / `revoked`）、`authApprovedBy`、`authApprovedAt` 与 `authAttestation`（仅在版本 `authGrantStatus == "approved"` 且父技能 `approvalStatus == "approved"` 且均未删除时返回 HMAC-SHA256 签名背书）。`skills:listPendingReview` 同步返回 `previousApprovedAuthManifest` 与 `authManifestChanged`。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/tpcoworkapi/admin/skill-auth/policy` | 仅管理员（回库校验角色，`Cache-Control: no-store`）。返回 `{ code: 200, data: { version: 1, revision, targets, updatedBy, updatedAt } }` |
+| PUT | `/tpcoworkapi/admin/skill-auth/policy` | 仅管理员。请求体 `{ targets: [...] }`；严格校验规则 ID、主机匹配（禁止 `*` 与单级通配符；`http` 禁止通配符且仅允许回环、RFC1918 私网 IP 或 `TPCOWORKHUB_SKILL_AUTH_INSECURE_HOSTS` 显式主机）、端口、路径前缀（禁止 `..`/`%2e`/`%2f`/`\`/`?`/`#`）、`inject` 与 `tokenForms`，保存后推进 `revision` |
+| GET | `/tpcoworkapi/admin/skill-auth/versions` | 仅管理员。列出已批准或已撤销 Token 授权的活跃技能版本 |
+| POST | `/tpcoworkapi/admin/skill-auth/versions/{versionId}/revoke` | 仅管理员。将该版本 `auth_grant_status` 置为 `revoked` 并推进 `skill_auth_policy.revision` |
+| POST | `/tpcoworkapi/skill-auth/verify` | 已登录桌面端调用（`Cache-Control: no-store`）。请求体 `{ versions: [{ versionId, fingerprint }] }`（最多 100 项），返回 `{ code: 200, data: { results: { "<versionId>": { valid, authGrantStatus, authManifest, fingerprintMatches, skillApproved, authAttestation } } } }` |
+
+旧版元数据接口 `POST /tpcoworkapi/skills` 与 `PUT /tpcoworkapi/skills` 仅接受受控白名单元数据字段（`displayName` / `name`、`summary` / `description`、`category`、`tags`、`visibility`），忽略并禁止改写 `approvalStatus`、`featured`、`isBuiltin`、`safetyLevel`、`latestVersionId` 等受保护字段。
 
 ## 文件内容
 

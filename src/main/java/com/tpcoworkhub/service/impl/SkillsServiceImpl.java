@@ -5,6 +5,8 @@ import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.tpcoworkhub.auth.AuthUser;
+import com.tpcoworkhub.auth.TokenService;
+import com.tpcoworkhub.common.SkillAuthManifest;
 import com.tpcoworkhub.entity.SkillVersion;
 import com.tpcoworkhub.entity.SkillVersionFile;
 import com.tpcoworkhub.entity.Skills;
@@ -19,6 +21,7 @@ import com.tpcoworkhub.security.ScanReport;
 import com.tpcoworkhub.security.SecurityFinding;
 import com.tpcoworkhub.security.Severity;
 import com.tpcoworkhub.security.SkillSecurityScanner;
+import com.tpcoworkhub.service.SkillAuthPolicyService;
 import com.tpcoworkhub.service.SkillsService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -71,6 +74,12 @@ public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> impleme
 
     @Autowired
     private SkillSecurityScanner securityScanner;
+
+    @Autowired(required = false)
+    private TokenService tokenService;
+
+    @Autowired(required = false)
+    private SkillAuthPolicyService skillAuthPolicyService;
 
     /** Publishing is rejected when any finding is at or above this severity; "none" disables blocking. */
     @Value("${tpcoworkhub.security-scan.block-severity:critical}")
@@ -260,6 +269,9 @@ public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> impleme
             }
         }
 
+        SkillAuthManifest authManifest = frontmatter.getAuthManifest();
+        String authManifestJson = SkillAuthManifest.toCanonicalJson(authManifest);
+
         SkillVersion skillVersion = new SkillVersion();
         skillVersion.setSkillId(skill.getId());
         skillVersion.setVersion(version);
@@ -268,6 +280,11 @@ public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> impleme
         skillVersion.setReadmePath(readmePath);
         skillVersion.setCreatedBy(user.getId());
         skillVersion.setCreatedAt(now);
+        // Never inherit auth_grant_status from previous versions: every version with metadata.auth starts pending.
+        skillVersion.setAuthManifestJson(authManifestJson);
+        skillVersion.setAuthGrantStatus(authManifest != null ? "pending" : "none");
+        skillVersion.setAuthApprovedBy(null);
+        skillVersion.setAuthApprovedAt(null);
         applyScan(skillVersion, scan);
         skillVersionMapper.insert(skillVersion);
 
@@ -311,18 +328,27 @@ public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> impleme
         Skills skill = getOwnedSkill(user, id);
         resolveSkillName(skill);
         SkillVersion latest = skill.getLatestVersionId() == null ? null : skillVersionMapper.selectById(skill.getLatestVersionId());
+        if (latest != null) {
+            enrichVersionAuth(latest, skill);
+        }
         List<FileMeta> files = latest == null ? Collections.<FileMeta>emptyList() : fileMetas(latest.getId());
         return new SkillDetail(skill, latest, files);
     }
 
     @Override
     public List<SkillVersion> versions(AuthUser user, String skillId) {
-        getOwnedSkill(user, skillId);
+        Skills skill = getOwnedSkill(user, skillId);
         LambdaQueryWrapper<SkillVersion> query = new LambdaQueryWrapper<>();
         query.eq(SkillVersion::getSkillId, skillId)
                 .isNull(SkillVersion::getDeletedAt)
                 .orderByDesc(SkillVersion::getCreatedAt);
-        return skillVersionMapper.selectList(query);
+        List<SkillVersion> list = skillVersionMapper.selectList(query);
+        if (list != null) {
+            for (SkillVersion v : list) {
+                enrichVersionAuth(v, skill);
+            }
+        }
+        return list;
     }
 
     @Override
@@ -348,7 +374,7 @@ public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> impleme
             throw new SecurityException("技能不存在或已被删除");
         }
         boolean isOwner = user != null && user.getId().equals(skill.getOwnerUserId());
-        boolean isAdmin = user != null && "admin".equalsIgnoreCase(user.getRole());
+        boolean isAdmin = isCurrentAdmin(user);
         if (!isOwner && !isAdmin) {
             throw new SecurityException("仅作者本人和管理员有权限删除此技能");
         }
@@ -407,6 +433,12 @@ public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> impleme
     @Override
     @Transactional
     public void approveSkill(AuthUser user, String skillId, boolean acknowledgeRisk) {
+        approveSkill(user, skillId, acknowledgeRisk, false);
+    }
+
+    @Override
+    @Transactional
+    public void approveSkill(AuthUser user, String skillId, boolean acknowledgeRisk, boolean approveAuthGrant) {
         if (user == null) {
             throw new SecurityException("仅管理员可操作");
         }
@@ -423,23 +455,208 @@ public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> impleme
         if (skill == null || skill.getDeletedAt() != null) {
             throw new IllegalArgumentException("技能不存在");
         }
+        SkillVersion latest = null;
         if (skill.getLatestVersionId() != null) {
-            SkillVersion latest = ensureScanned(skill.getLatestVersionId());
+            latest = ensureScanned(skill.getLatestVersionId());
             if ("danger".equals(latest.getSafetyLevel()) && !acknowledgeRisk) {
                 throw new IllegalArgumentException("该技能当前版本存在高危安全问题，请查看扫描报告并确认风险后再通过审核");
+            }
+            if ("pending".equals(latest.getAuthGrantStatus()) && !approveAuthGrant) {
+                throw new IllegalArgumentException("该技能当前版本请求访问用户登录 Token，请核对目标地址并确认授予权限后再通过审核");
             }
         }
         String resolvedSkillName = resolveSkillName(skill);
         if ("public".equalsIgnoreCase(skill.getVisibility())) {
             assertNoPublicSkillConflict(skill.getId(), skill.getSlug(), resolvedSkillName, true);
         }
+        long now = System.currentTimeMillis();
         if (resolvedSkillName != null) {
             skill.setSkillName(resolvedSkillName);
         }
         skill.setApprovalStatus("approved");
         skill.setRejectionReason("");
-        skill.setUpdatedAt(System.currentTimeMillis());
+        skill.setUpdatedAt(now);
         updateById(skill);
+
+        if (latest != null && "pending".equals(latest.getAuthGrantStatus()) && approveAuthGrant) {
+            SkillVersion authUpdate = new SkillVersion();
+            authUpdate.setId(latest.getId());
+            authUpdate.setAuthGrantStatus("approved");
+            authUpdate.setAuthApprovedBy(reviewer.getId());
+            authUpdate.setAuthApprovedAt(now);
+            skillVersionMapper.updateById(authUpdate);
+            latest.setAuthGrantStatus("approved");
+            latest.setAuthApprovedBy(reviewer.getId());
+            latest.setAuthApprovedAt(now);
+        }
+    }
+
+    @Override
+    @Transactional
+    public AuthGrantRevokeResult revokeAuthGrant(AuthUser user, String versionId) {
+        Users reviewer = requireCurrentAdmin(user);
+        SkillVersion version = requireActiveVersion(versionId);
+        Skills skill = getOne(new LambdaQueryWrapper<Skills>()
+                .eq(Skills::getId, version.getSkillId())
+                .last("FOR UPDATE"), false);
+        if (skill == null || skill.getDeletedAt() != null) {
+            throw new IllegalArgumentException("技能不存在或已被删除");
+        }
+        SkillVersion update = new SkillVersion();
+        update.setId(version.getId());
+        update.setAuthGrantStatus("revoked");
+        skillVersionMapper.updateById(update);
+        version.setAuthGrantStatus("revoked");
+
+        String policyRevision = skillAuthPolicyService == null
+                ? null
+                : skillAuthPolicyService.bumpRevision(reviewer.getId());
+        return new AuthGrantRevokeResult(
+                version.getId(),
+                version.getSkillId(),
+                version.getVersion(),
+                "revoked",
+                policyRevision
+        );
+    }
+
+    @Override
+    public String buildAuthAttestation(Skills skill, SkillVersion version) {
+        if (tokenService == null || skill == null || version == null) {
+            return null;
+        }
+        if (skill.getDeletedAt() != null || !"approved".equals(skill.getApprovalStatus())) {
+            return null;
+        }
+        if (version.getDeletedAt() != null || !"approved".equals(version.getAuthGrantStatus())) {
+            return null;
+        }
+        String manifestJson = trimToNull(version.getAuthManifestJson());
+        String fp = trimToNull(version.getFingerprint());
+        if (manifestJson == null || fp == null) {
+            return null;
+        }
+        String skillName = resolveSkillName(skill);
+        if (skillName == null) {
+            skillName = defaultString(skill.getSlug(), skill.getId());
+        }
+        long approvedAt = version.getAuthApprovedAt() == null ? 0L : version.getAuthApprovedAt().longValue();
+        return tokenService.issueSkillAuthAttestation(
+                skill.getId(),
+                skillName,
+                version.getId(),
+                fp,
+                manifestJson,
+                approvedAt
+        );
+    }
+
+    @Override
+    public Map<String, VerifyVersionResult> verifySkillAuthVersions(AuthUser user, List<VerifyVersionItem> items) {
+        if (user == null || trimToNull(user.getId()) == null) {
+            throw new SecurityException("请先登录");
+        }
+        Users dbUser = usersMapper == null ? null : usersMapper.selectById(user.getId());
+        if (dbUser == null) {
+            throw new SecurityException("当前账号不存在，请重新登录");
+        }
+        if (items == null) {
+            throw new IllegalArgumentException("versions 不能为空");
+        }
+        if (items.size() > 100) {
+            throw new IllegalArgumentException("单次最多校验 100 个版本");
+        }
+        boolean callerIsAdmin = "admin".equalsIgnoreCase(dbUser.getRole());
+        Map<String, VerifyVersionResult> results = new LinkedHashMap<>();
+        for (VerifyVersionItem item : items) {
+            String versionId = item == null ? null : trimToNull(item.getVersionId());
+            if (versionId == null) {
+                throw new IllegalArgumentException("versionId is required");
+            }
+            String expectedFp = item.getFingerprint() == null ? null : trimToNull(item.getFingerprint());
+            SkillVersion version = skillVersionMapper.selectById(versionId);
+            if (version == null || version.getDeletedAt() != null) {
+                results.put(versionId, new VerifyVersionResult(false, "none", null, false, false, null));
+                continue;
+            }
+            Skills skill = getById(version.getSkillId());
+            boolean isOwner = skill != null && dbUser.getId().equals(skill.getOwnerUserId());
+            boolean visible = skill != null && skill.getDeletedAt() == null
+                    && (callerIsAdmin || isOwner
+                    || ("public".equals(skill.getVisibility()) && "approved".equals(skill.getApprovalStatus())));
+            if (!visible) {
+                results.put(versionId, new VerifyVersionResult(false, "none", null, false, false, null));
+                continue;
+            }
+            boolean skillApproved = "approved".equals(skill.getApprovalStatus());
+            String grantStatus = normalizeAuthGrantStatus(version.getAuthGrantStatus());
+            SkillAuthManifest manifest = SkillAuthManifest.fromJsonOrNull(version.getAuthManifestJson());
+            boolean fingerprintMatches = expectedFp != null && expectedFp.equals(version.getFingerprint());
+            boolean valid = skillApproved && "approved".equals(grantStatus) && fingerprintMatches && manifest != null;
+            String attestation = valid ? buildAuthAttestation(skill, version) : null;
+            results.put(versionId, new VerifyVersionResult(
+                    valid,
+                    grantStatus,
+                    manifest,
+                    fingerprintMatches,
+                    skillApproved,
+                    attestation
+            ));
+        }
+        return results;
+    }
+
+    @Override
+    public List<AuthGrantVersionSummary> listAuthGrantVersions(AuthUser user) {
+        requireCurrentAdmin(user);
+        List<SkillVersion> versions = skillVersionMapper.selectList(
+                new LambdaQueryWrapper<SkillVersion>()
+                        .isNull(SkillVersion::getDeletedAt)
+                        .in(SkillVersion::getAuthGrantStatus, Arrays.asList("approved", "revoked"))
+                        .orderByDesc(SkillVersion::getAuthApprovedAt)
+                        .orderByDesc(SkillVersion::getCreatedAt));
+        if (versions == null || versions.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<AuthGrantVersionSummary> summaries = new ArrayList<>();
+        for (SkillVersion v : versions) {
+            Skills skill = getById(v.getSkillId());
+            if (skill == null || skill.getDeletedAt() != null) {
+                continue;
+            }
+            summaries.add(new AuthGrantVersionSummary(
+                    v.getId(),
+                    skill.getId(),
+                    skill.getSlug(),
+                    resolveSkillName(skill),
+                    skill.getDisplayName(),
+                    resolveOwnerHandle(skill.getOwnerUserId()),
+                    v.getVersion(),
+                    skill.getApprovalStatus(),
+                    normalizeAuthGrantStatus(v.getAuthGrantStatus()),
+                    SkillAuthManifest.fromJsonOrNull(v.getAuthManifestJson()),
+                    v.getAuthApprovedBy(),
+                    v.getAuthApprovedAt(),
+                    v.getCreatedAt()
+            ));
+        }
+        return summaries;
+    }
+
+    private void enrichVersionAuth(SkillVersion version, Skills skill) {
+        if (version == null) {
+            return;
+        }
+        version.setAuthManifest(SkillAuthManifest.fromJsonOrNull(version.getAuthManifestJson()));
+        version.setAuthGrantStatus(normalizeAuthGrantStatus(version.getAuthGrantStatus()));
+        version.setAuthAttestation(buildAuthAttestation(skill, version));
+    }
+
+    public static String normalizeAuthGrantStatus(String status) {
+        if (status == null || status.trim().isEmpty()) {
+            return "none";
+        }
+        return status.trim();
     }
 
     // ------------------------------------------------------------ 版本管理
@@ -525,7 +742,7 @@ public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> impleme
 
     @Override
     public int rescanAll(AuthUser user) {
-        if (!isAdmin(user)) {
+        if (!isCurrentAdmin(user)) {
             throw new SecurityException("仅管理员可操作");
         }
         List<SkillVersion> all = skillVersionMapper.selectList(new LambdaQueryWrapper<SkillVersion>()
@@ -640,8 +857,8 @@ public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> impleme
         } else if (trimToNull(skill.getSlug()) != null) {
             skill.setSkillName(trimToNull(skill.getSlug()));
         }
-        // 公开内容发生变化：作者操作需重新审核，管理员操作保留原审核状态。
-        if (!isAdmin(user)) {
+        // 公开内容发生变化：作者操作需重新审核，管理员操作保留原审核状态（回库校验当前角色）。
+        if (!isCurrentAdmin(user)) {
             skill.setApprovalStatus("pending");
             skill.setRejectionReason("");
         }
@@ -692,13 +909,28 @@ public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> impleme
             throw new IllegalArgumentException("技能不存在或已被删除");
         }
         boolean isOwner = user != null && user.getId().equals(skill.getOwnerUserId());
-        if (!isOwner && !isAdmin(user)) {
+        if (!isOwner && !isCurrentAdmin(user)) {
             throw new SecurityException("仅作者本人和管理员可以管理版本");
         }
     }
 
-    private static boolean isAdmin(AuthUser user) {
-        return user != null && "admin".equalsIgnoreCase(user.getRole());
+    private Users requireCurrentAdmin(AuthUser user) {
+        if (user == null || trimToNull(user.getId()) == null || usersMapper == null) {
+            throw new SecurityException("仅管理员可操作");
+        }
+        Users current = usersMapper.selectById(user.getId());
+        if (current == null || !"admin".equalsIgnoreCase(current.getRole())) {
+            throw new SecurityException("仅管理员可操作");
+        }
+        return current;
+    }
+
+    private boolean isCurrentAdmin(AuthUser user) {
+        if (user == null || trimToNull(user.getId()) == null || usersMapper == null) {
+            return false;
+        }
+        Users current = usersMapper.selectById(user.getId());
+        return current != null && "admin".equalsIgnoreCase(current.getRole());
     }
 
     private static long nullToZero(Long value) {
@@ -717,7 +949,7 @@ public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> impleme
             throw new SecurityException("无权访问该技能");
         }
         boolean isOwner = user != null && user.getId().equals(skill.getOwnerUserId());
-        boolean isAdmin = user != null && "admin".equalsIgnoreCase(user.getRole());
+        boolean isAdmin = isCurrentAdmin(user);
         if (isOwner || isAdmin || ("public".equals(skill.getVisibility()) && "approved".equals(skill.getApprovalStatus()))) {
             return skill;
         }

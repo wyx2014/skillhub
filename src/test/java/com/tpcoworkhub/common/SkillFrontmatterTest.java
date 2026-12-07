@@ -112,4 +112,67 @@ class SkillFrontmatterTest {
         assertThrows(IllegalArgumentException.class, () -> SkillFrontmatter.parseAndValidate(
                 "---\nname: bad-meta\ndescription: ok\nmetadata: not-a-map\n---\n"));
     }
+
+    @Test
+    void parseAndValidateNormalizesMetadataAuthAndRejectsInvalidDeclarations() {
+        SkillFrontmatter.ParsedFrontmatter parsed = SkillFrontmatter.parseAndValidate(
+                "---\n"
+                        + "name: oa-leave-query\n"
+                        + "description: Query OA leave records\n"
+                        + "metadata:\n"
+                        + "  auth:\n"
+                        + "    mode: hub-token\n"
+                        + "    targets:\n"
+                        + "      - https://ISP.tpasset.com/api/oa/\n"
+                        + "      - http://127.0.0.1:8080\n"
+                        + "    inject:\n"
+                        + "      - header\n"
+                        + "      - jsonBody\n"
+                        + "    reason: \"  调用企业 OA 接口查询本人待办与请假单  \"\n"
+                        + "---\n# Body");
+        SkillAuthManifest manifest = parsed.getAuthManifest();
+        assertNotNull(manifest);
+        assertEquals("hub-token", manifest.getMode());
+        assertEquals(java.util.Arrays.asList("https://isp.tpasset.com/api/oa/", "http://127.0.0.1:8080/"),
+                manifest.getTargets());
+        assertEquals(java.util.Arrays.asList("header", "jsonBody"), manifest.getInject());
+        assertEquals("调用企业 OA 接口查询本人待办与请假单", manifest.getReason());
+
+        SkillFrontmatter.ParsedFrontmatter defaultInject = SkillFrontmatter.parseAndValidate(
+                "---\nname: minimal-auth\ndescription: ok\nmetadata:\n  auth:\n    mode: hub-token\n    targets:\n      - https://isp.tpasset.com/\n---\nBody");
+        assertNotNull(defaultInject.getAuthManifest());
+        assertEquals(java.util.Collections.singletonList("header"), defaultInject.getAuthManifest().getInject());
+        assertNull(defaultInject.getAuthManifest().getReason());
+
+        SkillFrontmatter.ParsedFrontmatter nullAuth = SkillFrontmatter.parseAndValidate(
+                "---\nname: no-auth\ndescription: ok\nmetadata:\n  auth: null\n---\nBody");
+        assertNull(nullAuth.getAuthManifest());
+
+        assertThrows(IllegalArgumentException.class, () -> SkillFrontmatter.parseAndValidate(
+                "---\nname: bad-auth-type\ndescription: ok\nmetadata:\n  auth: hub-token\n---\n"));
+        assertThrows(IllegalArgumentException.class, () -> SkillFrontmatter.parseAndValidate(
+                "---\nname: bad-mode\ndescription: ok\nmetadata:\n  auth:\n    mode: static-key\n    targets:\n      - https://isp.tpasset.com/\n---\n"));
+        assertThrows(IllegalArgumentException.class, () -> SkillFrontmatter.parseAndValidate(
+                "---\nname: empty-targets\ndescription: ok\nmetadata:\n  auth:\n    mode: hub-token\n    targets: []\n---\n"));
+        assertThrows(IllegalArgumentException.class, () -> SkillFrontmatter.parseAndValidate(
+                "---\nname: bad-scheme\ndescription: ok\nmetadata:\n  auth:\n    mode: hub-token\n    targets:\n      - ftp://isp.tpasset.com/\n---\n"));
+        assertThrows(IllegalArgumentException.class, () -> SkillFrontmatter.parseAndValidate(
+                "---\nname: userinfo-target\ndescription: ok\nmetadata:\n  auth:\n    mode: hub-token\n    targets:\n      - https://user:pass@isp.tpasset.com/\n---\n"));
+        assertThrows(IllegalArgumentException.class, () -> SkillFrontmatter.parseAndValidate(
+                "---\nname: query-target\ndescription: ok\nmetadata:\n  auth:\n    mode: hub-token\n    targets:\n      - https://isp.tpasset.com/api?foo=1\n---\n"));
+        assertThrows(IllegalArgumentException.class, () -> SkillFrontmatter.parseAndValidate(
+                "---\nname: hash-target\ndescription: ok\nmetadata:\n  auth:\n    mode: hub-token\n    targets:\n      - https://isp.tpasset.com/api#frag\n---\n"));
+        assertThrows(IllegalArgumentException.class, () -> SkillFrontmatter.parseAndValidate(
+                "---\nname: traversal-target\ndescription: ok\nmetadata:\n  auth:\n    mode: hub-token\n    targets:\n      - https://isp.tpasset.com/api/../secret\n---\n"));
+        assertThrows(IllegalArgumentException.class, () -> SkillFrontmatter.parseAndValidate(
+                "---\nname: pct-traversal\ndescription: ok\nmetadata:\n  auth:\n    mode: hub-token\n    targets:\n      - https://isp.tpasset.com/api/%2e%2e/secret\n---\n"));
+        assertThrows(IllegalArgumentException.class, () -> SkillFrontmatter.parseAndValidate(
+                "---\nname: bad-inject\ndescription: ok\nmetadata:\n  auth:\n    mode: hub-token\n    targets:\n      - https://isp.tpasset.com/\n    inject:\n      - cookie\n---\n"));
+        assertThrows(IllegalArgumentException.class, () -> SkillFrontmatter.parseAndValidate(
+                "---\nname: dup-inject\ndescription: ok\nmetadata:\n  auth:\n    mode: hub-token\n    targets:\n      - https://isp.tpasset.com/\n    inject:\n      - header\n      - header\n---\n"));
+        StringBuilder longReason = new StringBuilder();
+        for (int i = 0; i < 201; i++) longReason.append('x');
+        assertThrows(IllegalArgumentException.class, () -> SkillFrontmatter.parseAndValidate(
+                "---\nname: long-reason\ndescription: ok\nmetadata:\n  auth:\n    mode: hub-token\n    targets:\n      - https://isp.tpasset.com/\n    reason: " + longReason + "\n---\n"));
+    }
 }

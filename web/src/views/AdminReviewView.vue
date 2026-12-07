@@ -114,6 +114,16 @@
                 <h3 class="review-name">{{ item.skill.displayName || item.skill.slug }}</h3>
                 <code class="review-slug">{{ item.ownerHandle }}/{{ item.skill.slug }}</code>
                 <span v-if="item.skill.version" class="adm-badge">v{{ item.skill.version }}</span>
+                <span v-if="item.latestVersion?.authManifest" class="adm-badge adm-badge-warn">
+                  <KeyRound :size="12" />
+                  {{ t('请求登录 Token') }}
+                </span>
+                <span
+                  v-if="item.latestVersion?.authManifest && item.authManifestChanged && item.previousApprovedAuthManifest"
+                  class="adm-badge adm-badge-danger"
+                >
+                  {{ t('权限范围已变更') }}
+                </span>
                 <router-link
                   :to="{ name: 'skill-detail', params: { owner: item.ownerHandle, slug: item.skill.slug } }"
                   target="_blank"
@@ -123,6 +133,54 @@
               </div>
 
               <p class="review-summary">{{ cleanSummary(item.skill.summary) }}</p>
+
+              <div v-if="item.latestVersion?.authManifest" class="review-auth-box">
+                <div class="review-auth-head">
+                  <span class="review-auth-title">
+                    <KeyRound :size="13" />
+                    {{ t('登录 Token 权限声明') }}
+                  </span>
+                  <code class="review-auth-mode">{{ item.latestVersion.authManifest.mode }}</code>
+                  <span v-if="item.previousApprovedAuthManifest && !item.authManifestChanged" class="adm-badge">
+                    {{ t('与上一已批准版本声明一致') }}
+                  </span>
+                </div>
+                <div class="review-auth-row">
+                  <span class="review-auth-label">{{ t('目标地址') }}</span>
+                  <div class="review-auth-chips">
+                    <code v-for="target in item.latestVersion.authManifest.targets" :key="target" class="review-auth-chip">
+                      {{ target }}
+                    </code>
+                  </div>
+                </div>
+                <div class="review-auth-row">
+                  <span class="review-auth-label">{{ t('注入方式') }}</span>
+                  <div class="review-auth-chips">
+                    <span v-for="mode in item.latestVersion.authManifest.inject" :key="mode" class="review-auth-chip accent">
+                      {{ mode }}
+                    </span>
+                  </div>
+                </div>
+                <div v-if="item.latestVersion.authManifest.reason" class="review-auth-row">
+                  <span class="review-auth-label">{{ t('用途说明') }}</span>
+                  <span class="review-auth-reason">{{ item.latestVersion.authManifest.reason }}</span>
+                </div>
+                <div
+                  v-if="item.previousApprovedAuthManifest && item.authManifestChanged"
+                  class="review-auth-diff"
+                >
+                  <span>{{ t('上一已批准版本目标地址') }}</span>
+                  <div class="review-auth-chips">
+                    <code v-for="target in item.previousApprovedAuthManifest.targets" :key="target" class="review-auth-chip">
+                      {{ target }}
+                    </code>
+                  </div>
+                </div>
+                <label v-if="requiresAuthGrantApproval(item)" class="review-auth-confirm">
+                  <input v-model="authGrantConfirmed[item.skill._id]" type="checkbox" />
+                  <span>{{ t('我已核对目标地址与注入方式，确认授予此版本登录 Token 访问权限') }}</span>
+                </label>
+              </div>
 
               <div v-if="skillTags(item.skill).length" class="review-tags">
                 <span v-for="tag in skillTags(item.skill)" :key="tag" class="review-tag">{{ tag }}</span>
@@ -142,8 +200,8 @@
               <button
                 type="button"
                 class="adm-btn adm-btn-sm adm-btn-success"
-                :title="t('通过后将立即对外公开')"
-                :disabled="loading || processingId !== null"
+                :title="requiresAuthGrantApproval(item) && !authGrantConfirmed[item.skill._id] ? t('请先勾选确认授予登录 Token 权限') : t('通过后将立即对外公开')"
+                :disabled="loading || processingId !== null || (requiresAuthGrantApproval(item) && !authGrantConfirmed[item.skill._id])"
                 @click="approve(item)"
               >
                 <Check :size="14" />
@@ -161,6 +219,71 @@
             </div>
           </article>
         </transition-group>
+      </div>
+
+      <!-- Approved & Revoked Token Auth Grants -->
+      <div class="adm-card">
+        <div class="adm-card-head">
+          <div>
+            <h2 class="adm-card-title">{{ t('版本登录 Token 授权记录') }}</h2>
+            <p class="adm-card-subtitle">{{ t('已批准或已撤销的版本级 Token 访问授权；撤销后客户端将在下次同步时立即停止自动放行。') }}</p>
+          </div>
+          <span class="adm-badge">{{ authVersions.length }}</span>
+        </div>
+
+        <div v-if="authVersions.length === 0" class="adm-empty">
+          <span class="adm-empty-icon"><KeyRound :size="20" /></span>
+          <p>{{ t('暂无已授权的 Token 版本') }}</p>
+        </div>
+
+        <div v-else class="review-list">
+          <article v-for="grant in authVersions" :key="grant.versionId" class="review-row">
+            <div class="review-info">
+              <div class="review-title-row">
+                <h3 class="review-name">{{ grant.displayName || grant.slug }}</h3>
+                <code class="review-slug">{{ grant.ownerHandle }}/{{ grant.slug }}</code>
+                <span class="adm-badge">v{{ grant.version }}</span>
+                <span
+                  class="adm-badge"
+                  :class="grant.authGrantStatus === 'approved' ? 'adm-badge-success' : 'adm-badge-danger'"
+                >
+                  {{ t(grant.authGrantStatus === 'approved' ? 'Token 已授权' : 'Token 已撤销') }}
+                </span>
+              </div>
+              <div v-if="grant.authManifest" class="review-auth-chips">
+                <code v-for="target in grant.authManifest.targets" :key="target" class="review-auth-chip">
+                  {{ target }}
+                </code>
+                <span v-for="mode in grant.authManifest.inject" :key="mode" class="review-auth-chip accent">
+                  {{ mode }}
+                </span>
+              </div>
+              <div class="review-meta-row">
+                <span v-if="grant.authApprovedAt">{{ t('授权时间') }} · {{ formatDate(grant.authApprovedAt) }}</span>
+              </div>
+            </div>
+            <div class="review-actions">
+              <router-link
+                :to="{ name: 'skill-detail', params: { owner: grant.ownerHandle, slug: grant.slug } }"
+                target="_blank"
+                class="adm-btn adm-btn-sm"
+              >
+                <ExternalLink :size="13" />
+                <span>{{ t('查看') }}</span>
+              </router-link>
+              <button
+                v-if="grant.authGrantStatus === 'approved'"
+                type="button"
+                class="adm-btn adm-btn-sm adm-btn-danger-soft"
+                :disabled="revokingVersionId !== null"
+                @click="revokeAuthGrant(grant)"
+              >
+                <ShieldOff :size="13" />
+                <span>{{ t(revokingVersionId === grant.versionId ? '撤销中…' : '撤销 Token 授权') }}</span>
+              </button>
+            </div>
+          </article>
+        </div>
       </div>
     </template>
 
@@ -217,7 +340,9 @@ import {
   CheckCircle2,
   Clock,
   ExternalLink,
+  KeyRound,
   RefreshCw,
+  ShieldOff,
   User,
   X,
   XCircle,
@@ -225,7 +350,18 @@ import {
 import { formatRelativeTime, t } from '../lib/i18n'
 import { ref, computed, nextTick, watch } from 'vue'
 import { currentUser } from '../lib/auth'
-import { api, cleanSummary, safetyBadgeClass, safetyLabel, skillTags, type SafetyLevel } from '../lib/api'
+import {
+  api,
+  cleanSummary,
+  formatDate,
+  safetyBadgeClass,
+  safetyLabel,
+  skillTags,
+  type AuthGrantVersionSummary,
+  type SafetyLevel,
+  type SkillVersion,
+} from '../lib/api'
+import type { SkillAuthManifest } from '../lib/skill-auth'
 
 interface SkillItem {
   skill: {
@@ -241,11 +377,17 @@ interface SkillItem {
     safetyLevel?: SafetyLevel | null
     safetyScore?: number | null
   }
+  latestVersion?: SkillVersion
+  previousApprovedAuthManifest?: SkillAuthManifest | null
+  authManifestChanged?: boolean
   ownerHandle: string
   owner?: { _id: string; username: string }
 }
 
 const pendingList = ref<SkillItem[]>([])
+const authVersions = ref<AuthGrantVersionSummary[]>([])
+const authGrantConfirmed = ref<Record<string, boolean>>({})
+const revokingVersionId = ref<string | null>(null)
 const rejectReason = ref<HTMLTextAreaElement | null>(null)
 const loading = ref(false)
 const error = ref('')
@@ -262,14 +404,24 @@ const rejectDialog = ref<{
 
 const isAdmin = computed(() => currentUser.value?.role === 'admin')
 
+const requiresAuthGrantApproval = (item: SkillItem) =>
+  item.latestVersion?.authGrantStatus === 'pending' || !!item.latestVersion?.authManifest
+
 const loadList = async () => {
   if (!isAdmin.value) return
   const request = ++listRequest
   loading.value = true
   error.value = ''
   try {
-    const items = await api<SkillItem[]>('query', 'skills:listPendingReview')
-    if (request === listRequest) pendingList.value = items
+    const [items, grants] = await Promise.all([
+      api<SkillItem[]>('query', 'skills:listPendingReview'),
+      api<AuthGrantVersionSummary[]>('query', 'skills:listAuthVersions').catch(() => [] as AuthGrantVersionSummary[]),
+    ])
+    if (request === listRequest) {
+      pendingList.value = items
+      authVersions.value = grants
+      authGrantConfirmed.value = {}
+    }
   } catch (err) {
     if (request === listRequest) {
       error.value = err instanceof Error ? err.message : '加载审核列表失败，请重试。'
@@ -281,6 +433,11 @@ const loadList = async () => {
 
 const review = async (item: SkillItem, approved: boolean, reason = '') => {
   if (!isAdmin.value || processingId.value !== null) return
+  const needsAuthGrant = approved && requiresAuthGrantApproval(item)
+  if (needsAuthGrant && !authGrantConfirmed.value[item.skill._id]) {
+    error.value = '该技能当前版本请求访问用户登录 Token，请核对目标地址并确认授予权限后再通过审核'
+    return
+  }
   // The server refuses to approve high-risk skills unless the reviewer explicitly accepts the risk.
   const acknowledgeRisk = approved && item.skill.safetyLevel === 'danger'
   if (acknowledgeRisk && !window.confirm(t('该技能当前版本的安全扫描结果为高风险。确认已查看扫描报告，仍要通过审核？'))) return
@@ -290,12 +447,19 @@ const review = async (item: SkillItem, approved: boolean, reason = '') => {
   try {
     await api('mutation', approved ? 'skills:approve' : 'skills:reject', {
       skillId: item.skill._id,
-      ...(approved ? { acknowledgeRisk } : { reason }),
+      ...(approved ? { acknowledgeRisk, approveAuthGrant: needsAuthGrant } : { reason }),
     })
     if (!isAdmin.value || reviewer !== currentUser.value?._id) return
     pendingList.value = pendingList.value.filter(i => i.skill._id !== item.skill._id)
-    if (approved) approvedCount.value++
-    else {
+    delete authGrantConfirmed.value[item.skill._id]
+    if (approved) {
+      approvedCount.value++
+      if (needsAuthGrant) {
+        authVersions.value = await api<AuthGrantVersionSummary[]>('query', 'skills:listAuthVersions').catch(
+          () => authVersions.value,
+        )
+      }
+    } else {
       rejectedCount.value++
       closeRejectDialog()
     }
@@ -305,6 +469,21 @@ const review = async (item: SkillItem, approved: boolean, reason = '') => {
     }
   } finally {
     if (reviewer === currentUser.value?._id) processingId.value = null
+  }
+}
+
+const revokeAuthGrant = async (grant: AuthGrantVersionSummary) => {
+  if (!isAdmin.value || revokingVersionId.value !== null) return
+  if (!window.confirm(t('撤销后，该版本的 Token 自动放行背书将失效。确定撤销？'))) return
+  revokingVersionId.value = grant.versionId
+  error.value = ''
+  try {
+    await api('mutation', 'skills:revokeAuthGrant', { versionId: grant.versionId })
+    grant.authGrantStatus = 'revoked'
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : '撤销 Token 授权失败，请重试。'
+  } finally {
+    revokingVersionId.value = null
   }
 }
 
@@ -329,6 +508,9 @@ const timeAgo = formatRelativeTime
 watch(() => `${currentUser.value?._id || ''}:${currentUser.value?.role || ''}`, () => {
   ++listRequest
   pendingList.value = []
+  authVersions.value = []
+  authGrantConfirmed.value = {}
+  revokingVersionId.value = null
   loading.value = false
   processingId.value = null
   approvedCount.value = 0
@@ -449,6 +631,103 @@ watch(() => `${currentUser.value?._id || ''}:${currentUser.value?.role || ''}`, 
   background: var(--adm-primary-soft);
   color: var(--adm-primary-hover);
   font-weight: 540;
+}
+
+.review-auth-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--adm-warn-border);
+  background: var(--adm-warn-bg);
+}
+
+.review-auth-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.review-auth-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 660;
+  color: var(--adm-warn-fg);
+}
+
+.review-auth-mode {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.72);
+  color: var(--adm-ink);
+}
+
+.review-auth-row {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  font-size: 12.5px;
+}
+
+.review-auth-label {
+  color: var(--adm-ink-3);
+  min-width: 56px;
+}
+
+.review-auth-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.review-auth-chip {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.85);
+  border: 1px solid var(--adm-border);
+  color: var(--adm-ink);
+}
+
+.review-auth-chip.accent {
+  background: var(--adm-primary-soft);
+  border-color: var(--adm-primary-border);
+  color: var(--adm-primary-hover);
+}
+
+.review-auth-reason {
+  color: var(--adm-ink);
+  line-height: 1.45;
+}
+
+.review-auth-diff {
+  padding-top: 6px;
+  border-top: 1px dashed var(--adm-warn-border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--adm-ink-2);
+}
+
+.review-auth-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--adm-warn-border);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--adm-ink);
+  cursor: pointer;
 }
 
 .review-actions {

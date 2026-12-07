@@ -55,6 +55,12 @@ public class DatabaseMigration implements CommandLineRunner {
         ensureColumn("skill_versions", "safety_report", "MEDIUMTEXT");
         ensureColumn("skill_versions", "scanner_version", "VARCHAR(32)");
         ensureColumn("skill_versions", "scanned_at", "BIGINT");
+        // 版本级 Token 授权与声明
+        ensureColumn("skill_versions", "auth_manifest_json", "TEXT NULL");
+        ensureColumn("skill_versions", "auth_grant_status", "VARCHAR(16) NOT NULL DEFAULT 'none'");
+        ensureColumn("skill_versions", "auth_approved_by", "VARCHAR(64) NULL");
+        ensureColumn("skill_versions", "auth_approved_at", "BIGINT NULL");
+        ensureIndex("skill_versions", "idx_skill_versions_auth_grant_status", "`auth_grant_status`");
         jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS `skill_version_files` (" +
                 "`id` VARCHAR(64) PRIMARY KEY," +
                 "`version_id` VARCHAR(64) NOT NULL," +
@@ -158,6 +164,13 @@ public class DatabaseMigration implements CommandLineRunner {
                 "`updated_at` BIGINT NOT NULL," +
                 "UNIQUE KEY `uk_cowork_sessions_user_device` (`user_id`, `device_id`)," +
                 "KEY `idx_cowork_sessions_last_seen` (`last_seen_at`)" +
+                ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+        jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS `skill_auth_policy` (" +
+                "`id` BIGINT PRIMARY KEY," +
+                "`policy_json` MEDIUMTEXT NOT NULL," +
+                "`revision` VARCHAR(64) NOT NULL," +
+                "`updated_by` VARCHAR(64) NULL," +
+                "`updated_at` BIGINT NOT NULL" +
                 ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
     }
 

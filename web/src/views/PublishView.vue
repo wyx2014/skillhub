@@ -116,6 +116,16 @@
                   })
                 }}</span>
               </div>
+              <div v-if="detectedAuthManifest && !checkingFiles && !preflightErrors.length" class="notice upload-notice">
+                <Info :size="15" />
+                <div>
+                  <strong>{{ t('检测到登录 Token 权限声明（hub-token）') }}</strong>
+                  <p>{{ t('目标地址：{targets}', { targets: detectedAuthManifest.targets.join(', ') }) }}</p>
+                  <p>{{ t('注入方式：{inject}', { inject: detectedAuthManifest.inject.join(', ') }) }}</p>
+                  <p v-if="detectedAuthManifest.reason">{{ detectedAuthManifest.reason }}</p>
+                  <p>{{ t('每个包含鉴权声明的新版本均需管理员在审核时单独确认授权。') }}</p>
+                </div>
+              </div>
               <div
                 v-if="files.length && !checkingFiles && preflightErrors.length"
                 class="notice error upload-notice preflight-errors"
@@ -382,6 +392,7 @@ const preflight = computed(() =>
 )
 const preflightErrors = computed(() => preflight.value.errors)
 const bomNoticePaths = computed(() => preflight.value.bomNoticePaths)
+const detectedAuthManifest = computed(() => preflight.value.authManifest)
 const exactSkillMd = computed(() => files.value.find((entry) => entry.path === 'SKILL.md'))
 const hasSkillMd = computed(() => preflight.value.hasSkillMd)
 const totalSize = computed(() => files.value.reduce((sum, entry) => sum + entry.file.size, 0))

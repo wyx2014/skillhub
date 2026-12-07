@@ -31,7 +31,8 @@ public class WebConfig implements WebMvcConfigurer {
                         "/tpcoworkapi/feedback/issues", "/tpcoworkapi/feedback/issues/**",
                         "/tpcoworkapi/feedback/feature-requests", "/tpcoworkapi/admin/feedback",
                         "/tpcoworkapi/admin/feedback/**", "/tpcoworkapi/admin/online-users",
-                        "/tpcoworkapi/admin/online-users/**");
+                        "/tpcoworkapi/admin/online-users/**", "/tpcoworkapi/admin/skill-auth/**",
+                        "/tpcoworkapi/skill-auth/**");
     }
 
     @Override
