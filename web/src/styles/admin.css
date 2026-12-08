@@ -117,6 +117,11 @@
   cursor: not-allowed;
 }
 
+.adm-btn > span,
+.adm-btn > svg {
+  color: inherit;
+}
+
 .adm-btn-sm {
   height: 32px;
   padding: 0 11px;
@@ -129,9 +134,19 @@
   color: #ffffff;
 }
 
+.adm-btn-primary > span,
+.adm-btn-primary > svg {
+  color: #ffffff;
+}
+
 .adm-btn-primary:hover:not(:disabled) {
   background: var(--adm-primary-hover);
   border-color: var(--adm-primary-hover);
+  color: #ffffff;
+}
+
+.adm-btn-primary:hover:not(:disabled) > span,
+.adm-btn-primary:hover:not(:disabled) > svg {
   color: #ffffff;
 }
 
@@ -154,9 +169,19 @@
   color: #ffffff;
 }
 
+.adm-btn-danger > span,
+.adm-btn-danger > svg {
+  color: #ffffff;
+}
+
 .adm-btn-danger:hover:not(:disabled) {
   background: #b91c1c;
   border-color: #b91c1c;
+  color: #ffffff;
+}
+
+.adm-btn-danger:hover:not(:disabled) > span,
+.adm-btn-danger:hover:not(:disabled) > svg {
   color: #ffffff;
 }
 
@@ -558,6 +583,12 @@
   color: var(--adm-success-fg);
 }
 
+.adm-alert.warn {
+  border-color: var(--adm-warn-border);
+  background: var(--adm-warn-bg);
+  color: var(--adm-warn-fg);
+}
+
 .adm-alert.error {
   border-color: var(--adm-danger-border);
   background: var(--adm-danger-bg);
@@ -592,7 +623,7 @@
   color: var(--adm-ink);
 }
 
-.adm-empty span {
+.adm-empty > span:not(.adm-empty-icon) {
   font-size: 13px;
   color: var(--adm-ink-3);
 }

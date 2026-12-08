@@ -1,0 +1,784 @@
+package com.tpcoworkhub.service;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpHandler;
+import com.sun.net.httpserver.HttpServer;
+import com.tpcoworkhub.auth.AuthInterceptor;
+import com.tpcoworkhub.auth.TokenService;
+import com.tpcoworkhub.controller.ClientConfigController;
+import com.tpcoworkhub.controller.McpAdminController;
+import com.tpcoworkhub.controller.McpClientController;
+import com.tpcoworkhub.dto.McpDto.HubTokenBinding;
+import com.tpcoworkhub.dto.McpDto.ProbeResult;
+import com.tpcoworkhub.dto.McpDto.RoleAdminView;
+import com.tpcoworkhub.dto.McpDto.RoleUpsertRequest;
+import com.tpcoworkhub.dto.McpDto.ServerAdminView;
+import com.tpcoworkhub.dto.McpDto.ServerUpsertRequest;
+import com.tpcoworkhub.entity.Users;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.MediaType;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+class McpManagementServiceTest {
+
+    private ObjectMapper json;
+    private InMemoryMcpRepository repo;
+    private McpConnectivityProbe probe;
+    private McpManagementService service;
+    private TokenService tokens;
+    private UsersService usersService;
+    private NewApiClientConfigService primaryConfig;
+    private FallbackModelService fallbackModel;
+    private MockMvc mvc;
+    private Users admin;
+    private Users alice;
+    private Users bob;
+
+    @BeforeEach
+    void setUp() {
+        json = new ObjectMapper();
+        repo = new InMemoryMcpRepository();
+        probe = new McpConnectivityProbe(json);
+        service = new McpManagementService(repo, probe, json, "mcp-unit-test-secret");
+
+        tokens = new TokenService();
+        ReflectionTestUtils.setField(tokens, "secret", "mcp-unit-test-secret");
+        ReflectionTestUtils.setField(tokens, "ttlMs", 60_000L);
+        ReflectionTestUtils.setField(tokens, "refreshTtlMs", 120_000L);
+
+        admin = user("u-admin", "admin", "admin", "系统管理员", "平台研发部");
+        alice = user("u-alice", "alice", "user", "张爱丽", "投研一部");
+        bob = user("u-bob", "bob", "user", "李博", "风控合规部");
+        repo.addUser(new McpRepository.UserRow("u-admin", "admin", "系统管理员", "平台研发部", "admin"));
+        repo.addUser(new McpRepository.UserRow("u-alice", "alice", "张爱丽", "投研一部", "user"));
+        repo.addUser(new McpRepository.UserRow("u-bob", "bob", "李博", "风控合规部", "user"));
+
+        usersService = mock(UsersService.class);
+        when(usersService.getById("u-admin")).thenReturn(admin);
+        when(usersService.getById("u-alice")).thenReturn(alice);
+        when(usersService.getById("u-bob")).thenReturn(bob);
+
+        primaryConfig = mock(NewApiClientConfigService.class);
+        fallbackModel = mock(FallbackModelService.class);
+
+        AuthInterceptor auth = new AuthInterceptor();
+        ReflectionTestUtils.setField(auth, "tokenService", tokens);
+
+        mvc = MockMvcBuilders.standaloneSetup(
+                        new McpAdminController(usersService, service),
+                        new McpClientController(usersService, service),
+                        new ClientConfigController(usersService, primaryConfig, fallbackModel, null, null, service))
+                .addInterceptors(auth)
+                .build();
+    }
+
+    private static Users user(String id, String username, String role, String displayName, String department) {
+        Users u = new Users();
+        u.setId(id);
+        u.setUsername(username);
+        u.setRole(role);
+        u.setDisplayName(displayName);
+        u.setDepartment(department);
+        return u;
+    }
+
+    private static ServerUpsertRequest serverReq(String name, String displayName, String endpoint, String authMode) {
+        ServerUpsertRequest req = new ServerUpsertRequest();
+        req.setName(name);
+        req.setDisplayName(displayName);
+        req.setDescription("desc-" + name);
+        req.setProtocolType("streamableHttp");
+        req.setEndpoint(endpoint);
+        req.setAuthMode(authMode);
+        req.setTimeoutSeconds(60);
+        req.setEnabled(true);
+        return req;
+    }
+
+    @Test
+    void encryptsSecretsRoundTripAndMasksAdminReadsAndSupportsRetentionSemantics() throws Exception {
+        ServerUpsertRequest create = serverReq("juyuan-ds-mcp", "聚源综合数据", "https://juyuan.example.com/mcp", "fixed");
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("X-Api-Key", "super-secret-api-key-123");
+        headers.put("X-Old-Header", "old-val-456");
+        create.setHeaders(headers);
+        create.setQuery(Collections.singletonMap("token", "query-secret-789"));
+
+        ServerAdminView created = service.createServer(create, "admin");
+        McpRepository.ServerRow stored = repo.findServerById(created.getId());
+        assertNotNull(stored);
+        assertNotNull(stored.getEncryptedHeaders());
+        assertFalse(stored.getEncryptedHeaders().contains("super-secret-api-key-123"));
+        assertFalse(stored.getEncryptedQuery().contains("query-secret-789"));
+
+        Map<String, String> decryptedHeaders = service.decryptSecretMap(stored.getEncryptedHeaders());
+        assertEquals("super-secret-api-key-123", decryptedHeaders.get("X-Api-Key"));
+        assertEquals("old-val-456", decryptedHeaders.get("X-Old-Header"));
+        assertEquals("query-secret-789", service.decryptSecretMap(stored.getEncryptedQuery()).get("token"));
+
+        // Admin GET never exposes secret plaintext or ciphertext.
+        String adminBearer = "Bearer " + tokens.issue(admin);
+        mvc.perform(get("/tpcoworkapi/admin/mcp/servers").header("Authorization", adminBearer))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data[0].headerKeys[0]").value("X-Api-Key"))
+                .andExpect(jsonPath("$.data[0].headerKeys[1]").value("X-Old-Header"))
+                .andExpect(jsonPath("$.data[0].queryKeys[0]").value("token"))
+                .andExpect(jsonPath("$.data[0].hasSecrets").value(true))
+                .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("super-secret-api-key-123"))))
+                .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("query-secret-789"))));
+
+        // Retention update: null keeps X-Api-Key, omitting X-Old-Header deletes it, X-New adds new, omitting query retains query.
+        ServerUpsertRequest update = serverReq("juyuan-ds-mcp", "聚源综合数据 V2", "https://juyuan.example.com/mcp", "fixed");
+        Map<String, String> nextHeaders = new LinkedHashMap<>();
+        nextHeaders.put("X-Api-Key", null);
+        nextHeaders.put("X-New", "added-secret-999");
+        update.setHeaders(nextHeaders);
+        update.setQuery(null);
+        ServerAdminView updated = service.updateServer(created.getId(), update, "admin");
+        assertEquals(Arrays.asList("X-Api-Key", "X-New"), updated.getHeaderKeys());
+        assertEquals(Collections.singletonList("token"), updated.getQueryKeys());
+
+        McpRepository.ServerRow storedAfter = repo.findServerById(created.getId());
+        Map<String, String> decryptedAfter = service.decryptSecretMap(storedAfter.getEncryptedHeaders());
+        assertEquals("super-secret-api-key-123", decryptedAfter.get("X-Api-Key"));
+        assertEquals("added-secret-999", decryptedAfter.get("X-New"));
+        assertFalse(decryptedAfter.containsKey("X-Old-Header"));
+        assertEquals("query-secret-789", service.decryptSecretMap(storedAfter.getEncryptedQuery()).get("token"));
+
+        // clearHeaders & clearQuery clear everything.
+        ServerUpsertRequest clearReq = serverReq("juyuan-ds-mcp", "聚源综合数据 V3", "https://juyuan.example.com/mcp", "none");
+        clearReq.setClearHeaders(true);
+        clearReq.setClearQuery(true);
+        ServerAdminView cleared = service.updateServer(created.getId(), clearReq, "admin");
+        assertTrue(cleared.getHeaderKeys().isEmpty());
+        assertTrue(cleared.getQueryKeys().isEmpty());
+        assertFalse(cleared.isHasSecrets());
+
+        // Attempting to retain a non-existent key fails.
+        ServerUpsertRequest badRetain = serverReq("juyuan-ds-mcp", "Bad", "https://juyuan.example.com/mcp", "fixed");
+        badRetain.setHeaders(Collections.<String, String>singletonMap("Missing-Key", null));
+        assertThrows(IllegalArgumentException.class, () -> service.updateServer(created.getId(), badRetain, "admin"));
+    }
+
+    @Test
+    void enforcesStrictValidationForNameEndpointHeadersBindingsAndTimeouts() {
+        // 32-char name accepted, 33-char / uppercase / leading dash rejected.
+        String maxName = "a1234567890123456789012345678901";
+        assertEquals(32, maxName.length());
+        ServerAdminView created = service.createServer(
+                serverReq(maxName, "Max Name", "http://192.168.1.20:8080/mcp", "none"), "admin");
+        assertEquals(maxName, created.getName());
+
+        for (String badName : new String[]{"", "a" + maxName, "UpperCase", "-dash", "bad.name", "bad name"}) {
+            assertThrows(IllegalArgumentException.class, () ->
+                    service.createServer(serverReq(badName, "Name", "https://mcp.example.com/mcp", "none"), "admin"),
+                    "Expected rejection for name: " + badName);
+        }
+        // Immutable name on update
+        assertThrows(IllegalArgumentException.class, () ->
+                service.updateServer(created.getId(), serverReq("different-name", "Name", "https://mcp.example.com/mcp", "none"), "admin"));
+
+        // Endpoint validation: rejects query, fragment, userinfo, metadata/link-local/0.0.0.0/8, obfuscated numeric IP.
+        for (String badEndpoint : new String[]{
+                "https://mcp.example.com/mcp?token=1",
+                "https://mcp.example.com/mcp#frag",
+                "https://user:pass@mcp.example.com/mcp",
+                "ftp://mcp.example.com/mcp",
+                "http://169.254.169.254/latest/meta-data",
+                "http://169.254.1.2/mcp",
+                "http://0.0.0.0:8080/mcp",
+                "http://0.1.2.3/mcp",
+                "http://[::ffff:169.254.169.254]/mcp",
+                "http://[fe80::1]/mcp",
+                "http://[::]/mcp",
+                "http://2852039166/mcp",
+                "http://0xa9fea9fe/mcp",
+                "http://0251.0376.0251.0376/mcp",
+                "http://metadata.google.internal/computeMetadata/v1"
+        }) {
+            assertThrows(IllegalArgumentException.class, () ->
+                    service.createServer(serverReq("ep-test", "EP", badEndpoint, "none"), "admin"),
+                    "Expected rejection for endpoint: " + badEndpoint);
+        }
+
+        // Permits normal intranet RFC1918, loopback, and DNS endpoints.
+        assertDoesNotThrow(() -> McpManagementService.validateEndpoint("http://10.10.1.5:9000/mcp"));
+        assertDoesNotThrow(() -> McpManagementService.validateEndpoint("http://172.16.0.9/mcp"));
+        assertDoesNotThrow(() -> McpManagementService.validateEndpoint("http://127.0.0.1:18080/mcp"));
+        assertDoesNotThrow(() -> McpManagementService.validateEndpoint("https://mcp.internal.company/v1/mcp"));
+
+        // Forbidden hop-by-hop / reserved headers rejected.
+        for (String badHeader : new String[]{
+                "Host", "Content-Length", "Transfer-Encoding", "Connection", "Cookie",
+                "Proxy-Authorization", "X-Forwarded-For", "Mcp-Session-Id", "MCP-Protocol-Version"
+        }) {
+            ServerUpsertRequest req = serverReq("hdr-test", "HDR", "https://mcp.example.com/mcp", "fixed");
+            req.setHeaders(Collections.singletonMap(badHeader, "val"));
+            assertThrows(IllegalArgumentException.class, () -> service.createServer(req, "admin"),
+                    "Expected rejection for header: " + badHeader);
+        }
+
+        // hub-token bindings: defaults when null, rejects empty list, rejects invalid target/format.
+        ServerUpsertRequest defaultHub = serverReq("hub-default", "Hub Default", "https://mcp.example.com/mcp", "hub-token");
+        defaultHub.setHubTokenBindings(null);
+        ServerAdminView hubCreated = service.createServer(defaultHub, "admin");
+        assertEquals(1, hubCreated.getHubTokenBindings().size());
+        assertEquals("Authorization", hubCreated.getHubTokenBindings().get(0).getKey());
+        assertEquals("bearer", hubCreated.getHubTokenBindings().get(0).getFormat());
+
+        ServerUpsertRequest emptyHub = serverReq("hub-empty", "Hub Empty", "https://mcp.example.com/mcp", "hub-token");
+        emptyHub.setHubTokenBindings(Collections.<HubTokenBinding>emptyList());
+        assertThrows(IllegalArgumentException.class, () -> service.createServer(emptyHub, "admin"));
+
+        // Timeout bounds
+        ServerUpsertRequest lowTimeout = serverReq("t-low", "T", "https://mcp.example.com/mcp", "none");
+        lowTimeout.setTimeoutSeconds(4);
+        assertThrows(IllegalArgumentException.class, () -> service.createServer(lowTimeout, "admin"));
+        ServerUpsertRequest highTimeout = serverReq("t-high", "T", "https://mcp.example.com/mcp", "none");
+        highTimeout.setTimeoutSeconds(601);
+        assertThrows(IllegalArgumentException.class, () -> service.createServer(highTimeout, "admin"));
+    }
+
+    @Test
+    void enforcesAlwaysManagedRoleResolutionAdminBypassIsolationAndUserSearch() throws Exception {
+        ServerUpsertRequest fixedReq = serverReq("juyuan-mcp", "聚源数据", "https://juyuan.example.com/mcp", "fixed");
+        fixedReq.setHeaders(Collections.singletonMap("X-Api-Key", "jy-secret-key"));
+        ServerAdminView s1 = service.createServer(fixedReq, "admin");
+
+        ServerUpsertRequest hubReq = serverReq("oa-mcp", "企业 OA", "https://oa.example.com/mcp", "hub-token");
+        hubReq.setHeaders(Collections.singletonMap("X-Tenant", "tpasset"));
+        hubReq.setHubTokenBindings(Collections.singletonList(new HubTokenBinding("header", "X-Hub-Token", "raw")));
+        ServerAdminView s2 = service.createServer(hubReq, "admin");
+
+        ServerUpsertRequest disabledReq = serverReq("disabled-mcp", "已停用服务", "https://disabled.example.com/mcp", "none");
+        disabledReq.setEnabled(false);
+        ServerAdminView s3 = service.createServer(disabledReq, "admin");
+
+        RoleUpsertRequest roleReq = new RoleUpsertRequest();
+        roleReq.setName("research-team");
+        roleReq.setDisplayName("投研组");
+        roleReq.setEnabled(true);
+        RoleAdminView researchRole = service.createRole(roleReq, "admin");
+        service.replaceRoleServers(researchRole.getId(), Arrays.asList(s1.getId(), s2.getId(), s3.getId()), "admin");
+        service.replaceRoleUsers(researchRole.getId(), Arrays.asList("alice", "preprovisioned-emp"), "admin");
+
+        RoleUpsertRequest disabledRoleReq = new RoleUpsertRequest();
+        disabledRoleReq.setName("disabled-role");
+        disabledRoleReq.setDisplayName("停用角色");
+        disabledRoleReq.setEnabled(false);
+        RoleAdminView disabledRole = service.createRole(disabledRoleReq, "admin");
+        service.replaceRoleServers(disabledRole.getId(), Collections.singletonList(s1.getId()), "admin");
+        service.replaceRoleUsers(disabledRole.getId(), Collections.singletonList("bob"), "admin");
+
+        String adminToken = tokens.issue(admin);
+        String aliceToken = tokens.issue(alice);
+        String bobToken = tokens.issue(bob);
+
+        // GET /settings returns counts & revision without managedEnabled; PUT /settings is removed (405).
+        mvc.perform(get("/tpcoworkapi/admin/mcp/settings").header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.managedEnabled").doesNotExist())
+                .andExpect(jsonPath("$.data.revision").isNotEmpty())
+                .andExpect(jsonPath("$.data.serverCount").value(3))
+                .andExpect(jsonPath("$.data.enabledServerCount").value(2))
+                .andExpect(jsonPath("$.data.roleCount").value(2));
+
+        mvc.perform(put("/tpcoworkapi/admin/mcp/settings")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"managedEnabled\":true}"))
+                .andExpect(status().isMethodNotAllowed());
+
+        // Admin always receives managed=true and ALL enabled servers (s1 & s2), excluding disabled s3.
+        mvc.perform(get("/tpcoworkapi/mcp/my-servers").header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.managed").value(true))
+                .andExpect(jsonPath("$.data.servers.length()").value(2))
+                .andExpect(jsonPath("$.data.servers[0].name").value("juyuan-mcp"))
+                .andExpect(jsonPath("$.data.servers[0].headers['X-Api-Key']").value("jy-secret-key"))
+                .andExpect(jsonPath("$.data.servers[1].name").value("oa-mcp"))
+                .andExpect(jsonPath("$.data.servers[1].headers['X-Tenant']").value("tpasset"))
+                .andExpect(jsonPath("$.data.servers[1].hubTokenBindings[0].key").value("X-Hub-Token"))
+                .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString(adminToken))));
+
+        // Alice receives enabled servers from her enabled role (s1, s2), excluding disabled s3, and never receives her own token embedded.
+        mvc.perform(get("/tpcoworkapi/mcp/my-servers").header("Authorization", "Bearer " + aliceToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.managed").value(true))
+                .andExpect(jsonPath("$.data.servers.length()").value(2))
+                .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString(aliceToken))));
+
+        // Bob only belongs to a disabled role -> receives 0 servers.
+        mvc.perform(get("/tpcoworkapi/mcp/my-servers").header("Authorization", "Bearer " + bobToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.managed").value(true))
+                .andExpect(jsonPath("$.data.servers.length()").value(0));
+
+        // Normal user cannot call admin endpoints (403); demoted admin is immediately rejected by DB re-check.
+        mvc.perform(get("/tpcoworkapi/admin/mcp/settings").header("Authorization", "Bearer " + aliceToken))
+                .andExpect(status().isForbidden());
+        admin.setRole("user");
+        mvc.perform(get("/tpcoworkapi/admin/mcp/settings").header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isForbidden());
+        admin.setRole("admin");
+
+        // User directory search by displayName / department never leaks password_hash.
+        mvc.perform(get("/tpcoworkapi/admin/mcp/users").param("q", "投研")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].username").value("alice"))
+                .andExpect(jsonPath("$.data[0].department").value("投研一部"))
+                .andExpect(jsonPath("$.data[0].mcpRoleIds[0]").value(researchRole.getId()))
+                .andExpect(jsonPath("$.data[0].passwordHash").doesNotExist());
+    }
+
+    @Test
+    void clientConfigCarriesMcpManagedAndRevisionInNormalAndFallbackModes() throws Exception {
+        service.createServer(serverReq("rev-check", "Rev Check", "https://mcp.example.com/mcp", "none"), "admin");
+        String expectedRev = service.getSettings().getRevision();
+        String aliceToken = tokens.issue(alice);
+
+        // Normal mode
+        ClientModelConfiguration normal = new ClientModelConfiguration();
+        normal.setUserId("u-alice");
+        normal.setBaseURL("https://new-api.example/v1");
+        normal.setQuotaStatus("active");
+        when(fallbackModel.configuration(alice)).thenReturn(null);
+        when(primaryConfig.configuration(alice)).thenReturn(normal);
+
+        mvc.perform(get("/tpcoworkapi/client-config").header("Authorization", "Bearer " + aliceToken))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.baseURL").value("https://new-api.example/v1"))
+                .andExpect(jsonPath("$.mcpManaged").value(true))
+                .andExpect(jsonPath("$.mcpRevision").value(expectedRev));
+
+        // Fallback mode
+        ClientModelConfiguration backup = new ClientModelConfiguration();
+        backup.setUserId("u-alice");
+        backup.setBaseURL("https://backup.example/v1");
+        backup.setFallbackRevision("fb-rev-1");
+        backup.setQuotaStatus("active");
+        when(fallbackModel.configuration(alice)).thenReturn(backup);
+
+        mvc.perform(get("/tpcoworkapi/client-config").header("Authorization", "Bearer " + aliceToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.baseURL").value("https://backup.example/v1"))
+                .andExpect(jsonPath("$.fallbackRevision").value("fb-rev-1"))
+                .andExpect(jsonPath("$.mcpManaged").value(true))
+                .andExpect(jsonPath("$.mcpRevision").value(expectedRev));
+    }
+
+    @Test
+    void probesLocalHttpMcpServerOverJsonAndSseAndRedactsSecretsOnErrors() throws Exception {
+        final AtomicReference<String> receivedApiKey = new AtomicReference<>();
+        final AtomicReference<String> receivedQueryToken = new AtomicReference<>();
+        final AtomicReference<String> receivedHubHeader = new AtomicReference<>();
+        final AtomicReference<String> receivedSessionOnList = new AtomicReference<>();
+
+        HttpServer httpServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        try {
+            httpServer.createContext("/mcp-json", new HttpHandler() {
+                @Override
+                public void handle(HttpExchange exchange) throws IOException {
+                    receivedApiKey.set(exchange.getRequestHeaders().getFirst("X-Api-Key"));
+                    receivedQueryToken.set(exchange.getRequestURI().getQuery());
+                    JsonNode body = json.readTree(readAll(exchange.getRequestBody()));
+                    String method = body.path("method").asText("");
+                    if ("initialize".equals(method)) {
+                        exchange.getResponseHeaders().add("Content-Type", "application/json");
+                        exchange.getResponseHeaders().add("Mcp-Session-Id", "sess-json-42");
+                        writeResponse(exchange, 200,
+                                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{}}}");
+                    } else if ("notifications/initialized".equals(method)) {
+                        exchange.sendResponseHeaders(202, -1);
+                        exchange.close();
+                    } else if ("tools/list".equals(method)) {
+                        receivedSessionOnList.set(exchange.getRequestHeaders().getFirst("Mcp-Session-Id"));
+                        exchange.getResponseHeaders().add("Content-Type", "application/json");
+                        writeResponse(exchange, 200,
+                                "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":["
+                                        + "{\"name\":\"query_stock\",\"description\":\"查询股票行情\"},"
+                                        + "{\"name\":\"query_report\",\"description\":\"查询研报\"}"
+                                        + "]}}");
+                    }
+                }
+            });
+
+            httpServer.createContext("/mcp-sse", new HttpHandler() {
+                @Override
+                public void handle(HttpExchange exchange) throws IOException {
+                    receivedHubHeader.set(exchange.getRequestHeaders().getFirst("Authorization"));
+                    JsonNode body = json.readTree(readAll(exchange.getRequestBody()));
+                    String method = body.path("method").asText("");
+                    if ("initialize".equals(method)) {
+                        exchange.getResponseHeaders().add("Content-Type", "text/event-stream; charset=utf-8");
+                        exchange.getResponseHeaders().add("Mcp-Session-Id", "sess-sse-99");
+                        writeResponse(exchange, 200,
+                                "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-03-26\"}}\n\n");
+                    } else if ("notifications/initialized".equals(method)) {
+                        exchange.sendResponseHeaders(202, -1);
+                        exchange.close();
+                    } else if ("tools/list".equals(method)) {
+                        exchange.getResponseHeaders().add("Content-Type", "text/event-stream; charset=utf-8");
+                        writeResponse(exchange, 200,
+                                ": keep-alive\n\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"oa_todo\",\"description\":\"获取待办\"}]}}\n\n");
+                    }
+                }
+            });
+
+            httpServer.createContext("/mcp-error", new HttpHandler() {
+                @Override
+                public void handle(HttpExchange exchange) throws IOException {
+                    String leakedKey = exchange.getRequestHeaders().getFirst("X-Api-Key");
+                    exchange.getResponseHeaders().add("Content-Type", "text/plain");
+                    writeResponse(exchange, 401, "Invalid credential: " + leakedKey);
+                }
+            });
+
+            httpServer.createContext("/mcp-redirect", new HttpHandler() {
+                @Override
+                public void handle(HttpExchange exchange) throws IOException {
+                    exchange.getResponseHeaders().add("Location", "http://127.0.0.1:" + httpServer.getAddress().getPort() + "/mcp-json");
+                    exchange.sendResponseHeaders(302, -1);
+                    exchange.close();
+                }
+            });
+
+            httpServer.start();
+            int port = httpServer.getAddress().getPort();
+
+            // 1. Fixed auth over JSON response
+            ServerUpsertRequest jsonSrv = serverReq("local-json", "Local JSON", "http://127.0.0.1:" + port + "/mcp-json", "fixed");
+            jsonSrv.setHeaders(Collections.singletonMap("X-Api-Key", "probe-secret-key"));
+            jsonSrv.setQuery(Collections.singletonMap("api_token", "probe-query-secret"));
+            ServerAdminView sJson = service.createServer(jsonSrv, "admin");
+
+            ProbeResult jsonRes = service.testServer(sJson.getId(), null);
+            assertTrue(jsonRes.isOk());
+            assertEquals("2025-03-26", jsonRes.getProtocolVersion());
+            assertEquals(2, jsonRes.getToolCount());
+            assertEquals("query_stock", jsonRes.getTools().get(0).getName());
+            assertEquals("probe-secret-key", receivedApiKey.get());
+            assertEquals("api_token=probe-query-secret", receivedQueryToken.get());
+            assertEquals("sess-json-42", receivedSessionOnList.get());
+
+            // 2. hub-token auth over SSE response via MockMvc controller (injects caller's Bearer token)
+            ServerUpsertRequest sseSrv = serverReq("local-sse", "Local SSE", "http://127.0.0.1:" + port + "/mcp-sse", "hub-token");
+            ServerAdminView sSse = service.createServer(sseSrv, "admin");
+            String adminToken = tokens.issue(admin);
+            mvc.perform(post("/tpcoworkapi/admin/mcp/servers/" + sSse.getId() + "/test")
+                            .header("Authorization", "Bearer " + adminToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.ok").value(true))
+                    .andExpect(jsonPath("$.data.toolCount").value(1))
+                    .andExpect(jsonPath("$.data.tools[0].name").value("oa_todo"));
+            assertEquals("Bearer " + adminToken, receivedHubHeader.get());
+
+            // 3. Error redaction: echoed secret must be replaced with [REDACTED]
+            ServerUpsertRequest errSrv = serverReq("local-err", "Local Err", "http://127.0.0.1:" + port + "/mcp-error", "fixed");
+            errSrv.setHeaders(Collections.singletonMap("X-Api-Key", "super-secret-leaked-value"));
+            ServerAdminView sErr = service.createServer(errSrv, "admin");
+            ProbeResult errRes = service.testServer(sErr.getId(), null);
+            assertFalse(errRes.isOk());
+            assertEquals("initialize", errRes.getStage());
+            assertNotNull(errRes.getError());
+            assertFalse(errRes.getError().contains("super-secret-leaked-value"));
+            assertTrue(errRes.getError().contains("[REDACTED]"));
+
+            // 4. Redirect rejected without following
+            ServerUpsertRequest redirSrv = serverReq("local-redir", "Local Redirect", "http://127.0.0.1:" + port + "/mcp-redirect", "none");
+            ServerAdminView sRedir = service.createServer(redirSrv, "admin");
+            ProbeResult redirRes = service.testServer(sRedir.getId(), null);
+            assertFalse(redirRes.isOk());
+            assertTrue(redirRes.getError().contains("302"));
+        } finally {
+            httpServer.stop(0);
+        }
+    }
+
+    private static byte[] readAll(InputStream in) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[1024];
+        int n;
+        while ((n = in.read(buf)) != -1) {
+            out.write(buf, 0, n);
+        }
+        return out.toByteArray();
+    }
+
+    private static void writeResponse(HttpExchange exchange, int status, String body) throws IOException {
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        exchange.sendResponseHeaders(status, bytes.length);
+        try (OutputStream out = exchange.getResponseBody()) {
+            out.write(bytes);
+        }
+    }
+
+    /** Lightweight in-memory McpRepository for deterministic unit & MockMvc contract tests. */
+    static class InMemoryMcpRepository implements McpRepository {
+        private SettingsRow settings;
+        private final Map<String, ServerRow> servers = new LinkedHashMap<>();
+        private final Map<String, RoleRow> roles = new LinkedHashMap<>();
+        private final List<RoleServerRow> roleServers = new ArrayList<>();
+        private final List<RoleUserRow> roleUsers = new ArrayList<>();
+        private final List<UserRow> users = new ArrayList<>();
+
+        void addUser(UserRow user) {
+            users.add(user);
+        }
+
+        @Override
+        public SettingsRow findSettings() {
+            return settings;
+        }
+
+        @Override
+        public void seedSettingsIfAbsent(SettingsRow row) {
+            if (settings == null) {
+                settings = row;
+            }
+        }
+
+        @Override
+        public void upsertSettings(SettingsRow row) {
+            settings = row;
+        }
+
+        @Override
+        public List<ServerRow> listServers() {
+            List<ServerRow> list = new ArrayList<>(servers.values());
+            sortServers(list);
+            return list;
+        }
+
+        @Override
+        public List<ServerRow> listEnabledServers() {
+            List<ServerRow> list = new ArrayList<>();
+            for (ServerRow row : servers.values()) {
+                if (row.isEnabled()) {
+                    list.add(row);
+                }
+            }
+            sortServers(list);
+            return list;
+        }
+
+        @Override
+        public List<ServerRow> listEnabledServersForUsername(String username) {
+            Set<String> activeRoleIds = new HashSet<>();
+            for (RoleUserRow ru : roleUsers) {
+                if (username.equals(ru.getUsername())) {
+                    RoleRow role = roles.get(ru.getRoleId());
+                    if (role != null && role.isEnabled()) {
+                        activeRoleIds.add(role.getId());
+                    }
+                }
+            }
+            Set<String> serverIds = new HashSet<>();
+            for (RoleServerRow rs : roleServers) {
+                if (activeRoleIds.contains(rs.getRoleId())) {
+                    serverIds.add(rs.getServerId());
+                }
+            }
+            List<ServerRow> result = new ArrayList<>();
+            for (String serverId : serverIds) {
+                ServerRow row = servers.get(serverId);
+                if (row != null && row.isEnabled()) {
+                    result.add(row);
+                }
+            }
+            sortServers(result);
+            return result;
+        }
+
+        @Override
+        public ServerRow findServerById(String id) {
+            return servers.get(id);
+        }
+
+        @Override
+        public ServerRow findServerByName(String name) {
+            for (ServerRow row : servers.values()) {
+                if (name.equals(row.getName())) {
+                    return row;
+                }
+            }
+            return null;
+        }
+
+        @Override
+        public void insertServer(ServerRow row) {
+            servers.put(row.getId(), row);
+        }
+
+        @Override
+        public void updateServer(ServerRow row) {
+            servers.put(row.getId(), row);
+        }
+
+        @Override
+        public boolean deleteServer(String id) {
+            return servers.remove(id) != null;
+        }
+
+        @Override
+        public void deleteRoleServersByServerId(String serverId) {
+            roleServers.removeIf(row -> serverId.equals(row.getServerId()));
+        }
+
+        @Override
+        public List<RoleRow> listRoles() {
+            List<RoleRow> list = new ArrayList<>(roles.values());
+            Collections.sort(list, new Comparator<RoleRow>() {
+                @Override
+                public int compare(RoleRow a, RoleRow b) {
+                    int c = Long.compare(a.getCreatedAt(), b.getCreatedAt());
+                    return c != 0 ? c : a.getName().compareTo(b.getName());
+                }
+            });
+            return list;
+        }
+
+        @Override
+        public RoleRow findRoleById(String id) {
+            return roles.get(id);
+        }
+
+        @Override
+        public RoleRow findRoleByName(String name) {
+            for (RoleRow row : roles.values()) {
+                if (name.equals(row.getName())) {
+                    return row;
+                }
+            }
+            return null;
+        }
+
+        @Override
+        public void insertRole(RoleRow row) {
+            roles.put(row.getId(), row);
+        }
+
+        @Override
+        public void updateRole(RoleRow row) {
+            roles.put(row.getId(), row);
+        }
+
+        @Override
+        public boolean deleteRole(String id) {
+            return roles.remove(id) != null;
+        }
+
+        @Override
+        public void deleteRoleServersByRoleId(String roleId) {
+            roleServers.removeIf(row -> roleId.equals(row.getRoleId()));
+        }
+
+        @Override
+        public void deleteRoleUsersByRoleId(String roleId) {
+            roleUsers.removeIf(row -> roleId.equals(row.getRoleId()));
+        }
+
+        @Override
+        public List<RoleServerRow> listAllRoleServers() {
+            return new ArrayList<>(roleServers);
+        }
+
+        @Override
+        public void replaceRoleServers(String roleId, List<RoleServerRow> rows) {
+            deleteRoleServersByRoleId(roleId);
+            roleServers.addAll(rows);
+        }
+
+        @Override
+        public List<RoleUserRow> listAllRoleUsers() {
+            return new ArrayList<>(roleUsers);
+        }
+
+        @Override
+        public List<String> listRoleUsernames(String roleId) {
+            List<String> names = new ArrayList<>();
+            for (RoleUserRow row : roleUsers) {
+                if (roleId.equals(row.getRoleId())) {
+                    names.add(row.getUsername());
+                }
+            }
+            Collections.sort(names);
+            return names;
+        }
+
+        @Override
+        public void replaceRoleUsers(String roleId, List<RoleUserRow> rows) {
+            deleteRoleUsersByRoleId(roleId);
+            roleUsers.addAll(rows);
+        }
+
+        @Override
+        public List<UserRow> searchUsers(String query, int limit) {
+            String q = query == null ? "" : query.toLowerCase(Locale.ROOT);
+            List<UserRow> matched = new ArrayList<>();
+            for (UserRow u : users) {
+                if (q.isEmpty()
+                        || (u.getUsername() != null && u.getUsername().toLowerCase(Locale.ROOT).contains(q))
+                        || (u.getDisplayName() != null && u.getDisplayName().toLowerCase(Locale.ROOT).contains(q))
+                        || (u.getDepartment() != null && u.getDepartment().toLowerCase(Locale.ROOT).contains(q))) {
+                    matched.add(u);
+                }
+            }
+            Collections.sort(matched, new Comparator<UserRow>() {
+                @Override
+                public int compare(UserRow a, UserRow b) {
+                    return a.getUsername().compareTo(b.getUsername());
+                }
+            });
+            return matched.size() <= limit ? matched : matched.subList(0, limit);
+        }
+
+        private static void sortServers(List<ServerRow> list) {
+            Collections.sort(list, new Comparator<ServerRow>() {
+                @Override
+                public int compare(ServerRow a, ServerRow b) {
+                    int c = Long.compare(a.getCreatedAt(), b.getCreatedAt());
+                    return c != 0 ? c : a.getName().compareTo(b.getName());
+                }
+            });
+        }
+    }
+}

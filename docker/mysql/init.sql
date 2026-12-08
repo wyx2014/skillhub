@@ -9,6 +9,8 @@ CREATE TABLE IF NOT EXISTS `users` (
   `username` VARCHAR(128) NOT NULL,
   `password_hash` VARCHAR(256) NOT NULL,
   `role` VARCHAR(128) NOT NULL DEFAULT 'user',
+  `display_name` VARCHAR(128) NULL,
+  `department` VARCHAR(128) NULL,
   `created_at` BIGINT NOT NULL,
   `updated_at` BIGINT NOT NULL,
   PRIMARY KEY (`id`),
@@ -193,6 +195,62 @@ CREATE TABLE IF NOT EXISTS `skill_auth_policy` (
   `revision` VARCHAR(64) NOT NULL,
   `updated_by` VARCHAR(64) NULL,
   `updated_at` BIGINT NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `mcp_settings` (
+  `id` BIGINT PRIMARY KEY,
+  `revision` VARCHAR(64) NOT NULL,
+  `updated_by` VARCHAR(64) NULL,
+  `updated_at` BIGINT NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `mcp_servers` (
+  `id` VARCHAR(64) PRIMARY KEY,
+  `name` VARCHAR(32) NOT NULL,
+  `display_name` VARCHAR(128) NOT NULL,
+  `description` TEXT NULL,
+  `protocol_type` VARCHAR(32) NOT NULL DEFAULT 'streamableHttp',
+  `endpoint` VARCHAR(512) NOT NULL,
+  `auth_mode` VARCHAR(32) NOT NULL DEFAULT 'none',
+  `encrypted_headers` TEXT NULL,
+  `encrypted_query` TEXT NULL,
+  `header_keys_json` TEXT NULL,
+  `query_keys_json` TEXT NULL,
+  `hub_token_bindings_json` TEXT NULL,
+  `timeout_seconds` INT NOT NULL DEFAULT 60,
+  `enabled` TINYINT(1) NOT NULL DEFAULT 1,
+  `created_by` VARCHAR(64) NULL,
+  `created_at` BIGINT NOT NULL,
+  `updated_at` BIGINT NOT NULL,
+  UNIQUE KEY `uk_mcp_servers_name` (`name`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `mcp_roles` (
+  `id` VARCHAR(64) PRIMARY KEY,
+  `name` VARCHAR(64) NOT NULL,
+  `display_name` VARCHAR(128) NOT NULL,
+  `description` TEXT NULL,
+  `enabled` TINYINT(1) NOT NULL DEFAULT 1,
+  `created_at` BIGINT NOT NULL,
+  `updated_at` BIGINT NOT NULL,
+  UNIQUE KEY `uk_mcp_roles_name` (`name`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `mcp_role_servers` (
+  `id` VARCHAR(64) PRIMARY KEY,
+  `role_id` VARCHAR(64) NOT NULL,
+  `server_id` VARCHAR(64) NOT NULL,
+  UNIQUE KEY `uk_mcp_role_server` (`role_id`, `server_id`),
+  KEY `idx_mcp_role_servers_server` (`server_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `mcp_role_users` (
+  `id` VARCHAR(64) PRIMARY KEY,
+  `role_id` VARCHAR(64) NOT NULL,
+  `username` VARCHAR(128) NOT NULL,
+  `created_at` BIGINT NOT NULL,
+  UNIQUE KEY `uk_mcp_role_user` (`role_id`, `username`),
+  KEY `idx_mcp_role_users_username` (`username`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 初始化测试数据

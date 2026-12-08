@@ -8,9 +8,6 @@
             <span class="adm-dot" aria-hidden="true" />
             {{ t('已启用 {count} 条', { count: enabledCount }) }}
           </span>
-          <span v-if="saved?.revision" class="adm-badge adm-mono">
-            rev {{ saved.revision }}
-          </span>
         </div>
         <p class="adm-page-desc">
           {{ t('配置允许携带用户登录 Token 的企业内网服务白名单；客户端每次同步配置时自动生效。') }}
@@ -692,6 +689,7 @@ onMounted(() => {
   gap: 6px;
   font-size: 12.5px;
   color: var(--adm-ink-2);
+  white-space: nowrap;
   cursor: pointer;
 }
 

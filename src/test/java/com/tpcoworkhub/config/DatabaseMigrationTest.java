@@ -34,6 +34,10 @@ class DatabaseMigrationTest {
                 .thenReturn(0);
         when(jdbc.queryForObject(contains("INFORMATION_SCHEMA.COLUMNS"), eq(Integer.class), eq("skill_versions"), eq("auth_approved_at")))
                 .thenReturn(0);
+        when(jdbc.queryForObject(contains("INFORMATION_SCHEMA.COLUMNS"), eq(Integer.class), eq("users"), eq("display_name")))
+                .thenReturn(0);
+        when(jdbc.queryForObject(contains("INFORMATION_SCHEMA.COLUMNS"), eq(Integer.class), eq("users"), eq("department")))
+                .thenReturn(0);
         when(jdbc.queryForObject(contains("INFORMATION_SCHEMA.STATISTICS"), eq(Integer.class), any(), any()))
                 .thenReturn(0);
         when(jdbc.queryForObject(contains("CHARACTER_MAXIMUM_LENGTH"), eq(Integer.class)))
@@ -76,6 +80,16 @@ class DatabaseMigrationTest {
         verify(jdbc).execute("ALTER TABLE `feedback` ADD INDEX `idx_feedback_user_id` (`user_id`)");
         verify(jdbc).execute(contains("CREATE TABLE IF NOT EXISTS `feedback_attachments`"));
         verify(jdbc).execute(contains("CREATE TABLE IF NOT EXISTS `skill_auth_policy`"));
+        verify(jdbc).execute("ALTER TABLE `users` ADD COLUMN `display_name` VARCHAR(128) NULL");
+        verify(jdbc).execute("ALTER TABLE `users` ADD COLUMN `department` VARCHAR(128) NULL");
+        verify(jdbc).execute(argThat((String sql) -> sql != null
+                && sql.contains("CREATE TABLE IF NOT EXISTS `mcp_settings`")
+                && !sql.contains("managed_enabled")));
+        verify(jdbc).update("INSERT IGNORE INTO `mcp_settings` (`id`, `revision`, `updated_by`, `updated_at`) VALUES (1, '0', 'system', 0)");
+        verify(jdbc).execute(contains("CREATE TABLE IF NOT EXISTS `mcp_servers`"));
+        verify(jdbc).execute(contains("CREATE TABLE IF NOT EXISTS `mcp_roles`"));
+        verify(jdbc).execute(contains("CREATE TABLE IF NOT EXISTS `mcp_role_servers`"));
+        verify(jdbc).execute(contains("CREATE TABLE IF NOT EXISTS `mcp_role_users`"));
         verify(jdbc).update(contains("UPDATE `skills` SET `skill_name` = ?"), eq("self-improvement"), eq("skill-1"));
         verify(jdbc).update(contains("UPDATE `skills` SET `skill_name` = ?"), eq("legacy-skill"), eq("skill-2"));
     }
