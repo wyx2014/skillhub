@@ -18,6 +18,10 @@ public class Users {
 
     private String role;
 
+    private String displayName;
+
+    private String department;
+
     private Long createdAt;
 
     private Long updatedAt;

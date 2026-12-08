@@ -10,6 +10,7 @@ import {
   Languages,
   Lightbulb,
   LogOut,
+  Plug,
   Server,
   ShieldCheck,
   Users,
@@ -40,6 +41,7 @@ const navGroups = [
     items: [
       { name: 'admin-review', label: '审核管理', icon: ClipboardCheck },
       { name: 'admin-skill-auth', label: 'Skill 白名单', icon: ShieldCheck },
+      { name: 'admin-mcp', label: 'MCP 管理', icon: Plug },
       { name: 'admin-model-fallback', label: '模型兜底', icon: Server },
     ],
   },

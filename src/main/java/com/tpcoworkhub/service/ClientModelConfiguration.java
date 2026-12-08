@@ -26,4 +26,8 @@ public class ClientModelConfiguration {
     private String fallbackRevision;
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private SkillAuthPolicyDto.ClientConfigView skillAuth;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean mcpManaged;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String mcpRevision;
 }

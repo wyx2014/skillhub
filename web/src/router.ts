@@ -52,6 +52,12 @@ const router = createRouter({
         { path: 'feature-requests', name: 'admin-features', component: FeedbackView, props: { type: 'feature' } },
         { path: 'review', name: 'admin-review', component: AdminReviewView },
         { path: 'skill-auth', name: 'admin-skill-auth', component: () => import('./views/SkillAuthPolicyView.vue') },
+        {
+          path: 'mcp',
+          name: 'admin-mcp',
+          component: () => import('./views/McpManagementView.vue'),
+          meta: { requiresAuth: true, requiresAdmin: true },
+        },
         { path: 'model-fallback', name: 'admin-model-fallback', component: () => import('./views/ModelFallbackView.vue') },
       ],
     },

@@ -415,6 +415,33 @@ Authorization: Bearer <token>
 
 列表响应为 `{items: [...], total, page, pageSize}`。无效筛选返回 400，资源不存在返回 404，安装计划被拒绝返回 409，上游故障返回 502。目录地址通过 `TPCOWORKHUB_PLUGIN_CATALOG_URL` 配置，默认 `https://api.skillhub.cn`。
 
+## MCP 服务管理与客户端下发
+
+所有 MCP 接口均需携带有效的 `Authorization: Bearer <token>` 并返回 `Cache-Control: no-store`；管理端接口均实时校验数据库中的管理员角色。`GET /tpcoworkapi/client-config` 同步返回可选字段 `mcpManaged` 与 `mcpRevision`（在正常模式与模型兜底模式下均有效）。
+
+### 客户端获取已授权 MCP 服务
+
+```text
+GET /tpcoworkapi/mcp/my-servers
+Authorization: Bearer <token>
+```
+
+当全局接管开关关闭（`managed_enabled = 0`）时返回 `{ "managed": false, "revision": "...", "servers": [] }`；开启后管理员返回所有已启用的 MCP 服务，普通员工返回所属已启用角色关联的已启用 MCP 服务并集（`hub-token` 模式仅下发静态参数与 `hubTokenBindings`，由客户端动态注入登录 Token）。
+
+### 管理员 MCP 管理接口
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET / PUT | `/tpcoworkapi/admin/mcp/settings` | 读取或切换全局接管开关 `managedEnabled`，写入时单调递增 `revision` |
+| GET / POST | `/tpcoworkapi/admin/mcp/servers` | 列表（密钥仅展示 `headerKeys`/`queryKeys`/`hasSecrets`，不回显明文）或新增 MCP 服务 |
+| PUT / DELETE | `/tpcoworkapi/admin/mcp/servers/{id}` | 更新（`headers`/`query` 中已有键传 `null` 保留原加密值，省略则移除）或删除服务并级联清理角色绑定 |
+| POST | `/tpcoworkapi/admin/mcp/servers/{id}/test` | 服务端发起 Streamable-HTTP MCP 握手与 `tools/list` 探测（支持 JSON/SSE，响应脱敏且不跟随重定向） |
+| GET / POST | `/tpcoworkapi/admin/mcp/roles` | 查询或创建 MCP 角色 |
+| PUT / DELETE | `/tpcoworkapi/admin/mcp/roles/{id}` | 更新或删除角色（级联清理服务与员工绑定） |
+| PUT | `/tpcoworkapi/admin/mcp/roles/{id}/servers` | 原子替换角色关联的 `serverIds` |
+| GET / PUT | `/tpcoworkapi/admin/mcp/roles/{id}/users` | 读取或原子替换角色关联的员工 `usernames`（支持预授权未首次登录账号） |
+| GET | `/tpcoworkapi/admin/mcp/users?q=&limit=100` | 按 `username` / `display_name` / `department` 检索员工目录与当前 MCP 角色 |
+
 ## Web
 
 启动服务后访问：
