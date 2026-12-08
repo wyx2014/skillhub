@@ -426,13 +426,13 @@ GET /tpcoworkapi/mcp/my-servers
 Authorization: Bearer <token>
 ```
 
-当全局接管开关关闭（`managed_enabled = 0`）时返回 `{ "managed": false, "revision": "...", "servers": [] }`；开启后管理员返回所有已启用的 MCP 服务，普通员工返回所属已启用角色关联的已启用 MCP 服务并集（`hub-token` 模式仅下发静态参数与 `hubTokenBindings`，由客户端动态注入登录 Token）。
+返回 `{ "managed": true, "revision": "...", "servers": [...] }`：管理员返回所有已启用的 MCP 服务，普通员工返回所属已启用角色关联的已启用 MCP 服务并集（`hub-token` 模式仅下发静态参数与 `hubTokenBindings`，由客户端动态注入登录 Token）。
 
 ### 管理员 MCP 管理接口
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET / PUT | `/tpcoworkapi/admin/mcp/settings` | 读取或切换全局接管开关 `managedEnabled`，写入时单调递增 `revision` |
+| GET | `/tpcoworkapi/admin/mcp/settings` | 读取 MCP 配置摘要（`revision`、`updatedBy`、`updatedAt`、`serverCount`、`enabledServerCount`、`roleCount`）；任何服务或角色变更均单调递增 `revision` |
 | GET / POST | `/tpcoworkapi/admin/mcp/servers` | 列表（密钥仅展示 `headerKeys`/`queryKeys`/`hasSecrets`，不回显明文）或新增 MCP 服务 |
 | PUT / DELETE | `/tpcoworkapi/admin/mcp/servers/{id}` | 更新（`headers`/`query` 中已有键传 `null` 保留原加密值，省略则移除）或删除服务并级联清理角色绑定 |
 | POST | `/tpcoworkapi/admin/mcp/servers/{id}/test` | 服务端发起 Streamable-HTTP MCP 握手与 `tools/list` 探测（支持 JSON/SSE，响应脱敏且不跟随重定向） |

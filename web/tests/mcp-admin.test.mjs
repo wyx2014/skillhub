@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
+import * as mcpAdmin from '../src/lib/mcp-admin.ts'
 import {
   buildSecretMapPayload,
   defaultHubTokenBinding,
@@ -73,4 +75,19 @@ test('parseManualUsernames and mergeFilteredUserSelection keep non-filtered sele
 
   const afterDeselectFiltered = mergeFilteredUserSelection(afterSelectAll, ['alice', 'bob'], false)
   assert.deepEqual(afterDeselectFiltered, ['outsider'])
+})
+
+test('cutover toggle and raw revision badges are removed and empty-state button colors are preserved', async () => {
+  assert.equal('updateMcpSettings' in mcpAdmin, false)
+
+  const mcpView = await readFile(new URL('../src/views/McpManagementView.vue', import.meta.url), 'utf8')
+  assert.doesNotMatch(mcpView, /mcp-cutover|managedEnabled|rev \{\{/)
+
+  const policyView = await readFile(new URL('../src/views/SkillAuthPolicyView.vue', import.meta.url), 'utf8')
+  assert.doesNotMatch(policyView, /rev \{\{/)
+
+  const adminCss = await readFile(new URL('../src/styles/admin.css', import.meta.url), 'utf8')
+  assert.doesNotMatch(adminCss, /\.adm-empty span\s*\{/)
+  assert.match(adminCss, /\.adm-empty > span:not\(\.adm-empty-icon\)\s*\{/)
+  assert.match(adminCss, /\.adm-btn-primary > span/)
 })

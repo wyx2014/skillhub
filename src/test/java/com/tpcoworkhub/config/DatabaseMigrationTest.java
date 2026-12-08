@@ -82,8 +82,10 @@ class DatabaseMigrationTest {
         verify(jdbc).execute(contains("CREATE TABLE IF NOT EXISTS `skill_auth_policy`"));
         verify(jdbc).execute("ALTER TABLE `users` ADD COLUMN `display_name` VARCHAR(128) NULL");
         verify(jdbc).execute("ALTER TABLE `users` ADD COLUMN `department` VARCHAR(128) NULL");
-        verify(jdbc).execute(contains("CREATE TABLE IF NOT EXISTS `mcp_settings`"));
-        verify(jdbc).update(contains("INSERT IGNORE INTO `mcp_settings`"));
+        verify(jdbc).execute(argThat((String sql) -> sql != null
+                && sql.contains("CREATE TABLE IF NOT EXISTS `mcp_settings`")
+                && !sql.contains("managed_enabled")));
+        verify(jdbc).update("INSERT IGNORE INTO `mcp_settings` (`id`, `revision`, `updated_by`, `updated_at`) VALUES (1, '0', 'system', 0)");
         verify(jdbc).execute(contains("CREATE TABLE IF NOT EXISTS `mcp_servers`"));
         verify(jdbc).execute(contains("CREATE TABLE IF NOT EXISTS `mcp_roles`"));
         verify(jdbc).execute(contains("CREATE TABLE IF NOT EXISTS `mcp_role_servers`"));

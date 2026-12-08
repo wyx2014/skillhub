@@ -11,7 +11,6 @@ export interface McpHubTokenBinding {
 }
 
 export interface McpSettings {
-  managedEnabled: boolean
   revision: string
   updatedBy: string | null
   updatedAt: number
@@ -252,13 +251,6 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
 
 export function fetchMcpSettings(): Promise<McpSettings> {
   return requestJson<McpSettings>('/tpcoworkapi/admin/mcp/settings')
-}
-
-export function updateMcpSettings(managedEnabled: boolean): Promise<McpSettings> {
-  return requestJson<McpSettings>('/tpcoworkapi/admin/mcp/settings', {
-    method: 'PUT',
-    body: JSON.stringify({ managedEnabled }),
-  })
 }
 
 export function fetchMcpServers(): Promise<McpServerAdmin[]> {

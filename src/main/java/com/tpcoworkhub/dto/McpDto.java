@@ -10,7 +10,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
-/** Wire DTOs for MCP server management, role permissions, cutover switch, and client delivery. */
+/** Wire DTOs for MCP server management, role permissions, and client delivery. */
 public final class McpDto {
 
     private McpDto() {
@@ -30,21 +30,12 @@ public final class McpDto {
     @NoArgsConstructor
     @AllArgsConstructor
     public static class SettingsView {
-        private boolean managedEnabled;
         private String revision;
         private String updatedBy;
         private long updatedAt;
         private int serverCount;
         private int enabledServerCount;
         private int roleCount;
-    }
-
-    @Data
-    @NoArgsConstructor
-    @AllArgsConstructor
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    public static class SettingsUpdateRequest {
-        private Boolean managedEnabled;
     }
 
     @Data

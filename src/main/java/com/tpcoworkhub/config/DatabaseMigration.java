@@ -176,12 +176,11 @@ public class DatabaseMigration implements CommandLineRunner {
         ensureColumn("users", "department", "VARCHAR(128) NULL");
         jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS `mcp_settings` (" +
                 "`id` BIGINT PRIMARY KEY," +
-                "`managed_enabled` TINYINT(1) NOT NULL DEFAULT 0," +
                 "`revision` VARCHAR(64) NOT NULL," +
                 "`updated_by` VARCHAR(64) NULL," +
                 "`updated_at` BIGINT NOT NULL" +
                 ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
-        jdbcTemplate.update("INSERT IGNORE INTO `mcp_settings` (`id`, `managed_enabled`, `revision`, `updated_by`, `updated_at`) VALUES (1, 0, '0', 'system', 0)");
+        jdbcTemplate.update("INSERT IGNORE INTO `mcp_settings` (`id`, `revision`, `updated_by`, `updated_at`) VALUES (1, '0', 'system', 0)");
         jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS `mcp_servers` (" +
                 "`id` VARCHAR(64) PRIMARY KEY," +
                 "`name` VARCHAR(32) NOT NULL," +

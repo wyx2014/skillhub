@@ -199,7 +199,6 @@ CREATE TABLE IF NOT EXISTS `skill_auth_policy` (
 
 CREATE TABLE IF NOT EXISTS `mcp_settings` (
   `id` BIGINT PRIMARY KEY,
-  `managed_enabled` TINYINT(1) NOT NULL DEFAULT 0,
   `revision` VARCHAR(64) NOT NULL,
   `updated_by` VARCHAR(64) NULL,
   `updated_at` BIGINT NOT NULL

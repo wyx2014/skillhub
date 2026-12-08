@@ -56,7 +56,7 @@ import java.util.regex.Pattern;
 
 /**
  * Manages MCP server configurations, encrypted header/query secrets, role permissions,
- * global cutover switch, connectivity probes, and authenticated client delivery.
+ * connectivity probes, and authenticated client delivery.
  */
 @Service
 public class McpManagementService {
@@ -124,7 +124,7 @@ public class McpManagementService {
 
     public ClientConfigHint clientConfigHint() {
         SettingsRow settings = loadOrSeedSettings();
-        return new ClientConfigHint(settings.isManagedEnabled(), settings.getRevision());
+        return new ClientConfigHint(true, settings.getRevision());
     }
 
     public MyServersResponse myServers(Users user) {
@@ -132,9 +132,6 @@ public class McpManagementService {
             throw new IllegalArgumentException("用户信息不能为空");
         }
         SettingsRow settings = loadOrSeedSettings();
-        if (!settings.isManagedEnabled()) {
-            return new MyServersResponse(false, settings.getRevision(), Collections.<ClientServerView>emptyList());
-        }
         List<ServerRow> rows = "admin".equalsIgnoreCase(user.getRole())
                 ? repository.listEnabledServers()
                 : repository.listEnabledServersForUsername(user.getUsername());
@@ -158,7 +155,6 @@ public class McpManagementService {
         }
         int roleCount = repository.listRoles().size();
         return new SettingsView(
-                settings.isManagedEnabled(),
                 settings.getRevision(),
                 settings.getUpdatedBy(),
                 settings.getUpdatedAt(),
@@ -166,18 +162,6 @@ public class McpManagementService {
                 enabledCount,
                 roleCount
         );
-    }
-
-    @Transactional
-    public SettingsView updateSettings(Boolean managedEnabled, String updatedBy) {
-        if (managedEnabled == null) {
-            throw new IllegalArgumentException("managedEnabled 不能为空");
-        }
-        SettingsRow current = loadOrSeedSettings();
-        long now = System.currentTimeMillis();
-        String revision = nextRevision(current.getRevision(), now);
-        repository.upsertSettings(new SettingsRow(managedEnabled.booleanValue(), revision, updatedBy, now));
-        return getSettings();
     }
 
     // ---- Admin servers ----
@@ -929,7 +913,7 @@ public class McpManagementService {
         if (row != null) {
             return row;
         }
-        SettingsRow initial = new SettingsRow(false, "0", "system", 0L);
+        SettingsRow initial = new SettingsRow("0", "system", 0L);
         repository.seedSettingsIfAbsent(initial);
         SettingsRow after = repository.findSettings();
         return after != null ? after : initial;
@@ -939,7 +923,7 @@ public class McpManagementService {
         SettingsRow current = loadOrSeedSettings();
         long now = System.currentTimeMillis();
         String revision = nextRevision(current.getRevision(), now);
-        repository.upsertSettings(new SettingsRow(current.isManagedEnabled(), revision, updatedBy, now));
+        repository.upsertSettings(new SettingsRow(revision, updatedBy, now));
     }
 
     private static String nextRevision(String previous, long now) {

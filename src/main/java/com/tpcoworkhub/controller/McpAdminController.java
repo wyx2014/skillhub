@@ -11,7 +11,6 @@ import com.tpcoworkhub.dto.McpDto.RoleUsersUpdateRequest;
 import com.tpcoworkhub.dto.McpDto.RoleUsersView;
 import com.tpcoworkhub.dto.McpDto.ServerAdminView;
 import com.tpcoworkhub.dto.McpDto.ServerUpsertRequest;
-import com.tpcoworkhub.dto.McpDto.SettingsUpdateRequest;
 import com.tpcoworkhub.dto.McpDto.SettingsView;
 import com.tpcoworkhub.dto.McpDto.UserDirectoryItem;
 import com.tpcoworkhub.entity.Users;
@@ -38,7 +37,7 @@ import javax.servlet.http.HttpServletResponse;
 import java.util.List;
 
 /**
- * Admin endpoints for MCP server management, role permissions, cutover switch, and connectivity testing.
+ * Admin endpoints for MCP server management, role permissions, and connectivity testing.
  */
 @RestController
 @RequestMapping("/tpcoworkapi/admin/mcp")
@@ -62,21 +61,6 @@ public class McpAdminController {
             @RequestAttribute(AuthInterceptor.AUTH_USER_ATTR) AuthUser principal) {
         requireAdmin(principal);
         return ok(mcpService.getSettings());
-    }
-
-    @PutMapping("/settings")
-    public ResponseEntity<Result<SettingsView>> updateSettings(
-            @RequestAttribute(AuthInterceptor.AUTH_USER_ATTR) AuthUser principal,
-            @RequestBody(required = false) SettingsUpdateRequest input) {
-        Users admin = requireAdmin(principal);
-        if (input == null || input.getManagedEnabled() == null) {
-            return error(HttpStatus.BAD_REQUEST, "managedEnabled 不能为空");
-        }
-        try {
-            return ok(mcpService.updateSettings(input.getManagedEnabled(), admin.getUsername()));
-        } catch (IllegalArgumentException e) {
-            return error(HttpStatus.BAD_REQUEST, e.getMessage());
-        }
     }
 
     @GetMapping("/servers")

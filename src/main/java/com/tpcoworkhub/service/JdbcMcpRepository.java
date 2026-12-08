@@ -15,7 +15,6 @@ public class JdbcMcpRepository implements McpRepository {
         @Override
         public SettingsRow mapRow(ResultSet rs, int rowNum) throws SQLException {
             return new SettingsRow(
-                    rs.getBoolean("managed_enabled"),
                     rs.getString("revision"),
                     rs.getString("updated_by"),
                     rs.getLong("updated_at")
@@ -108,7 +107,7 @@ public class JdbcMcpRepository implements McpRepository {
     @Override
     public SettingsRow findSettings() {
         List<SettingsRow> rows = jdbc.query(
-                "SELECT `managed_enabled`, `revision`, `updated_by`, `updated_at` FROM `mcp_settings` WHERE `id` = 1",
+                "SELECT `revision`, `updated_by`, `updated_at` FROM `mcp_settings` WHERE `id` = 1",
                 SETTINGS_MAPPER);
         return rows.isEmpty() ? null : rows.get(0);
     }
@@ -116,20 +115,20 @@ public class JdbcMcpRepository implements McpRepository {
     @Override
     public void seedSettingsIfAbsent(SettingsRow row) {
         jdbc.update(
-                "INSERT IGNORE INTO `mcp_settings` (`id`, `managed_enabled`, `revision`, `updated_by`, `updated_at`) "
-                        + "VALUES (1, ?, ?, ?, ?)",
-                row.isManagedEnabled() ? 1 : 0, row.getRevision(), row.getUpdatedBy(), row.getUpdatedAt());
+                "INSERT IGNORE INTO `mcp_settings` (`id`, `revision`, `updated_by`, `updated_at`) "
+                        + "VALUES (1, ?, ?, ?)",
+                row.getRevision(), row.getUpdatedBy(), row.getUpdatedAt());
     }
 
     @Override
     public void upsertSettings(SettingsRow row) {
         jdbc.update(
-                "INSERT INTO `mcp_settings` (`id`, `managed_enabled`, `revision`, `updated_by`, `updated_at`) "
-                        + "VALUES (1, ?, ?, ?, ?) "
-                        + "ON DUPLICATE KEY UPDATE `managed_enabled` = VALUES(`managed_enabled`), "
-                        + "`revision` = VALUES(`revision`), `updated_by` = VALUES(`updated_by`), "
+                "INSERT INTO `mcp_settings` (`id`, `revision`, `updated_by`, `updated_at`) "
+                        + "VALUES (1, ?, ?, ?) "
+                        + "ON DUPLICATE KEY UPDATE `revision` = VALUES(`revision`), "
+                        + "`updated_by` = VALUES(`updated_by`), "
                         + "`updated_at` = VALUES(`updated_at`)",
-                row.isManagedEnabled() ? 1 : 0, row.getRevision(), row.getUpdatedBy(), row.getUpdatedAt());
+                row.getRevision(), row.getUpdatedBy(), row.getUpdatedAt());
     }
 
     @Override

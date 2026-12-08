@@ -65,7 +65,6 @@ public interface McpRepository {
     @NoArgsConstructor
     @AllArgsConstructor
     class SettingsRow {
-        private boolean managedEnabled;
         private String revision;
         private String updatedBy;
         private long updatedAt;

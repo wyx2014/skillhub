@@ -271,7 +271,7 @@ class McpManagementServiceTest {
     }
 
     @Test
-    void enforcesCutoverSwitchRoleResolutionAdminBypassIsolationAndUserSearch() throws Exception {
+    void enforcesAlwaysManagedRoleResolutionAdminBypassIsolationAndUserSearch() throws Exception {
         ServerUpsertRequest fixedReq = serverReq("juyuan-mcp", "聚源数据", "https://juyuan.example.com/mcp", "fixed");
         fixedReq.setHeaders(Collections.singletonMap("X-Api-Key", "jy-secret-key"));
         ServerAdminView s1 = service.createServer(fixedReq, "admin");
@@ -305,28 +305,28 @@ class McpManagementServiceTest {
         String aliceToken = tokens.issue(alice);
         String bobToken = tokens.issue(bob);
 
-        // When managedEnabled=false (default), my-servers returns managed=false and empty servers even for admin.
-        mvc.perform(get("/tpcoworkapi/mcp/my-servers").header("Authorization", "Bearer " + adminToken))
+        // GET /settings returns counts & revision without managedEnabled; PUT /settings is removed (405).
+        mvc.perform(get("/tpcoworkapi/admin/mcp/settings").header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.code").value(200))
-                .andExpect(jsonPath("$.data.managed").value(false))
-                .andExpect(jsonPath("$.data.servers.length()").value(0));
-
-        // Flip cutover switch ON via admin API.
-        mvc.perform(put("/tpcoworkapi/admin/mcp/settings")
-                        .header("Authorization", "Bearer " + adminToken)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"managedEnabled\":true}"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.managedEnabled").value(true))
+                .andExpect(jsonPath("$.data.managedEnabled").doesNotExist())
+                .andExpect(jsonPath("$.data.revision").isNotEmpty())
                 .andExpect(jsonPath("$.data.serverCount").value(3))
                 .andExpect(jsonPath("$.data.enabledServerCount").value(2))
                 .andExpect(jsonPath("$.data.roleCount").value(2));
 
-        // Admin receives ALL enabled servers (s1 & s2), excluding disabled s3.
+        mvc.perform(put("/tpcoworkapi/admin/mcp/settings")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"managedEnabled\":true}"))
+                .andExpect(status().isMethodNotAllowed());
+
+        // Admin always receives managed=true and ALL enabled servers (s1 & s2), excluding disabled s3.
         mvc.perform(get("/tpcoworkapi/mcp/my-servers").header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data.managed").value(true))
                 .andExpect(jsonPath("$.data.servers.length()").value(2))
                 .andExpect(jsonPath("$.data.servers[0].name").value("juyuan-mcp"))
@@ -370,7 +370,7 @@ class McpManagementServiceTest {
 
     @Test
     void clientConfigCarriesMcpManagedAndRevisionInNormalAndFallbackModes() throws Exception {
-        service.updateSettings(true, "admin");
+        service.createServer(serverReq("rev-check", "Rev Check", "https://mcp.example.com/mcp", "none"), "admin");
         String expectedRev = service.getSettings().getRevision();
         String aliceToken = tokens.issue(alice);
 

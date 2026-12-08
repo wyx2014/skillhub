@@ -4,20 +4,9 @@
       <div class="adm-page-head-copy">
         <div class="adm-page-title-row">
           <h1 class="adm-page-title">{{ t('MCP 管理') }}</h1>
-          <span
-            v-if="settings"
-            class="adm-badge"
-            :class="settings.managedEnabled ? 'adm-badge-success' : ''"
-          >
-            <span class="adm-dot" aria-hidden="true" />
-            {{ t(settings.managedEnabled ? 'SkillHub 托管中' : '未接管（回退 New API）') }}
-          </span>
-          <span v-if="settings?.revision" class="adm-badge adm-mono">
-            rev {{ settings.revision }}
-          </span>
         </div>
         <p class="adm-page-desc">
-          {{ t('集中管理企业 MCP 服务、加密凭据与角色访问权限，并控制新版 TP Cowork 客户端的 MCP 统一下发开关。') }}
+          {{ t('集中管理企业 MCP 服务、加密凭据与角色访问权限；新版 TP Cowork 客户端直接按角色权限拉取。') }}
         </p>
       </div>
       <div class="adm-page-actions">
@@ -47,39 +36,6 @@
         </button>
       </div>
     </header>
-
-    <!-- Cutover Switch Card + KPIs -->
-    <div class="adm-card mcp-cutover-card" :class="{ active: settings?.managedEnabled }">
-      <div class="mcp-cutover-row">
-        <div class="mcp-cutover-copy">
-          <div class="mcp-cutover-title-row">
-            <strong>{{ t('由 SkillHub 接管新版客户端 MCP 下发') }}</strong>
-            <span class="adm-badge" :class="settings?.managedEnabled ? 'adm-badge-success' : 'adm-badge-warn'">
-              {{ t(settings?.managedEnabled ? '已开启' : '已关闭') }}
-            </span>
-          </div>
-          <p class="mcp-cutover-hint">
-            {{
-              t(
-                settings?.managedEnabled
-                  ? '当前已开启：新版客户端将从 SkillHub 按角色权限拉取 MCP 服务，且在模型兜底切换期间保持 MCP 不断连；旧版客户端不受影响。'
-                  : '当前已关闭：新版客户端将安全回退从 New API 获取 MCP 服务，旧版客户端始终不受影响。完成服务与角色配置并测试通过后再开启。',
-              )
-            }}
-          </p>
-        </div>
-        <label class="mcp-switch-wrap">
-          <input
-            type="checkbox"
-            role="switch"
-            :checked="Boolean(settings?.managedEnabled)"
-            :disabled="loading || togglingCutover || !settings"
-            @change="handleToggleCutover(($event.target as HTMLInputElement).checked)"
-          />
-          <span class="mcp-switch-track" aria-hidden="true" />
-        </label>
-      </div>
-    </div>
 
     <div class="adm-kpi-grid adm-kpi-grid-3">
       <article class="adm-kpi-card">
@@ -153,7 +109,7 @@
         <div>
           <h2 class="adm-card-title">{{ t('MCP 服务列表') }}</h2>
           <p class="adm-card-subtitle">
-            {{ t('上游鉴权密钥与 Query 参数采用 AES-GCM 加密存储，列表仅展示键名，永不回显明文。') }}
+            {{ t('上游鉴权密钥与 URL 参数在服务端加密存储，列表仅展示键名，不回显明文。') }}
           </p>
         </div>
       </div>
@@ -289,7 +245,7 @@
                 <div class="mcp-cell-title">{{ role.displayName }}</div>
                 <code class="mcp-code-pill">{{ role.name }}</code>
               </td>
-              <td>
+              <td class="mcp-role-desc-cell">
                 <span class="mcp-cell-sub">{{ role.description || '—' }}</span>
               </td>
               <td>
@@ -309,7 +265,7 @@
                 <span class="adm-badge">{{ role.userCount }}</span>
               </td>
               <td>
-                <div class="mcp-row-actions">
+                <div class="mcp-role-actions">
                   <button
                     type="button"
                     class="adm-btn adm-btn-sm"
@@ -967,7 +923,6 @@ import {
   testMcpServer,
   updateMcpRole,
   updateMcpServer,
-  updateMcpSettings,
   type McpAuthMode,
   type McpHubTokenBinding,
   type McpProbeResult,
@@ -984,7 +939,6 @@ const servers = ref<McpServerAdmin[]>([])
 const roles = ref<McpRoleAdmin[]>([])
 const loading = ref(false)
 const busy = ref(false)
-const togglingCutover = ref(false)
 const error = ref('')
 const notice = ref('')
 
@@ -1116,22 +1070,6 @@ async function loadAll() {
     error.value = err instanceof Error ? err.message : '加载 MCP 管理数据失败，请重试。'
   } finally {
     loading.value = false
-  }
-}
-
-async function handleToggleCutover(nextValue: boolean) {
-  togglingCutover.value = true
-  error.value = ''
-  notice.value = ''
-  try {
-    settings.value = await updateMcpSettings(nextValue)
-    notice.value = nextValue
-      ? '已开启 SkillHub 接管新版客户端 MCP 下发。'
-      : '已关闭 SkillHub 接管，新版客户端将回退从 New API 获取 MCP。'
-  } catch (err) {
-    error.value = err instanceof Error ? err.message : '更新 MCP 下发开关失败，请重试。'
-  } finally {
-    togglingCutover.value = false
   }
 }
 
@@ -1560,98 +1498,6 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.mcp-cutover-card {
-  padding: 18px 20px;
-  border-color: var(--adm-border);
-  transition: border-color 0.15s ease, background 0.15s ease;
-}
-
-.mcp-cutover-card.active {
-  border-color: var(--adm-success-border);
-  background: linear-gradient(135deg, #ffffff 0%, #f0fdf4 100%);
-}
-
-.mcp-cutover-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 20px;
-}
-
-.mcp-cutover-copy {
-  min-width: 0;
-}
-
-.mcp-cutover-title-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-
-.mcp-cutover-title-row strong {
-  font-size: 15px;
-  font-weight: 680;
-  color: var(--adm-ink);
-}
-
-.mcp-cutover-hint {
-  margin: 6px 0 0;
-  font-size: 13px;
-  line-height: 1.55;
-  color: var(--adm-ink-2);
-}
-
-.mcp-switch-wrap {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
-  cursor: pointer;
-}
-
-.mcp-switch-wrap input {
-  position: absolute;
-  opacity: 0;
-  width: 0;
-  height: 0;
-}
-
-.mcp-switch-track {
-  width: 46px;
-  height: 26px;
-  border-radius: 999px;
-  background: #cbd5e1;
-  position: relative;
-  transition: background 0.16s ease;
-}
-
-.mcp-switch-track::after {
-  content: '';
-  position: absolute;
-  top: 3px;
-  left: 3px;
-  width: 20px;
-  height: 20px;
-  border-radius: 999px;
-  background: #ffffff;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.2);
-  transition: transform 0.16s ease;
-}
-
-.mcp-switch-wrap input:checked + .mcp-switch-track {
-  background: #059669;
-}
-
-.mcp-switch-wrap input:checked + .mcp-switch-track::after {
-  transform: translateX(20px);
-}
-
-.mcp-switch-wrap input:disabled + .mcp-switch-track {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
 .mcp-tabs-bar {
   display: flex;
   align-items: center;
@@ -1681,6 +1527,8 @@ onMounted(() => {
 }
 
 .mcp-code-pill {
+  display: inline-block;
+  white-space: nowrap;
   font-family: var(--font-mono);
   font-size: 12px;
   padding: 2px 7px;
@@ -1700,9 +1548,15 @@ onMounted(() => {
   color: var(--adm-ink-3);
 }
 
+.mcp-role-desc-cell {
+  min-width: 140px;
+  max-width: 240px;
+  line-height: 1.5;
+}
+
 .mcp-endpoint-text {
   display: inline-block;
-  max-width: 300px;
+  max-width: 220px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1733,14 +1587,23 @@ onMounted(() => {
   gap: 6px;
   font-size: 12.5px;
   color: var(--adm-ink-2);
+  white-space: nowrap;
   cursor: pointer;
 }
 
 .mcp-row-actions {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 6px;
+  white-space: nowrap;
+}
+
+.mcp-role-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, auto));
+  gap: 6px;
+  width: max-content;
 }
 
 .mcp-modal-mask {
@@ -2021,11 +1884,13 @@ onMounted(() => {
   cursor: pointer;
 }
 
-@media (max-width: 720px) {
-  .mcp-cutover-row {
-    flex-direction: column;
-    align-items: flex-start;
+@media (max-width: 1120px) {
+  .mcp-row-actions {
+    flex-wrap: wrap;
   }
+}
+
+@media (max-width: 720px) {
   .mcp-kv-row,
   .mcp-binding-row {
     grid-template-columns: 1fr;
