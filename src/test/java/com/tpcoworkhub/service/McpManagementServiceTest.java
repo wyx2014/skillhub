@@ -32,11 +32,13 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -366,6 +368,247 @@ class McpManagementServiceTest {
                 .andExpect(jsonPath("$.data[0].department").value("投研一部"))
                 .andExpect(jsonPath("$.data[0].mcpRoleIds[0]").value(researchRole.getId()))
                 .andExpect(jsonPath("$.data[0].passwordHash").doesNotExist());
+    }
+
+    @Test
+    void supportsServerSidePaginationBeyond100UsersSearchFilteringBatchMutationsAndRbac() throws Exception {
+        // Seed 320 additional users (total 323 including admin, alice, bob).
+        String[] departments = new String[]{"投研一部", "量化研究部", "风控合规部", "信息技术部", "资产配置部"};
+        List<String> seededIds = new ArrayList<>();
+        for (int i = 1; i <= 320; i++) {
+            String num = String.format(Locale.ROOT, "%03d", i);
+            String id = "u-emp-" + num;
+            String username = "emp" + num;
+            String displayName = "测试员工" + num;
+            String dept = departments[(i - 1) % departments.length];
+            repo.addUser(new McpRepository.UserRow(id, username, displayName, dept, "user"));
+            seededIds.add(id);
+        }
+
+        RoleUpsertRequest roleReq = new RoleUpsertRequest();
+        roleReq.setName("large-research-role");
+        roleReq.setDisplayName("大规模投研角色");
+        roleReq.setEnabled(true);
+        RoleAdminView role = service.createRole(roleReq, "admin");
+
+        String adminBearer = "Bearer " + tokens.issue(admin);
+        String aliceBearer = "Bearer " + tokens.issue(alice);
+
+        // Batch add 135 users (> 100) in one request.
+        List<String> initial135 = new ArrayList<>(seededIds.subList(0, 135));
+        String batch135Body = json.writeValueAsString(Collections.singletonMap("userIds", initial135));
+        mvc.perform(post("/tpcoworkapi/admin/mcp/roles/" + role.getId() + "/members/batch-add")
+                        .header("Authorization", adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(batch135Body))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.addedCount").value(135))
+                .andExpect(jsonPath("$.data.skippedCount").value(0))
+                .andExpect(jsonPath("$.data.memberCount").value(135))
+                .andExpect(jsonPath("$.data.userCount").value(135));
+
+        // Role list reflects exact SQL COUNT(*) = 135 (not capped at 100).
+        mvc.perform(get("/tpcoworkapi/admin/mcp/roles").header("Authorization", adminBearer))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.data[0].memberCount").value(135))
+                .andExpect(jsonPath("$.data[0].userCount").value(135));
+
+        // Page through ALL unassigned candidates (323 - 135 = 188) at pageSize=20 -> 10 pages, zero duplicates/gaps.
+        Set<String> seenUnassigned = new LinkedHashSet<>();
+        int expectedUnassigned = 323 - 135;
+        int expectedUnassignedPages = (expectedUnassigned + 19) / 20;
+        for (int p = 1; p <= expectedUnassignedPages; p++) {
+            String resp = mvc.perform(get("/tpcoworkapi/admin/mcp/roles/" + role.getId() + "/candidates")
+                            .param("membership", "unassigned")
+                            .param("page", String.valueOf(p))
+                            .param("pageSize", "20")
+                            .header("Authorization", adminBearer))
+                    .andExpect(status().isOk())
+                    .andExpect(header().string("Cache-Control", "no-store"))
+                    .andExpect(jsonPath("$.data.total").value(expectedUnassigned))
+                    .andExpect(jsonPath("$.data.totalPages").value(expectedUnassignedPages))
+                    .andExpect(jsonPath("$.data.page").value(p))
+                    .andExpect(jsonPath("$.data.pageSize").value(20))
+                    .andExpect(jsonPath("$.data.memberCount").value(135))
+                    .andReturn().getResponse().getContentAsString();
+            JsonNode items = json.readTree(resp).path("data").path("items");
+            assertTrue(items.size() > 0 && items.size() <= 20);
+            for (JsonNode item : items) {
+                assertFalse(item.path("assigned").asBoolean());
+                assertTrue(seenUnassigned.add(item.path("username").asText()),
+                        "Duplicate username across pages: " + item.path("username").asText());
+            }
+        }
+        assertEquals(expectedUnassigned, seenUnassigned.size());
+        assertTrue(seenUnassigned.contains("emp320"));
+        assertFalse(seenUnassigned.contains("emp001"));
+
+        // Page through ALL assigned members (135 > 100) at pageSize=20 -> 7 pages, zero duplicates/gaps.
+        Set<String> seenAssigned = new LinkedHashSet<>();
+        for (int p = 1; p <= 7; p++) {
+            String resp = mvc.perform(get("/tpcoworkapi/admin/mcp/roles/" + role.getId() + "/members")
+                            .param("page", String.valueOf(p))
+                            .param("pageSize", "20")
+                            .header("Authorization", adminBearer))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.total").value(135))
+                    .andExpect(jsonPath("$.data.totalPages").value(7))
+                    .andExpect(jsonPath("$.data.memberCount").value(135))
+                    .andReturn().getResponse().getContentAsString();
+            JsonNode items = json.readTree(resp).path("data").path("items");
+            for (JsonNode item : items) {
+                assertTrue(item.path("assigned").asBoolean());
+                assertTrue(item.path("assignedAt").asLong() > 0);
+                assertTrue(seenAssigned.add(item.path("username").asText()));
+            }
+        }
+        assertEquals(135, seenAssigned.size());
+        assertTrue(seenAssigned.contains("emp001"));
+        assertTrue(seenAssigned.contains("emp135"));
+
+        // membership=all returns all 323 users with accurate assigned boolean flags (supports filter alias too).
+        mvc.perform(get("/tpcoworkapi/admin/mcp/roles/" + role.getId() + "/candidates")
+                        .param("filter", "all")
+                        .param("page", "1")
+                        .param("pageSize", "50")
+                        .header("Authorization", adminBearer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.membership").value("all"))
+                .andExpect(jsonPath("$.data.total").value(323))
+                .andExpect(jsonPath("$.data.totalPages").value(7))
+                .andExpect(jsonPath("$.data.items.length()").value(50));
+
+        // Keyword search on unassigned candidates and assigned members (matches username, displayName, department).
+        mvc.perform(get("/tpcoworkapi/admin/mcp/roles/" + role.getId() + "/candidates")
+                        .param("q", "测试员工250")
+                        .param("membership", "unassigned")
+                        .header("Authorization", adminBearer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(1))
+                .andExpect(jsonPath("$.data.items[0].username").value("emp250"))
+                .andExpect(jsonPath("$.data.items[0].assigned").value(false))
+                .andExpect(jsonPath("$.data.items[0].passwordHash").doesNotExist());
+
+        mvc.perform(get("/tpcoworkapi/admin/mcp/roles/" + role.getId() + "/members")
+                        .param("q", "emp120")
+                        .header("Authorization", adminBearer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(1))
+                .andExpect(jsonPath("$.data.items[0].username").value("emp120"))
+                .andExpect(jsonPath("$.data.items[0].assigned").value(true));
+
+        // Batch add idempotency: mix of 30 already-assigned + 120 new -> addedCount=120, skippedCount=30, memberCount=255.
+        String revBeforeAdd = service.getSettings().getRevision();
+        List<String> mixedBatch = new ArrayList<>();
+        mixedBatch.addAll(seededIds.subList(105, 255)); // 105..134 (30 already in) + 135..254 (120 new)
+        mvc.perform(post("/tpcoworkapi/admin/mcp/roles/" + role.getId() + "/members/batch-add")
+                        .header("Authorization", adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Collections.singletonMap("userIds", mixedBatch))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.addedCount").value(120))
+                .andExpect(jsonPath("$.data.skippedCount").value(30))
+                .andExpect(jsonPath("$.data.memberCount").value(255));
+        String revAfterAdd = service.getSettings().getRevision();
+        assertNotEquals(revBeforeAdd, revAfterAdd);
+
+        // Re-running exact same batch-add is fully idempotent and does not bump revision.
+        mvc.perform(post("/tpcoworkapi/admin/mcp/roles/" + role.getId() + "/members/batch-add")
+                        .header("Authorization", adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Collections.singletonMap("userIds", mixedBatch))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.addedCount").value(0))
+                .andExpect(jsonPath("$.data.skippedCount").value(150))
+                .andExpect(jsonPath("$.data.memberCount").value(255));
+        assertEquals(revAfterAdd, service.getSettings().getRevision());
+
+        // Batch add rejects non-existent userId with 400.
+        mvc.perform(post("/tpcoworkapi/admin/mcp/roles/" + role.getId() + "/members/batch-add")
+                        .header("Authorization", adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"userIds\":[\"u-emp-300\",\"u-does-not-exist\"]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400));
+
+        // Batch remove 25 ids (20 assigned + 5 unassigned) -> removedCount=20, skippedCount=5, memberCount=235.
+        List<String> removeBatch = new ArrayList<>();
+        removeBatch.addAll(seededIds.subList(235, 260)); // 235..254 (20 assigned) + 255..259 (5 unassigned)
+        mvc.perform(post("/tpcoworkapi/admin/mcp/roles/" + role.getId() + "/members/batch-remove")
+                        .header("Authorization", adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Collections.singletonMap("userIds", removeBatch))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.removedCount").value(20))
+                .andExpect(jsonPath("$.data.skippedCount").value(5))
+                .andExpect(jsonPath("$.data.memberCount").value(235));
+
+        // Single delete endpoint removes 1 user -> memberCount=234.
+        mvc.perform(delete("/tpcoworkapi/admin/mcp/roles/" + role.getId() + "/members/u-emp-001")
+                        .header("Authorization", adminBearer))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.data.removedCount").value(1))
+                .andExpect(jsonPath("$.data.memberCount").value(234));
+
+        // Pre-provisioned username (not in users table) is visible and removable in members page.
+        mvc.perform(post("/tpcoworkapi/admin/mcp/roles/" + role.getId() + "/members/batch-add")
+                        .header("Authorization", adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"usernames\":[\"future-hire-01\"]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.addedCount").value(1))
+                .andExpect(jsonPath("$.data.memberCount").value(235));
+
+        mvc.perform(get("/tpcoworkapi/admin/mcp/roles/" + role.getId() + "/members")
+                        .param("q", "future-hire-01")
+                        .header("Authorization", adminBearer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(1))
+                .andExpect(jsonPath("$.data.items[0].username").value("future-hire-01"))
+                .andExpect(jsonPath("$.data.items[0].id").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.data.items[0].assigned").value(true));
+
+        mvc.perform(post("/tpcoworkapi/admin/mcp/roles/" + role.getId() + "/members/batch-remove")
+                        .header("Authorization", adminBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"usernames\":[\"future-hire-01\"]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.removedCount").value(1))
+                .andExpect(jsonPath("$.data.memberCount").value(234));
+
+        // Validation errors & 404 for unknown role.
+        mvc.perform(get("/tpcoworkapi/admin/mcp/roles/" + role.getId() + "/candidates")
+                        .param("membership", "invalid-mode")
+                        .header("Authorization", adminBearer))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get("/tpcoworkapi/admin/mcp/roles/missing-role/candidates")
+                        .header("Authorization", adminBearer))
+                .andExpect(status().isNotFound());
+
+        // Non-admin user receives 403 across all paginated/batch endpoints.
+        mvc.perform(get("/tpcoworkapi/admin/mcp/roles/" + role.getId() + "/candidates")
+                        .header("Authorization", aliceBearer))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/tpcoworkapi/admin/mcp/roles/" + role.getId() + "/members")
+                        .header("Authorization", aliceBearer))
+                .andExpect(status().isForbidden());
+        mvc.perform(post("/tpcoworkapi/admin/mcp/roles/" + role.getId() + "/members/batch-add")
+                        .header("Authorization", aliceBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"userIds\":[\"u-alice\"]}"))
+                .andExpect(status().isForbidden());
+        mvc.perform(post("/tpcoworkapi/admin/mcp/roles/" + role.getId() + "/members/batch-remove")
+                        .header("Authorization", aliceBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"userIds\":[\"u-alice\"]}"))
+                .andExpect(status().isForbidden());
+        mvc.perform(delete("/tpcoworkapi/admin/mcp/roles/" + role.getId() + "/members/u-emp-002")
+                        .header("Authorization", aliceBearer))
+                .andExpect(status().isForbidden());
     }
 
     @Test
@@ -733,6 +976,114 @@ class McpManagementServiceTest {
         }
 
         @Override
+        public Map<String, Integer> countUsersByRole() {
+            Map<String, Integer> counts = new HashMap<>();
+            for (RoleUserRow row : roleUsers) {
+                Integer prev = counts.get(row.getRoleId());
+                counts.put(row.getRoleId(), Integer.valueOf(prev == null ? 1 : prev.intValue() + 1));
+            }
+            return counts;
+        }
+
+        @Override
+        public int countRoleUsers(String roleId) {
+            int count = 0;
+            for (RoleUserRow row : roleUsers) {
+                if (roleId.equals(row.getRoleId())) {
+                    count++;
+                }
+            }
+            return count;
+        }
+
+        @Override
+        public long countRoleUsersPage(String roleId, String query, String membership) {
+            return buildRoleUserPageRows(roleId, query, membership).size();
+        }
+
+        @Override
+        public List<RoleUserPageRow> listRoleUsersPage(String roleId, String query, String membership, int limit, int offset) {
+            List<RoleUserPageRow> matched = buildRoleUserPageRows(roleId, query, membership);
+            if (offset >= matched.size()) {
+                return Collections.emptyList();
+            }
+            return new ArrayList<>(matched.subList(offset, Math.min(matched.size(), offset + limit)));
+        }
+
+        private List<RoleUserPageRow> buildRoleUserPageRows(String roleId, String query, String membership) {
+            String q = query == null ? "" : query.toLowerCase(Locale.ROOT);
+            Map<String, RoleUserRow> assignedByUsername = new HashMap<>();
+            for (RoleUserRow ru : roleUsers) {
+                if (roleId.equals(ru.getRoleId())) {
+                    assignedByUsername.put(ru.getUsername(), ru);
+                }
+            }
+            Map<String, UserRow> userByUsername = new HashMap<>();
+            for (UserRow u : users) {
+                userByUsername.put(u.getUsername(), u);
+            }
+
+            List<RoleUserPageRow> result = new ArrayList<>();
+            if (McpManagementService.MEMBERSHIP_ASSIGNED.equals(membership)) {
+                for (RoleUserRow ru : assignedByUsername.values()) {
+                    UserRow u = userByUsername.get(ru.getUsername());
+                    if (matchesQuery(q, ru.getUsername(), u == null ? null : u.getDisplayName(), u == null ? null : u.getDepartment())) {
+                        result.add(new RoleUserPageRow(
+                                u == null ? null : u.getId(),
+                                ru.getUsername(),
+                                u == null ? null : u.getDisplayName(),
+                                u == null ? null : u.getDepartment(),
+                                u == null ? null : u.getRole(),
+                                true,
+                                Long.valueOf(ru.getCreatedAt())
+                        ));
+                    }
+                }
+            } else {
+                for (UserRow u : users) {
+                    RoleUserRow ru = assignedByUsername.get(u.getUsername());
+                    boolean isAssigned = ru != null;
+                    if (McpManagementService.MEMBERSHIP_UNASSIGNED.equals(membership) && isAssigned) {
+                        continue;
+                    }
+                    if (matchesQuery(q, u.getUsername(), u.getDisplayName(), u.getDepartment())) {
+                        result.add(new RoleUserPageRow(
+                                u.getId(),
+                                u.getUsername(),
+                                u.getDisplayName(),
+                                u.getDepartment(),
+                                u.getRole(),
+                                isAssigned,
+                                isAssigned ? Long.valueOf(ru.getCreatedAt()) : null
+                        ));
+                    }
+                }
+            }
+            Collections.sort(result, new Comparator<RoleUserPageRow>() {
+                @Override
+                public int compare(RoleUserPageRow a, RoleUserPageRow b) {
+                    int c = a.getUsername().compareTo(b.getUsername());
+                    if (c != 0) {
+                        return c;
+                    }
+                    String aid = a.getId() == null ? "" : a.getId();
+                    String bid = b.getId() == null ? "" : b.getId();
+                    return aid.compareTo(bid);
+                }
+            });
+            return result;
+        }
+
+        private static boolean matchesQuery(String q, String username, String displayName, String department) {
+            if (q == null || q.isEmpty()) {
+                return true;
+            }
+            return (username != null && username.toLowerCase(Locale.ROOT).contains(q))
+                    || (displayName != null && displayName.toLowerCase(Locale.ROOT).contains(q))
+                    || (department != null && department.toLowerCase(Locale.ROOT).contains(q));
+        }
+
+        @Override
         public List<String> listRoleUsernames(String roleId) {
             List<String> names = new ArrayList<>();
             for (RoleUserRow row : roleUsers) {
@@ -748,6 +1099,49 @@ class McpManagementServiceTest {
         public void replaceRoleUsers(String roleId, List<RoleUserRow> rows) {
             deleteRoleUsersByRoleId(roleId);
             roleUsers.addAll(rows);
+        }
+
+        @Override
+        public int addRoleUsers(String roleId, List<RoleUserRow> rows) {
+            Set<String> existing = new HashSet<>(listRoleUsernames(roleId));
+            int added = 0;
+            for (RoleUserRow row : rows) {
+                if (existing.add(row.getUsername())) {
+                    roleUsers.add(row);
+                    added++;
+                }
+            }
+            return added;
+        }
+
+        @Override
+        public int removeRoleUsers(String roleId, Collection<String> usernames) {
+            Set<String> targets = new HashSet<>(usernames);
+            int before = roleUsers.size();
+            roleUsers.removeIf(row -> roleId.equals(row.getRoleId()) && targets.contains(row.getUsername()));
+            return before - roleUsers.size();
+        }
+
+        @Override
+        public UserRow findUserById(String id) {
+            for (UserRow u : users) {
+                if (id.equals(u.getId())) {
+                    return u;
+                }
+            }
+            return null;
+        }
+
+        @Override
+        public List<UserRow> findUsersByIds(Collection<String> ids) {
+            Set<String> targetIds = new HashSet<>(ids);
+            List<UserRow> found = new ArrayList<>();
+            for (UserRow u : users) {
+                if (targetIds.contains(u.getId())) {
+                    found.add(u);
+                }
+            }
+            return found;
         }
 
         @Override

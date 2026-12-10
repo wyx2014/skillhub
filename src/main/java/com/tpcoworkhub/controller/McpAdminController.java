@@ -5,8 +5,11 @@ import com.tpcoworkhub.auth.AuthUser;
 import com.tpcoworkhub.common.Result;
 import com.tpcoworkhub.dto.McpDto.ProbeResult;
 import com.tpcoworkhub.dto.McpDto.RoleAdminView;
+import com.tpcoworkhub.dto.McpDto.RoleMembersBatchRequest;
+import com.tpcoworkhub.dto.McpDto.RoleMembersMutationResult;
 import com.tpcoworkhub.dto.McpDto.RoleServersUpdateRequest;
 import com.tpcoworkhub.dto.McpDto.RoleUpsertRequest;
+import com.tpcoworkhub.dto.McpDto.RoleUserPageView;
 import com.tpcoworkhub.dto.McpDto.RoleUsersUpdateRequest;
 import com.tpcoworkhub.dto.McpDto.RoleUsersView;
 import com.tpcoworkhub.dto.McpDto.ServerAdminView;
@@ -197,6 +200,91 @@ public class McpAdminController {
         }
     }
 
+    @GetMapping("/roles/{id}/candidates")
+    public ResponseEntity<Result<RoleUserPageView>> listRoleCandidates(
+            @RequestAttribute(AuthInterceptor.AUTH_USER_ATTR) AuthUser principal,
+            @PathVariable String id,
+            @RequestParam(value = "q", required = false, defaultValue = "") String q,
+            @RequestParam(value = "page", required = false, defaultValue = "1") Integer page,
+            @RequestParam(value = "pageSize", required = false, defaultValue = "20") Integer pageSize,
+            @RequestParam(value = "membership", required = false) String membership,
+            @RequestParam(value = "filter", required = false) String filter) {
+        requireAdmin(principal);
+        String effectiveMembership = resolveMembership(membership, filter, McpManagementService.MEMBERSHIP_UNASSIGNED);
+        try {
+            return ok(mcpService.pageRoleUsers(id, q, effectiveMembership, page, pageSize));
+        } catch (McpManagementService.NotFoundException e) {
+            return error(HttpStatus.NOT_FOUND, e.getMessage());
+        } catch (IllegalArgumentException e) {
+            return error(HttpStatus.BAD_REQUEST, e.getMessage());
+        }
+    }
+
+    @GetMapping("/roles/{id}/members")
+    public ResponseEntity<Result<RoleUserPageView>> listRoleMembers(
+            @RequestAttribute(AuthInterceptor.AUTH_USER_ATTR) AuthUser principal,
+            @PathVariable String id,
+            @RequestParam(value = "q", required = false, defaultValue = "") String q,
+            @RequestParam(value = "page", required = false, defaultValue = "1") Integer page,
+            @RequestParam(value = "pageSize", required = false, defaultValue = "20") Integer pageSize,
+            @RequestParam(value = "membership", required = false) String membership,
+            @RequestParam(value = "filter", required = false) String filter) {
+        requireAdmin(principal);
+        String effectiveMembership = resolveMembership(membership, filter, McpManagementService.MEMBERSHIP_ASSIGNED);
+        try {
+            return ok(mcpService.pageRoleUsers(id, q, effectiveMembership, page, pageSize));
+        } catch (McpManagementService.NotFoundException e) {
+            return error(HttpStatus.NOT_FOUND, e.getMessage());
+        } catch (IllegalArgumentException e) {
+            return error(HttpStatus.BAD_REQUEST, e.getMessage());
+        }
+    }
+
+    @PostMapping("/roles/{id}/members/batch-add")
+    public ResponseEntity<Result<RoleMembersMutationResult>> batchAddRoleMembers(
+            @RequestAttribute(AuthInterceptor.AUTH_USER_ATTR) AuthUser principal,
+            @PathVariable String id,
+            @RequestBody(required = false) RoleMembersBatchRequest input) {
+        Users admin = requireAdmin(principal);
+        try {
+            return ok(mcpService.batchAddRoleUsers(id, input, admin.getUsername()));
+        } catch (McpManagementService.NotFoundException e) {
+            return error(HttpStatus.NOT_FOUND, e.getMessage());
+        } catch (IllegalArgumentException e) {
+            return error(HttpStatus.BAD_REQUEST, e.getMessage());
+        }
+    }
+
+    @PostMapping("/roles/{id}/members/batch-remove")
+    public ResponseEntity<Result<RoleMembersMutationResult>> batchRemoveRoleMembers(
+            @RequestAttribute(AuthInterceptor.AUTH_USER_ATTR) AuthUser principal,
+            @PathVariable String id,
+            @RequestBody(required = false) RoleMembersBatchRequest input) {
+        Users admin = requireAdmin(principal);
+        try {
+            return ok(mcpService.batchRemoveRoleUsers(id, input, admin.getUsername()));
+        } catch (McpManagementService.NotFoundException e) {
+            return error(HttpStatus.NOT_FOUND, e.getMessage());
+        } catch (IllegalArgumentException e) {
+            return error(HttpStatus.BAD_REQUEST, e.getMessage());
+        }
+    }
+
+    @DeleteMapping("/roles/{id}/members/{userId}")
+    public ResponseEntity<Result<RoleMembersMutationResult>> removeRoleMember(
+            @RequestAttribute(AuthInterceptor.AUTH_USER_ATTR) AuthUser principal,
+            @PathVariable String id,
+            @PathVariable String userId) {
+        Users admin = requireAdmin(principal);
+        try {
+            return ok(mcpService.removeRoleUser(id, userId, admin.getUsername()));
+        } catch (McpManagementService.NotFoundException e) {
+            return error(HttpStatus.NOT_FOUND, e.getMessage());
+        } catch (IllegalArgumentException e) {
+            return error(HttpStatus.BAD_REQUEST, e.getMessage());
+        }
+    }
+
     @GetMapping("/roles/{id}/users")
     public ResponseEntity<Result<RoleUsersView>> getRoleUsers(
             @RequestAttribute(AuthInterceptor.AUTH_USER_ATTR) AuthUser principal,
@@ -234,6 +322,16 @@ public class McpAdminController {
             @RequestParam(value = "limit", required = false, defaultValue = "100") Integer limit) {
         requireAdmin(principal);
         return ok(mcpService.searchUsers(q, limit));
+    }
+
+    private static String resolveMembership(String membership, String filter, String defaultValue) {
+        if (membership != null && !membership.trim().isEmpty()) {
+            return membership.trim();
+        }
+        if (filter != null && !filter.trim().isEmpty()) {
+            return filter.trim();
+        }
+        return defaultValue;
     }
 
     private Users requireAdmin(AuthUser principal) {

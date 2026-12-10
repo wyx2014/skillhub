@@ -429,11 +429,16 @@ Authorization: Bearer <token>
 | GET / POST | `/tpcoworkapi/admin/mcp/servers` | 列表（密钥仅展示 `headerKeys`/`queryKeys`/`hasSecrets`，不回显明文）或新增 MCP 服务 |
 | PUT / DELETE | `/tpcoworkapi/admin/mcp/servers/{id}` | 更新（`headers`/`query` 中已有键传 `null` 保留原加密值，省略则移除）或删除服务并级联清理角色绑定 |
 | POST | `/tpcoworkapi/admin/mcp/servers/{id}/test` | 服务端发起 Streamable-HTTP MCP 握手与 `tools/list` 探测（支持 JSON/SSE，响应脱敏且不跟随重定向） |
-| GET / POST | `/tpcoworkapi/admin/mcp/roles` | 查询或创建 MCP 角色 |
+| GET / POST | `/tpcoworkapi/admin/mcp/roles` | 查询（返回准确 SQL `COUNT(*)` 的 `memberCount` / `userCount`）或创建 MCP 角色 |
 | PUT / DELETE | `/tpcoworkapi/admin/mcp/roles/{id}` | 更新或删除角色（级联清理服务与员工绑定） |
 | PUT | `/tpcoworkapi/admin/mcp/roles/{id}/servers` | 原子替换角色关联的 `serverIds` |
-| GET / PUT | `/tpcoworkapi/admin/mcp/roles/{id}/users` | 读取或原子替换角色关联的员工 `usernames`（支持预授权未首次登录账号） |
-| GET | `/tpcoworkapi/admin/mcp/users?q=&limit=100` | 按 `username` / `display_name` / `department` 检索员工目录与当前 MCP 角色 |
+| GET | `/tpcoworkapi/admin/mcp/roles/{id}/candidates` | 服务端分页查询角色候选用户（参数 `q`、`page`、`pageSize`、`membership`/`filter`=`unassigned`/`assigned`/`all`，返回 `items`、`total`、`page`、`pageSize`、`totalPages`、`memberCount`） |
+| GET | `/tpcoworkapi/admin/mcp/roles/{id}/members` | 服务端分页查询角色已加入成员（支持 `q`、`page`、`pageSize`，含预授权账号） |
+| POST | `/tpcoworkapi/admin/mcp/roles/{id}/members/batch-add` | 批量幂等加入成员（支持 `userIds` 校验存在性及可选 `usernames`，返回 `addedCount`、`skippedCount`、`memberCount`） |
+| POST | `/tpcoworkapi/admin/mcp/roles/{id}/members/batch-remove` | 批量移除角色成员（支持 `userIds` / `usernames`，返回 `removedCount`、`skippedCount`、`memberCount`） |
+| DELETE | `/tpcoworkapi/admin/mcp/roles/{id}/members/{userId}` | 移除单个角色成员并返回最新 `memberCount` |
+| GET / PUT | `/tpcoworkapi/admin/mcp/roles/{id}/users` | 兼容接口：读取或原子替换角色关联的员工 `usernames` |
+| GET | `/tpcoworkapi/admin/mcp/users?q=&limit=100` | 兼容接口：按 `username` / `display_name` / `department` 检索员工目录与当前 MCP 角色 |
 
 ## Web
 
