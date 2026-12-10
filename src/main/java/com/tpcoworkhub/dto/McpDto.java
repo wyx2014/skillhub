@@ -125,6 +125,7 @@ public final class McpDto {
         private List<String> serverIds;
         private List<String> serverNames;
         private int userCount;
+        private int memberCount;
         private List<String> usernames;
         private long createdAt;
         private long updatedAt;
@@ -160,6 +161,54 @@ public final class McpDto {
     public static class RoleUsersView {
         private String roleId;
         private List<String> usernames;
+        private int userCount;
+    }
+
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class RoleUserItem {
+        private String id;
+        private String username;
+        private String displayName;
+        private String department;
+        private String role;
+        private boolean assigned;
+        private Long assignedAt;
+    }
+
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class RoleUserPageView {
+        private String roleId;
+        private String membership;
+        private String query;
+        private List<RoleUserItem> items;
+        private long total;
+        private int page;
+        private int pageSize;
+        private int totalPages;
+        private int memberCount;
+    }
+
+    @Data
+    @NoArgsConstructor
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public static class RoleMembersBatchRequest {
+        private List<String> userIds;
+        private List<String> usernames;
+    }
+
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class RoleMembersMutationResult {
+        private String roleId;
+        private int addedCount;
+        private int removedCount;
+        private int skippedCount;
+        private int memberCount;
         private int userCount;
     }
 

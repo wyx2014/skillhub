@@ -4,7 +4,9 @@ import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 
 /** Persistence contract for MCP settings, servers, roles, bindings, and user directory search. */
 public interface McpRepository {
@@ -55,9 +57,25 @@ public interface McpRepository {
 
     List<RoleUserRow> listAllRoleUsers();
 
+    Map<String, Integer> countUsersByRole();
+
+    int countRoleUsers(String roleId);
+
+    long countRoleUsersPage(String roleId, String query, String membership);
+
+    List<RoleUserPageRow> listRoleUsersPage(String roleId, String query, String membership, int limit, int offset);
+
     List<String> listRoleUsernames(String roleId);
 
     void replaceRoleUsers(String roleId, List<RoleUserRow> rows);
+
+    int addRoleUsers(String roleId, List<RoleUserRow> rows);
+
+    int removeRoleUsers(String roleId, Collection<String> usernames);
+
+    UserRow findUserById(String id);
+
+    List<UserRow> findUsersByIds(Collection<String> ids);
 
     List<UserRow> searchUsers(String query, int limit);
 
@@ -134,5 +152,18 @@ public interface McpRepository {
         private String displayName;
         private String department;
         private String role;
+    }
+
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    class RoleUserPageRow {
+        private String id;
+        private String username;
+        private String displayName;
+        private String department;
+        private String role;
+        private boolean assigned;
+        private Long assignedAt;
     }
 }

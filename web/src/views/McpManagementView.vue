@@ -235,7 +235,7 @@
               <th>{{ t('描述') }}</th>
               <th>{{ t('状态') }}</th>
               <th>{{ t('已分配 MCP') }}</th>
-              <th>{{ t('已分配员工数') }}</th>
+              <th>{{ t('已分配成员') }}</th>
               <th>{{ t('操作') }}</th>
             </tr>
           </thead>
@@ -262,7 +262,7 @@
                 <span v-else class="mcp-cell-sub">{{ t('未分配') }}</span>
               </td>
               <td>
-                <span class="adm-badge">{{ role.userCount }}</span>
+                <span class="adm-badge">{{ role.memberCount ?? role.userCount }}</span>
               </td>
               <td>
                 <div class="mcp-role-actions">
@@ -282,7 +282,7 @@
                     @click="openRoleUsersModal(role)"
                   >
                     <Users :size="13" />
-                    <span>{{ t('分配员工') }}</span>
+                    <span>{{ t('分配用户') }}</span>
                   </button>
                   <button
                     type="button"
@@ -742,151 +742,454 @@
       </div>
     </div>
 
-    <!-- Modal: Assign Users to Role -->
+    <!-- Modal: Assign Users to Role (Server-side Paginated) -->
     <div
       v-if="roleUsersModal.visible"
       class="mcp-modal-mask"
       @click.self="closeRoleUsersModal"
       @keydown.esc="closeRoleUsersModal"
     >
-      <div class="mcp-modal mcp-modal-lg" role="dialog" aria-modal="true">
+      <div class="mcp-modal mcp-modal-users" role="dialog" aria-modal="true" :aria-label="t('分配用户')">
         <div class="mcp-modal-head">
           <div>
-            <h3>{{ t('为角色分配员工') }}</h3>
-            <p v-if="roleUsersModal.role" class="mcp-modal-sub">
-              {{ roleUsersModal.role.displayName }} · {{ t('已选 {count} 人', { count: roleUsersModal.selectedUsernames.length }) }}
-            </p>
+            <h3>{{ t('分配用户') }}</h3>
+            <p v-if="roleUsersModal.role" class="mcp-modal-sub">{{ roleUsersModal.role.displayName }}</p>
           </div>
           <button type="button" class="adm-drawer-close" :aria-label="t('关闭')" @click="closeRoleUsersModal">
             <X :size="17" />
           </button>
         </div>
 
-        <div class="mcp-modal-body">
-          <div v-if="roleUsersModal.error" class="adm-alert error" role="alert">
-            {{ t(roleUsersModal.error) }}
+        <div class="mcp-users-tabs-bar">
+          <div class="adm-segmented" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="roleUsersModal.activeTab === 'add'"
+              :class="{ active: roleUsersModal.activeTab === 'add' }"
+              @click="switchRoleUsersTab('add')"
+            >
+              <UserPlus :size="14" />
+              <span>{{ t('添加用户') }}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="roleUsersModal.activeTab === 'members'"
+              :class="{ active: roleUsersModal.activeTab === 'members' }"
+              @click="switchRoleUsersTab('members')"
+            >
+              <Users :size="14" />
+              <span>{{ t('已加入成员') }}</span>
+              <span class="mcp-tab-count">{{ roleUsersModal.memberCount }}</span>
+            </button>
           </div>
+          <span v-if="roleUsersModal.notice" class="mcp-inline-notice" role="status">
+            <CheckCircle2 :size="14" />
+            <span>{{ roleUsersModal.notice }}</span>
+          </span>
+        </div>
 
-          <div class="mcp-user-toolbar">
-            <label class="adm-search mcp-user-search">
+        <div v-if="roleUsersModal.error" class="mcp-users-error-wrap">
+          <div class="adm-alert error" role="alert">
+            <span>{{ t(roleUsersModal.error) }}</span>
+          </div>
+        </div>
+
+        <!-- Tab 1: Add Users -->
+        <template v-if="roleUsersModal.activeTab === 'add'">
+          <div class="mcp-users-toolbar">
+            <label class="adm-search mcp-users-search">
               <Search :size="14" />
               <input
-                v-model="roleUsersModal.query"
-                :placeholder="t('按账号、姓名或部门搜索员工')"
-                @keydown.enter.prevent="loadDirectoryUsers"
+                v-model="roleUsersModal.addQuery"
+                type="text"
+                maxlength="200"
+                :placeholder="t('按姓名、账号或部门搜索')"
+                :aria-label="t('按姓名、账号或部门搜索')"
+                @input="scheduleAddSearch"
+                @keydown.enter.prevent="triggerAddSearchNow"
               />
+              <button
+                v-if="roleUsersModal.addQuery"
+                type="button"
+                class="mcp-search-clear"
+                :aria-label="t('清空')"
+                @click="clearAddSearch"
+              >
+                <X :size="13" />
+              </button>
             </label>
-            <button
-              type="button"
-              class="adm-btn adm-btn-sm"
-              :disabled="roleUsersModal.loading"
-              @click="loadDirectoryUsers"
-            >
-              {{ t('搜索') }}
-            </button>
-            <button
-              type="button"
-              class="adm-btn adm-btn-sm"
-              :disabled="roleUsersModal.users.length === 0"
-              @click="selectAllFilteredUsers(true)"
-            >
-              {{ t('全选当前结果') }}
-            </button>
-            <button
-              type="button"
-              class="adm-btn adm-btn-sm"
-              :disabled="roleUsersModal.users.length === 0"
-              @click="selectAllFilteredUsers(false)"
-            >
-              {{ t('取消全选') }}
-            </button>
-          </div>
-
-          <div class="mcp-user-list">
-            <div v-if="roleUsersModal.loading" class="mcp-subbox-empty">
-              {{ t('正在查询员工列表…') }}
-            </div>
-            <div v-else-if="roleUsersModal.users.length === 0" class="mcp-subbox-empty">
-              {{ t('未找到匹配的员工记录') }}
-            </div>
-            <label
-              v-for="user in roleUsersModal.users"
-              v-else
-              :key="user.id"
-              class="mcp-checklist-item"
-            >
-              <input
-                v-model="roleUsersModal.selectedUsernames"
-                type="checkbox"
-                :value="user.username"
-              />
-              <div class="mcp-checklist-copy">
-                <div class="mcp-checklist-title">
-                  <strong class="adm-mono">{{ user.username }}</strong>
-                  <span v-if="user.displayName">{{ user.displayName }}</span>
-                  <span v-if="user.department" class="adm-badge">{{ user.department }}</span>
-                  <span v-if="user.role === 'admin'" class="adm-badge adm-badge-info">{{ t('管理员') }}</span>
-                </div>
-              </div>
-            </label>
-          </div>
-
-          <!-- Manual Pre-provisioning Input -->
-          <div class="mcp-subbox">
-            <div class="mcp-subbox-head">
-              <div>
-                <strong>{{ t('手动添加员工账号（支持未首次登录的预授权账号）') }}</strong>
-                <p>{{ t('可输入多个账号，用逗号、空格或换行分隔。') }}</p>
-              </div>
-            </div>
-            <div class="mcp-manual-row">
-              <input
-                v-model="roleUsersModal.manualInput"
-                class="adm-input adm-mono"
-                :placeholder="t('例如：zhangsan, lisi')"
-                @keydown.enter.prevent="addManualUsernames"
-              />
-              <button type="button" class="adm-btn adm-btn-sm" @click="addManualUsernames">
-                <Plus :size="13" />
-                <span>{{ t('添加账号') }}</span>
+            <div class="adm-segmented mcp-filter-segmented" role="group" :aria-label="t('筛选成员状态')">
+              <button
+                type="button"
+                :class="{ active: roleUsersModal.addMembership === 'unassigned' }"
+                @click="setAddMembership('unassigned')"
+              >
+                {{ t('仅看未加入') }}
+              </button>
+              <button
+                type="button"
+                :class="{ active: roleUsersModal.addMembership === 'all' }"
+                @click="setAddMembership('all')"
+              >
+                {{ t('全部用户') }}
               </button>
             </div>
-            <div v-if="roleUsersModal.selectedUsernames.length" class="mcp-selected-chips">
-              <span v-for="uname in roleUsersModal.selectedUsernames" :key="uname" class="mcp-user-chip">
-                <code class="adm-mono">{{ uname }}</code>
-                <button type="button" :aria-label="t('移除')" @click="removeSelectedUsername(uname)">
-                  <X :size="12" />
-                </button>
+          </div>
+
+          <div v-if="roleUsersModal.selectedAddIds.length > 0" class="mcp-selection-bar">
+            <div class="mcp-selection-meta">
+              <strong>{{ t('已选 {count} 人', { count: roleUsersModal.selectedAddIds.length }) }}</strong>
+              <button
+                type="button"
+                class="adm-link-btn"
+                :disabled="roleUsersModal.mutating"
+                @click="clearAddSelection"
+              >
+                {{ t('清空已选') }}
+              </button>
+            </div>
+            <button
+              type="button"
+              class="adm-btn adm-btn-sm adm-btn-primary"
+              :disabled="roleUsersModal.mutating"
+              @click="handleBatchAddUsers"
+            >
+              <UserPlus :size="13" />
+              <span>{{ t('加入角色 ({count})', { count: roleUsersModal.selectedAddIds.length }) }}</span>
+            </button>
+          </div>
+
+          <div class="mcp-users-table-wrap">
+            <div v-if="roleUsersModal.addLoading && roleUsersModal.addItems.length === 0" class="mcp-users-empty" role="status">
+              <RefreshCw :size="18" class="adm-spin" />
+              <span>{{ t('正在加载用户列表…') }}</span>
+            </div>
+            <div v-else-if="roleUsersModal.addItems.length === 0" class="mcp-users-empty">
+              <Users :size="20" />
+              <span>
+                {{
+                  roleUsersModal.addQuery.trim()
+                    ? t('未找到匹配的用户')
+                    : roleUsersModal.addMembership === 'unassigned'
+                      ? t('所有用户均已加入该角色')
+                      : t('暂无用户记录')
+                }}
               </span>
             </div>
+            <table v-else class="adm-table mcp-users-table">
+              <thead>
+                <tr>
+                  <th class="mcp-col-check">
+                    <input
+                      type="checkbox"
+                      class="mcp-checkbox"
+                      :checked="addPageSelection.allSelected"
+                      :indeterminate.prop="addPageSelection.someSelected"
+                      :disabled="addPageSelection.selectableCount === 0 || roleUsersModal.mutating"
+                      :aria-label="t('全选本页')"
+                      @change="toggleAddPageAll(($event.target as HTMLInputElement).checked)"
+                    />
+                  </th>
+                  <th>{{ t('用户姓名') }}</th>
+                  <th>{{ t('账号') }}</th>
+                  <th>{{ t('部门') }}</th>
+                  <th class="mcp-col-status">{{ t('状态') }}</th>
+                  <th class="mcp-col-action">{{ t('操作') }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="user in roleUsersModal.addItems"
+                  :key="user.id || user.username"
+                  :class="{ 'mcp-user-row-assigned': user.assigned }"
+                >
+                  <td class="mcp-col-check">
+                    <input
+                      type="checkbox"
+                      class="mcp-checkbox"
+                      :checked="Boolean(user.id && selectedAddIdSet.has(user.id))"
+                      :disabled="user.assigned || !user.id || roleUsersModal.mutating"
+                      :aria-label="user.displayName || user.username"
+                      @change="toggleAddRow(user, ($event.target as HTMLInputElement).checked)"
+                    />
+                  </td>
+                  <td>
+                    <div class="mcp-user-name-cell">
+                      <span class="mcp-user-name">{{ user.displayName || user.username }}</span>
+                      <span v-if="user.role === 'admin'" class="adm-badge adm-badge-info mcp-role-tag">
+                        {{ t('管理员') }}
+                      </span>
+                    </div>
+                  </td>
+                  <td>
+                    <code class="adm-mono mcp-user-account">{{ user.username }}</code>
+                  </td>
+                  <td class="mcp-user-dept">{{ user.department || '—' }}</td>
+                  <td class="mcp-col-status">
+                    <span v-if="user.assigned" class="adm-badge adm-badge-success">{{ t('已加入') }}</span>
+                    <span v-else class="mcp-status-muted">{{ t('未加入') }}</span>
+                  </td>
+                  <td class="mcp-col-action">
+                    <button
+                      v-if="!user.assigned && user.id"
+                      type="button"
+                      class="adm-btn adm-btn-sm"
+                      :disabled="roleUsersModal.mutating"
+                      @click="handleSingleAddUser(user)"
+                    >
+                      {{ t('加入') }}
+                    </button>
+                    <span v-else class="mcp-status-muted">—</span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
           </div>
-        </div>
 
-        <div class="mcp-modal-foot">
-          <button
-            type="button"
-            class="adm-btn adm-btn-sm"
-            :disabled="roleUsersModal.saving"
-            @click="closeRoleUsersModal"
-          >
-            {{ t('取消') }}
-          </button>
-          <button
-            type="button"
-            class="adm-btn adm-btn-sm adm-btn-primary"
-            :disabled="roleUsersModal.saving"
-            @click="submitRoleUsers"
-          >
-            {{ t(roleUsersModal.saving ? '正在保存…' : '保存分配') }}
-          </button>
-        </div>
+          <div class="mcp-users-pager">
+            <span class="adm-pager-meta">
+              {{
+                roleUsersModal.addTotal > 0
+                  ? t('共 {total} 人 · 第 {page} / {totalPages} 页', {
+                      total: roleUsersModal.addTotal,
+                      page: roleUsersModal.addPage,
+                      totalPages: Math.max(1, roleUsersModal.addTotalPages),
+                    })
+                  : t('共 {total} 人', { total: 0 })
+              }}
+            </span>
+            <div class="mcp-pager-controls">
+              <select
+                :value="roleUsersModal.addPageSize"
+                class="adm-select mcp-page-size-select"
+                :aria-label="t('每页条数')"
+                :disabled="roleUsersModal.addLoading"
+                @change="changeAddPageSize(Number(($event.target as HTMLSelectElement).value))"
+              >
+                <option :value="20">{{ t('{count} 条/页', { count: 20 }) }}</option>
+                <option :value="50">{{ t('{count} 条/页', { count: 50 }) }}</option>
+                <option :value="100">{{ t('{count} 条/页', { count: 100 }) }}</option>
+              </select>
+              <button
+                type="button"
+                class="adm-btn adm-btn-sm"
+                :disabled="roleUsersModal.addPage <= 1 || roleUsersModal.addLoading"
+                @click="goAddPage(roleUsersModal.addPage - 1)"
+              >
+                {{ t('上一页') }}
+              </button>
+              <template v-for="(item, idx) in addPaginationItems" :key="`ap-${idx}-${item}`">
+                <span v-if="item === 'ellipsis'" class="mcp-pager-ellipsis">…</span>
+                <button
+                  v-else
+                  type="button"
+                  class="adm-btn adm-btn-sm mcp-page-num"
+                  :class="{ 'adm-btn-primary': item === roleUsersModal.addPage }"
+                  :disabled="roleUsersModal.addLoading"
+                  @click="goAddPage(item)"
+                >
+                  {{ item }}
+                </button>
+              </template>
+              <button
+                type="button"
+                class="adm-btn adm-btn-sm"
+                :disabled="roleUsersModal.addPage >= roleUsersModal.addTotalPages || roleUsersModal.addLoading"
+                @click="goAddPage(roleUsersModal.addPage + 1)"
+              >
+                {{ t('下一页') }}
+              </button>
+            </div>
+          </div>
+        </template>
+
+        <!-- Tab 2: Assigned Members -->
+        <template v-else>
+          <div class="mcp-users-toolbar">
+            <label class="adm-search mcp-users-search">
+              <Search :size="14" />
+              <input
+                v-model="roleUsersModal.membersQuery"
+                type="text"
+                maxlength="200"
+                :placeholder="t('按姓名、账号或部门搜索已加入成员')"
+                :aria-label="t('按姓名、账号或部门搜索已加入成员')"
+                @input="scheduleMembersSearch"
+                @keydown.enter.prevent="triggerMembersSearchNow"
+              />
+              <button
+                v-if="roleUsersModal.membersQuery"
+                type="button"
+                class="mcp-search-clear"
+                :aria-label="t('清空')"
+                @click="clearMembersSearch"
+              >
+                <X :size="13" />
+              </button>
+            </label>
+          </div>
+
+          <div v-if="roleUsersModal.selectedMemberKeys.length > 0" class="mcp-selection-bar danger">
+            <div class="mcp-selection-meta">
+              <strong>{{ t('已选 {count} 人', { count: roleUsersModal.selectedMemberKeys.length }) }}</strong>
+              <button
+                type="button"
+                class="adm-link-btn"
+                :disabled="roleUsersModal.mutating"
+                @click="clearMembersSelection"
+              >
+                {{ t('清空已选') }}
+              </button>
+            </div>
+            <button
+              type="button"
+              class="adm-btn adm-btn-sm adm-btn-danger-soft"
+              :disabled="roleUsersModal.mutating"
+              @click="handleBatchRemoveMembers"
+            >
+              <UserMinus :size="13" />
+              <span>{{ t('批量移除 ({count})', { count: roleUsersModal.selectedMemberKeys.length }) }}</span>
+            </button>
+          </div>
+
+          <div class="mcp-users-table-wrap">
+            <div v-if="roleUsersModal.membersLoading && roleUsersModal.membersItems.length === 0" class="mcp-users-empty" role="status">
+              <RefreshCw :size="18" class="adm-spin" />
+              <span>{{ t('正在加载成员列表…') }}</span>
+            </div>
+            <div v-else-if="roleUsersModal.membersItems.length === 0" class="mcp-users-empty">
+              <Users :size="20" />
+              <span>
+                {{ roleUsersModal.membersQuery.trim() ? t('未找到匹配的成员') : t('该角色暂无已加入成员') }}
+              </span>
+            </div>
+            <table v-else class="adm-table mcp-users-table">
+              <thead>
+                <tr>
+                  <th class="mcp-col-check">
+                    <input
+                      type="checkbox"
+                      class="mcp-checkbox"
+                      :checked="membersPageSelection.allSelected"
+                      :indeterminate.prop="membersPageSelection.someSelected"
+                      :disabled="membersPageSelection.selectableCount === 0 || roleUsersModal.mutating"
+                      :aria-label="t('全选本页')"
+                      @change="toggleMembersPageAll(($event.target as HTMLInputElement).checked)"
+                    />
+                  </th>
+                  <th>{{ t('用户姓名') }}</th>
+                  <th>{{ t('账号') }}</th>
+                  <th>{{ t('部门') }}</th>
+                  <th class="mcp-col-action">{{ t('操作') }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="member in roleUsersModal.membersItems" :key="memberSelectionKey(member)">
+                  <td class="mcp-col-check">
+                    <input
+                      type="checkbox"
+                      class="mcp-checkbox"
+                      :checked="selectedMemberKeySet.has(memberSelectionKey(member))"
+                      :disabled="roleUsersModal.mutating"
+                      :aria-label="member.displayName || member.username"
+                      @change="toggleMemberRow(member, ($event.target as HTMLInputElement).checked)"
+                    />
+                  </td>
+                  <td>
+                    <div class="mcp-user-name-cell">
+                      <span class="mcp-user-name">{{ member.displayName || member.username }}</span>
+                      <span v-if="member.role === 'admin'" class="adm-badge adm-badge-info mcp-role-tag">
+                        {{ t('管理员') }}
+                      </span>
+                      <span v-else-if="!member.id" class="adm-badge mcp-role-tag">
+                        {{ t('预授权') }}
+                      </span>
+                    </div>
+                  </td>
+                  <td>
+                    <code class="adm-mono mcp-user-account">{{ member.username }}</code>
+                  </td>
+                  <td class="mcp-user-dept">{{ member.department || '—' }}</td>
+                  <td class="mcp-col-action">
+                    <button
+                      type="button"
+                      class="adm-btn adm-btn-sm adm-btn-danger-soft"
+                      :disabled="roleUsersModal.mutating"
+                      @click="handleSingleRemoveMember(member)"
+                    >
+                      {{ t('移除') }}
+                    </button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="mcp-users-pager">
+            <span class="adm-pager-meta">
+              {{
+                roleUsersModal.membersTotal > 0
+                  ? t('共 {total} 人 · 第 {page} / {totalPages} 页', {
+                      total: roleUsersModal.membersTotal,
+                      page: roleUsersModal.membersPage,
+                      totalPages: Math.max(1, roleUsersModal.membersTotalPages),
+                    })
+                  : t('共 {total} 人', { total: 0 })
+              }}
+            </span>
+            <div class="mcp-pager-controls">
+              <select
+                :value="roleUsersModal.membersPageSize"
+                class="adm-select mcp-page-size-select"
+                :aria-label="t('每页条数')"
+                :disabled="roleUsersModal.membersLoading"
+                @change="changeMembersPageSize(Number(($event.target as HTMLSelectElement).value))"
+              >
+                <option :value="20">{{ t('{count} 条/页', { count: 20 }) }}</option>
+                <option :value="50">{{ t('{count} 条/页', { count: 50 }) }}</option>
+                <option :value="100">{{ t('{count} 条/页', { count: 100 }) }}</option>
+              </select>
+              <button
+                type="button"
+                class="adm-btn adm-btn-sm"
+                :disabled="roleUsersModal.membersPage <= 1 || roleUsersModal.membersLoading"
+                @click="goMembersPage(roleUsersModal.membersPage - 1)"
+              >
+                {{ t('上一页') }}
+              </button>
+              <template v-for="(item, idx) in membersPaginationItems" :key="`mp-${idx}-${item}`">
+                <span v-if="item === 'ellipsis'" class="mcp-pager-ellipsis">…</span>
+                <button
+                  v-else
+                  type="button"
+                  class="adm-btn adm-btn-sm mcp-page-num"
+                  :class="{ 'adm-btn-primary': item === roleUsersModal.membersPage }"
+                  :disabled="roleUsersModal.membersLoading"
+                  @click="goMembersPage(item)"
+                >
+                  {{ item }}
+                </button>
+              </template>
+              <button
+                type="button"
+                class="adm-btn adm-btn-sm"
+                :disabled="roleUsersModal.membersPage >= roleUsersModal.membersTotalPages || roleUsersModal.membersLoading"
+                @click="goMembersPage(roleUsersModal.membersPage + 1)"
+              >
+                {{ t('下一页') }}
+              </button>
+            </div>
+          </div>
+        </template>
       </div>
     </div>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   Activity,
   CheckCircle2,
@@ -897,39 +1200,47 @@ import {
   Search,
   Shield,
   Trash2,
+  UserMinus,
+  UserPlus,
   Users,
   X,
 } from 'lucide-vue-next'
 import { t } from '../lib/i18n'
 import {
+  batchAddMcpRoleMembers,
+  batchRemoveMcpRoleMembers,
+  buildPaginationItems,
   buildSecretMapPayload,
   createMcpRole,
   createMcpServer,
   defaultHubTokenBinding,
   deleteMcpRole,
   deleteMcpServer,
+  fetchMcpRoleCandidates,
+  fetchMcpRoleMembers,
   fetchMcpRoles,
-  fetchMcpRoleUsers,
   fetchMcpServers,
   fetchMcpSettings,
+  getPageSelectionState,
   isValidMcpRoleName,
   isValidMcpServerName,
-  mergeFilteredUserSelection,
-  parseManualUsernames,
+  memberSelectionKey,
+  partitionMemberRemovalKeys,
+  removeMcpRoleMember,
   replaceMcpRoleServers,
-  replaceMcpRoleUsers,
-  searchMcpUsers,
+  resolveClampedPage,
   splitEndpointQuery,
   testMcpServer,
+  togglePageSelection,
   updateMcpRole,
   updateMcpServer,
   type McpAuthMode,
   type McpHubTokenBinding,
   type McpProbeResult,
   type McpRoleAdmin,
+  type McpRoleUserItem,
   type McpServerAdmin,
   type McpSettings,
-  type McpUserDirectoryItem,
   type SecretEntryDraft,
 } from '../lib/mcp-admin'
 
@@ -1027,24 +1338,89 @@ const roleServersModal = ref<{
 const roleUsersModal = ref<{
   visible: boolean
   role: McpRoleAdmin | null
-  query: string
-  manualInput: string
-  users: McpUserDirectoryItem[]
-  selectedUsernames: string[]
-  loading: boolean
-  saving: boolean
+  activeTab: 'add' | 'members'
+  memberCount: number
+  addQuery: string
+  addMembership: 'unassigned' | 'all'
+  addPage: number
+  addPageSize: number
+  addTotal: number
+  addTotalPages: number
+  addItems: McpRoleUserItem[]
+  addLoading: boolean
+  selectedAddIds: string[]
+  membersQuery: string
+  membersPage: number
+  membersPageSize: number
+  membersTotal: number
+  membersTotalPages: number
+  membersItems: McpRoleUserItem[]
+  membersLoading: boolean
+  selectedMemberKeys: string[]
+  mutating: boolean
+  notice: string
   error: string
 }>({
   visible: false,
   role: null,
-  query: '',
-  manualInput: '',
-  users: [],
-  selectedUsernames: [],
-  loading: false,
-  saving: false,
+  activeTab: 'add',
+  memberCount: 0,
+  addQuery: '',
+  addMembership: 'unassigned',
+  addPage: 1,
+  addPageSize: 20,
+  addTotal: 0,
+  addTotalPages: 0,
+  addItems: [],
+  addLoading: false,
+  selectedAddIds: [],
+  membersQuery: '',
+  membersPage: 1,
+  membersPageSize: 20,
+  membersTotal: 0,
+  membersTotalPages: 0,
+  membersItems: [],
+  membersLoading: false,
+  selectedMemberKeys: [],
+  mutating: false,
+  notice: '',
   error: '',
 })
+
+let addFetchController: AbortController | null = null
+let membersFetchController: AbortController | null = null
+let addSearchTimer: ReturnType<typeof setTimeout> | null = null
+let membersSearchTimer: ReturnType<typeof setTimeout> | null = null
+let modalNoticeTimer: ReturnType<typeof setTimeout> | null = null
+
+const selectedAddIdSet = computed(() => new Set(roleUsersModal.value.selectedAddIds))
+const selectedMemberKeySet = computed(() => new Set(roleUsersModal.value.selectedMemberKeys))
+
+const addPageSelectableIds = computed(() =>
+  roleUsersModal.value.addItems
+    .filter((item) => !item.assigned && Boolean(item.id))
+    .map((item) => item.id as string),
+)
+
+const addPageSelection = computed(() =>
+  getPageSelectionState(roleUsersModal.value.selectedAddIds, addPageSelectableIds.value),
+)
+
+const membersPageKeys = computed(() =>
+  roleUsersModal.value.membersItems.map((item) => memberSelectionKey(item)),
+)
+
+const membersPageSelection = computed(() =>
+  getPageSelectionState(roleUsersModal.value.selectedMemberKeys, membersPageKeys.value),
+)
+
+const addPaginationItems = computed(() =>
+  buildPaginationItems(roleUsersModal.value.addPage, roleUsersModal.value.addTotalPages),
+)
+
+const membersPaginationItems = computed(() =>
+  buildPaginationItems(roleUsersModal.value.membersPage, roleUsersModal.value.membersTotalPages),
+)
 
 function authModeLabel(mode: McpAuthMode): string {
   if (mode === 'fixed') return '固定密钥'
@@ -1410,90 +1786,384 @@ async function submitRoleServers() {
   }
 }
 
-// ---- Assign Users to Role ----
+// ---- Assign Users to Role (Paginated) ----
 
-async function openRoleUsersModal(role: McpRoleAdmin) {
-  roleUsersModal.value = {
-    visible: true,
-    role,
-    query: '',
-    manualInput: '',
-    users: [],
-    selectedUsernames: [...role.usernames],
-    loading: true,
-    saving: false,
-    error: '',
+function clearRoleUsersTimersAndRequests() {
+  addFetchController?.abort()
+  addFetchController = null
+  membersFetchController?.abort()
+  membersFetchController = null
+  if (addSearchTimer) {
+    clearTimeout(addSearchTimer)
+    addSearchTimer = null
   }
-  try {
-    const [assigned, directory] = await Promise.all([fetchMcpRoleUsers(role.id), searchMcpUsers('', 100)])
-    roleUsersModal.value.selectedUsernames = [...(assigned.usernames || [])]
-    roleUsersModal.value.users = directory || []
-  } catch (err) {
-    roleUsersModal.value.error = err instanceof Error ? err.message : '加载员工列表失败，请重试。'
-  } finally {
-    roleUsersModal.value.loading = false
+  if (membersSearchTimer) {
+    clearTimeout(membersSearchTimer)
+    membersSearchTimer = null
+  }
+  if (modalNoticeTimer) {
+    clearTimeout(modalNoticeTimer)
+    modalNoticeTimer = null
   }
 }
 
-function closeRoleUsersModal() {
-  roleUsersModal.value.visible = false
-  roleUsersModal.value.error = ''
+function setModalNotice(message: string) {
+  roleUsersModal.value.notice = message
+  if (modalNoticeTimer) clearTimeout(modalNoticeTimer)
+  modalNoticeTimer = setTimeout(() => {
+    roleUsersModal.value.notice = ''
+  }, 3200)
 }
 
-async function loadDirectoryUsers() {
-  roleUsersModal.value.loading = true
-  roleUsersModal.value.error = ''
-  try {
-    roleUsersModal.value.users = await searchMcpUsers(roleUsersModal.value.query, 100)
-  } catch (err) {
-    roleUsersModal.value.error = err instanceof Error ? err.message : '查询员工失败，请重试。'
-  } finally {
-    roleUsersModal.value.loading = false
+function syncRoleMemberCount(roleId: string, nextCount: number) {
+  roleUsersModal.value.memberCount = nextCount
+  if (roleUsersModal.value.role && roleUsersModal.value.role.id === roleId) {
+    roleUsersModal.value.role = {
+      ...roleUsersModal.value.role,
+      memberCount: nextCount,
+      userCount: nextCount,
+    }
   }
-}
-
-function selectAllFilteredUsers(selectAll: boolean) {
-  roleUsersModal.value.selectedUsernames = mergeFilteredUserSelection(
-    roleUsersModal.value.selectedUsernames,
-    roleUsersModal.value.users.map((u) => u.username),
-    selectAll,
+  roles.value = roles.value.map((r) =>
+    r.id === roleId ? { ...r, memberCount: nextCount, userCount: nextCount } : r,
   )
 }
 
-function addManualUsernames() {
-  const parsed = parseManualUsernames(roleUsersModal.value.manualInput)
-  if (!parsed.length) return
-  const merged = new Set(roleUsersModal.value.selectedUsernames)
-  for (const name of parsed) {
-    merged.add(name)
+function openRoleUsersModal(role: McpRoleAdmin) {
+  clearRoleUsersTimersAndRequests()
+  const initialCount = role.memberCount ?? role.userCount ?? 0
+  roleUsersModal.value = {
+    visible: true,
+    role,
+    activeTab: 'add',
+    memberCount: initialCount,
+    addQuery: '',
+    addMembership: 'unassigned',
+    addPage: 1,
+    addPageSize: 20,
+    addTotal: 0,
+    addTotalPages: 0,
+    addItems: [],
+    addLoading: false,
+    selectedAddIds: [],
+    membersQuery: '',
+    membersPage: 1,
+    membersPageSize: 20,
+    membersTotal: 0,
+    membersTotalPages: 0,
+    membersItems: [],
+    membersLoading: false,
+    selectedMemberKeys: [],
+    mutating: false,
+    notice: '',
+    error: '',
   }
-  roleUsersModal.value.selectedUsernames = Array.from(merged).sort()
-  roleUsersModal.value.manualInput = ''
+  void loadAddUsersPage()
 }
 
-function removeSelectedUsername(username: string) {
-  roleUsersModal.value.selectedUsernames = roleUsersModal.value.selectedUsernames.filter((u) => u !== username)
-}
-
-async function submitRoleUsers() {
-  if (!roleUsersModal.value.role) return
-  roleUsersModal.value.saving = true
+function closeRoleUsersModal() {
+  clearRoleUsersTimersAndRequests()
+  roleUsersModal.value.visible = false
   roleUsersModal.value.error = ''
-  notice.value = ''
+  roleUsersModal.value.notice = ''
+}
+
+function switchRoleUsersTab(tab: 'add' | 'members') {
+  if (roleUsersModal.value.activeTab === tab) return
+  roleUsersModal.value.activeTab = tab
+  roleUsersModal.value.error = ''
+  if (tab === 'add') {
+    void loadAddUsersPage()
+  } else {
+    void loadMembersPage()
+  }
+}
+
+async function loadAddUsersPage() {
+  const role = roleUsersModal.value.role
+  if (!role) return
+  addFetchController?.abort()
+  const controller = new AbortController()
+  addFetchController = controller
+  roleUsersModal.value.addLoading = true
+  roleUsersModal.value.error = ''
   try {
-    await replaceMcpRoleUsers(roleUsersModal.value.role.id, roleUsersModal.value.selectedUsernames)
-    notice.value = '角色员工分配已保存。'
-    closeRoleUsersModal()
-    await loadAll()
+    const res = await fetchMcpRoleCandidates(
+      role.id,
+      {
+        q: roleUsersModal.value.addQuery,
+        page: roleUsersModal.value.addPage,
+        pageSize: roleUsersModal.value.addPageSize,
+        membership: roleUsersModal.value.addMembership,
+      },
+      controller.signal,
+    )
+    if (controller.signal.aborted) return
+    syncRoleMemberCount(role.id, res.memberCount)
+    if (res.total > 0 && res.items.length === 0 && roleUsersModal.value.addPage > res.totalPages) {
+      roleUsersModal.value.addPage = resolveClampedPage(roleUsersModal.value.addPage, res.total, res.pageSize)
+      void loadAddUsersPage()
+      return
+    }
+    roleUsersModal.value.addItems = res.items || []
+    roleUsersModal.value.addTotal = res.total
+    roleUsersModal.value.addPage = res.page
+    roleUsersModal.value.addPageSize = res.pageSize
+    roleUsersModal.value.addTotalPages = res.totalPages
   } catch (err) {
-    roleUsersModal.value.error = err instanceof Error ? err.message : '保存角色员工分配失败，请重试。'
+    if (controller.signal.aborted) return
+    roleUsersModal.value.error = err instanceof Error ? err.message : '加载用户列表失败，请重试。'
   } finally {
-    roleUsersModal.value.saving = false
+    if (!controller.signal.aborted) {
+      roleUsersModal.value.addLoading = false
+    }
+  }
+}
+
+async function loadMembersPage() {
+  const role = roleUsersModal.value.role
+  if (!role) return
+  membersFetchController?.abort()
+  const controller = new AbortController()
+  membersFetchController = controller
+  roleUsersModal.value.membersLoading = true
+  roleUsersModal.value.error = ''
+  try {
+    const res = await fetchMcpRoleMembers(
+      role.id,
+      {
+        q: roleUsersModal.value.membersQuery,
+        page: roleUsersModal.value.membersPage,
+        pageSize: roleUsersModal.value.membersPageSize,
+      },
+      controller.signal,
+    )
+    if (controller.signal.aborted) return
+    syncRoleMemberCount(role.id, res.memberCount)
+    if (res.total > 0 && res.items.length === 0 && roleUsersModal.value.membersPage > res.totalPages) {
+      roleUsersModal.value.membersPage = resolveClampedPage(roleUsersModal.value.membersPage, res.total, res.pageSize)
+      void loadMembersPage()
+      return
+    }
+    roleUsersModal.value.membersItems = res.items || []
+    roleUsersModal.value.membersTotal = res.total
+    roleUsersModal.value.membersPage = res.page
+    roleUsersModal.value.membersPageSize = res.pageSize
+    roleUsersModal.value.membersTotalPages = res.totalPages
+  } catch (err) {
+    if (controller.signal.aborted) return
+    roleUsersModal.value.error = err instanceof Error ? err.message : '加载成员列表失败，请重试。'
+  } finally {
+    if (!controller.signal.aborted) {
+      roleUsersModal.value.membersLoading = false
+    }
+  }
+}
+
+function scheduleAddSearch() {
+  if (addSearchTimer) clearTimeout(addSearchTimer)
+  addSearchTimer = setTimeout(() => {
+    roleUsersModal.value.addPage = 1
+    void loadAddUsersPage()
+  }, 260)
+}
+
+function triggerAddSearchNow() {
+  if (addSearchTimer) {
+    clearTimeout(addSearchTimer)
+    addSearchTimer = null
+  }
+  roleUsersModal.value.addPage = 1
+  void loadAddUsersPage()
+}
+
+function clearAddSearch() {
+  roleUsersModal.value.addQuery = ''
+  triggerAddSearchNow()
+}
+
+function setAddMembership(mode: 'unassigned' | 'all') {
+  if (roleUsersModal.value.addMembership === mode) return
+  roleUsersModal.value.addMembership = mode
+  roleUsersModal.value.addPage = 1
+  void loadAddUsersPage()
+}
+
+function goAddPage(nextPage: number) {
+  const maxPage = Math.max(1, roleUsersModal.value.addTotalPages)
+  const target = Math.max(1, Math.min(maxPage, nextPage))
+  if (target === roleUsersModal.value.addPage) return
+  roleUsersModal.value.addPage = target
+  void loadAddUsersPage()
+}
+
+function changeAddPageSize(nextSize: number) {
+  roleUsersModal.value.addPageSize = nextSize
+  roleUsersModal.value.addPage = 1
+  void loadAddUsersPage()
+}
+
+function toggleAddPageAll(checked: boolean) {
+  roleUsersModal.value.selectedAddIds = togglePageSelection(
+    roleUsersModal.value.selectedAddIds,
+    addPageSelectableIds.value,
+    checked,
+  )
+}
+
+function toggleAddRow(user: McpRoleUserItem, checked: boolean) {
+  if (!user.id || user.assigned) return
+  roleUsersModal.value.selectedAddIds = togglePageSelection(
+    roleUsersModal.value.selectedAddIds,
+    [user.id],
+    checked,
+  )
+}
+
+function clearAddSelection() {
+  roleUsersModal.value.selectedAddIds = []
+}
+
+async function handleSingleAddUser(user: McpRoleUserItem) {
+  const role = roleUsersModal.value.role
+  if (!role || !user.id || roleUsersModal.value.mutating) return
+  roleUsersModal.value.mutating = true
+  roleUsersModal.value.error = ''
+  try {
+    const res = await batchAddMcpRoleMembers(role.id, { userIds: [user.id] })
+    roleUsersModal.value.selectedAddIds = roleUsersModal.value.selectedAddIds.filter((id) => id !== user.id)
+    syncRoleMemberCount(role.id, res.memberCount)
+    setModalNotice(t('已加入角色：{name}', { name: user.displayName || user.username }))
+    await loadAddUsersPage()
+  } catch (err) {
+    roleUsersModal.value.error = err instanceof Error ? err.message : '加入角色失败，请重试。'
+  } finally {
+    roleUsersModal.value.mutating = false
+  }
+}
+
+async function handleBatchAddUsers() {
+  const role = roleUsersModal.value.role
+  const ids = [...roleUsersModal.value.selectedAddIds]
+  if (!role || ids.length === 0 || roleUsersModal.value.mutating) return
+  roleUsersModal.value.mutating = true
+  roleUsersModal.value.error = ''
+  try {
+    const res = await batchAddMcpRoleMembers(role.id, { userIds: ids })
+    roleUsersModal.value.selectedAddIds = []
+    syncRoleMemberCount(role.id, res.memberCount)
+    setModalNotice(t('已批量加入 {count} 名用户', { count: res.addedCount }))
+    await loadAddUsersPage()
+  } catch (err) {
+    roleUsersModal.value.error = err instanceof Error ? err.message : '批量加入角色失败，请重试。'
+  } finally {
+    roleUsersModal.value.mutating = false
+  }
+}
+
+function scheduleMembersSearch() {
+  if (membersSearchTimer) clearTimeout(membersSearchTimer)
+  membersSearchTimer = setTimeout(() => {
+    roleUsersModal.value.membersPage = 1
+    void loadMembersPage()
+  }, 260)
+}
+
+function triggerMembersSearchNow() {
+  if (membersSearchTimer) {
+    clearTimeout(membersSearchTimer)
+    membersSearchTimer = null
+  }
+  roleUsersModal.value.membersPage = 1
+  void loadMembersPage()
+}
+
+function clearMembersSearch() {
+  roleUsersModal.value.membersQuery = ''
+  triggerMembersSearchNow()
+}
+
+function goMembersPage(nextPage: number) {
+  const maxPage = Math.max(1, roleUsersModal.value.membersTotalPages)
+  const target = Math.max(1, Math.min(maxPage, nextPage))
+  if (target === roleUsersModal.value.membersPage) return
+  roleUsersModal.value.membersPage = target
+  void loadMembersPage()
+}
+
+function changeMembersPageSize(nextSize: number) {
+  roleUsersModal.value.membersPageSize = nextSize
+  roleUsersModal.value.membersPage = 1
+  void loadMembersPage()
+}
+
+function toggleMembersPageAll(checked: boolean) {
+  roleUsersModal.value.selectedMemberKeys = togglePageSelection(
+    roleUsersModal.value.selectedMemberKeys,
+    membersPageKeys.value,
+    checked,
+  )
+}
+
+function toggleMemberRow(member: McpRoleUserItem, checked: boolean) {
+  const key = memberSelectionKey(member)
+  roleUsersModal.value.selectedMemberKeys = togglePageSelection(
+    roleUsersModal.value.selectedMemberKeys,
+    [key],
+    checked,
+  )
+}
+
+function clearMembersSelection() {
+  roleUsersModal.value.selectedMemberKeys = []
+}
+
+async function handleSingleRemoveMember(member: McpRoleUserItem) {
+  const role = roleUsersModal.value.role
+  if (!role || roleUsersModal.value.mutating) return
+  roleUsersModal.value.mutating = true
+  roleUsersModal.value.error = ''
+  try {
+    const target = member.id ?? member.username
+    const res = await removeMcpRoleMember(role.id, target)
+    const key = memberSelectionKey(member)
+    roleUsersModal.value.selectedMemberKeys = roleUsersModal.value.selectedMemberKeys.filter((k) => k !== key)
+    syncRoleMemberCount(role.id, res.memberCount)
+    setModalNotice(t('已移除成员：{name}', { name: member.displayName || member.username }))
+    await loadMembersPage()
+  } catch (err) {
+    roleUsersModal.value.error = err instanceof Error ? err.message : '移除成员失败，请重试。'
+  } finally {
+    roleUsersModal.value.mutating = false
+  }
+}
+
+async function handleBatchRemoveMembers() {
+  const role = roleUsersModal.value.role
+  const keys = [...roleUsersModal.value.selectedMemberKeys]
+  if (!role || keys.length === 0 || roleUsersModal.value.mutating) return
+  roleUsersModal.value.mutating = true
+  roleUsersModal.value.error = ''
+  try {
+    const payload = partitionMemberRemovalKeys(keys)
+    const res = await batchRemoveMcpRoleMembers(role.id, payload)
+    roleUsersModal.value.selectedMemberKeys = []
+    syncRoleMemberCount(role.id, res.memberCount)
+    setModalNotice(t('已批量移除 {count} 名成员', { count: res.removedCount }))
+    await loadMembersPage()
+  } catch (err) {
+    roleUsersModal.value.error = err instanceof Error ? err.message : '批量移除成员失败，请重试。'
+  } finally {
+    roleUsersModal.value.mutating = false
   }
 }
 
 onMounted(() => {
   void loadAll()
+})
+
+onBeforeUnmount(() => {
+  clearRoleUsersTimersAndRequests()
 })
 </script>
 
@@ -1610,8 +2280,7 @@ onMounted(() => {
   position: fixed;
   inset: 0;
   z-index: 1000;
-  background: rgba(15, 23, 42, 0.42);
-  backdrop-filter: blur(2px);
+  background: rgba(15, 23, 42, 0.46);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1633,6 +2302,11 @@ onMounted(() => {
 
 .mcp-modal-lg {
   max-width: 720px;
+}
+
+.mcp-modal-users {
+  max-width: 840px;
+  height: min(88vh, 780px);
 }
 
 .mcp-modal-head {
@@ -1824,64 +2498,238 @@ onMounted(() => {
   font-size: 13px;
 }
 
-.mcp-user-toolbar {
+.mcp-users-tabs-bar {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-}
-
-.mcp-user-search {
-  max-width: none;
-  flex: 1 1 220px;
-}
-
-.mcp-user-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-height: 260px;
-  overflow-y: auto;
-  padding: 2px;
-}
-
-.mcp-manual-row {
-  display: flex;
-  gap: 8px;
-}
-
-.mcp-manual-row input {
-  flex: 1;
-}
-
-.mcp-selected-chips {
-  display: flex;
+  justify-content: space-between;
   flex-wrap: wrap;
-  gap: 6px;
-  max-height: 110px;
-  overflow-y: auto;
+  gap: 10px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--adm-border-subtle);
+  background: #fcfdff;
 }
 
-.mcp-user-chip {
+.mcp-inline-notice {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--adm-primary-border);
-  background: var(--adm-primary-soft);
-  color: var(--adm-primary-hover);
-  font-size: 12px;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 560;
+  color: var(--adm-success-fg);
 }
 
-.mcp-user-chip button {
+.mcp-users-error-wrap {
+  padding: 10px 20px 0;
+}
+
+.mcp-users-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--adm-border-subtle);
+}
+
+.mcp-users-search {
+  max-width: 360px;
+  flex: 1 1 240px;
+}
+
+.mcp-search-clear {
   border: 0;
   background: transparent;
-  color: inherit;
+  color: var(--adm-ink-3);
   display: inline-flex;
   align-items: center;
-  padding: 0;
+  justify-content: center;
+  padding: 2px;
+  border-radius: 4px;
   cursor: pointer;
+  flex-shrink: 0;
+}
+
+.mcp-search-clear:hover {
+  background: var(--adm-surface-subtle);
+  color: var(--adm-ink);
+}
+
+.mcp-filter-segmented {
+  flex-shrink: 0;
+}
+
+.mcp-selection-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--adm-primary-border);
+  background: var(--adm-primary-soft);
+}
+
+.mcp-selection-bar.danger {
+  border-bottom-color: var(--adm-danger-border);
+  background: var(--adm-danger-bg);
+}
+
+.mcp-selection-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+  color: var(--adm-primary-hover);
+}
+
+.mcp-selection-bar.danger .mcp-selection-meta {
+  color: var(--adm-danger-fg);
+}
+
+.mcp-users-table-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.mcp-users-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 240px;
+  padding: 36px 20px;
+  color: var(--adm-ink-3);
+  font-size: 13px;
+}
+
+.mcp-users-table {
+  font-size: 13px;
+}
+
+.mcp-users-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 10px 14px;
+  background: #f8fafc;
+}
+
+.mcp-users-table tbody td {
+  padding: 8px 14px;
+}
+
+.mcp-col-check {
+  width: 44px;
+  text-align: center;
+}
+
+.mcp-col-status {
+  width: 96px;
+  white-space: nowrap;
+}
+
+.mcp-col-action {
+  width: 96px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.mcp-checkbox {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--adm-primary);
+  cursor: pointer;
+  vertical-align: middle;
+}
+
+.mcp-checkbox:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.mcp-user-row-assigned td {
+  background: #fafbfd;
+  color: var(--adm-ink-3);
+}
+
+.mcp-user-name-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mcp-user-name {
+  font-weight: 580;
+  color: var(--adm-ink);
+  white-space: nowrap;
+}
+
+.mcp-user-row-assigned .mcp-user-name {
+  color: var(--adm-ink-3);
+}
+
+.mcp-role-tag {
+  font-size: 11px;
+  padding: 1px 7px;
+}
+
+.mcp-user-account {
+  color: var(--adm-ink-2);
+  white-space: nowrap;
+}
+
+.mcp-user-dept {
+  color: var(--adm-ink-2);
+  white-space: nowrap;
+}
+
+.mcp-status-muted {
+  font-size: 12.5px;
+  color: var(--adm-ink-3);
+}
+
+.mcp-users-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 11px 20px;
+  border-top: 1px solid var(--adm-border-subtle);
+  background: #fcfdff;
+}
+
+.mcp-pager-controls {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mcp-page-size-select {
+  height: 32px;
+  padding: 0 8px;
+  font-size: 12.5px;
+}
+
+.mcp-page-num {
+  min-width: 32px;
+  padding: 0 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.mcp-pager-ellipsis {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  color: var(--adm-ink-3);
+  font-size: 12.5px;
+  user-select: none;
 }
 
 @media (max-width: 1120px) {

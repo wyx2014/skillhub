@@ -3,13 +3,19 @@ import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import * as mcpAdmin from '../src/lib/mcp-admin.ts'
 import {
+  buildPaginationItems,
   buildSecretMapPayload,
   defaultHubTokenBinding,
+  getPageSelectionState,
   isValidMcpRoleName,
   isValidMcpServerName,
+  memberSelectionKey,
   mergeFilteredUserSelection,
   parseManualUsernames,
+  partitionMemberRemovalKeys,
+  resolveClampedPage,
   splitEndpointQuery,
+  togglePageSelection,
 } from '../src/lib/mcp-admin.ts'
 
 test('isValidMcpServerName enforces 32-char lowercase slug contract matching TP Cowork', () => {
@@ -75,6 +81,58 @@ test('parseManualUsernames and mergeFilteredUserSelection keep non-filtered sele
 
   const afterDeselectFiltered = mergeFilteredUserSelection(afterSelectAll, ['alice', 'bob'], false)
   assert.deepEqual(afterDeselectFiltered, ['outsider'])
+})
+
+test('pagination sequence, cross-page selection, and removal key partitioning handle hundreds of users', () => {
+  assert.deepEqual(buildPaginationItems(1, 0), [])
+  assert.deepEqual(buildPaginationItems(1, 5), [1, 2, 3, 4, 5])
+  assert.deepEqual(buildPaginationItems(1, 16), [1, 2, 3, 4, 5, 'ellipsis', 16])
+  assert.deepEqual(buildPaginationItems(8, 16), [1, 'ellipsis', 7, 8, 9, 'ellipsis', 16])
+  assert.deepEqual(buildPaginationItems(15, 16), [1, 'ellipsis', 12, 13, 14, 15, 16])
+
+  // Select page 1 rows, move to page 2 and select page 2 rows -> cross-page selection preserved.
+  const page1 = ['u-1', 'u-2', 'u-3']
+  const page2 = ['u-4', 'u-5']
+  let selected = togglePageSelection([], page1, true)
+  assert.deepEqual(selected, ['u-1', 'u-2', 'u-3'])
+  selected = togglePageSelection(selected, ['u-4'], true)
+  assert.deepEqual(getPageSelectionState(selected, page2), {
+    allSelected: false,
+    someSelected: true,
+    selectableCount: 2,
+  })
+  selected = togglePageSelection(selected, page2, true)
+  assert.equal(selected.length, 5)
+  assert.deepEqual(getPageSelectionState(selected, page2), {
+    allSelected: true,
+    someSelected: false,
+    selectableCount: 2,
+  })
+  // Unselecting page 2 leaves page 1 intact.
+  selected = togglePageSelection(selected, page2, false)
+  assert.deepEqual(selected, ['u-1', 'u-2', 'u-3'])
+
+  // Clamping page after deleting last tail page rows.
+  assert.equal(resolveClampedPage(7, 120, 20), 6)
+  assert.equal(resolveClampedPage(3, 0, 20), 1)
+  assert.equal(resolveClampedPage(2, 135, 20), 2)
+
+  // Member removal keys cleanly separate regular userIds from pre-provisioned usernames.
+  const keyRegular = memberSelectionKey({ id: 'u-emp-001', username: 'emp001' })
+  const keyPre = memberSelectionKey({ id: null, username: 'future-hire' })
+  assert.deepEqual(partitionMemberRemovalKeys([keyRegular, keyPre, keyRegular]), {
+    userIds: ['u-emp-001'],
+    usernames: ['future-hire'],
+  })
+})
+
+test('McpManagementView uses server-side paginated role user endpoints without hardcoded 100-user cap', async () => {
+  const mcpView = await readFile(new URL('../src/views/McpManagementView.vue', import.meta.url), 'utf8')
+  assert.doesNotMatch(mcpView, /searchMcpUsers\([^)]*100\)/)
+  assert.match(mcpView, /fetchMcpRoleCandidates/)
+  assert.match(mcpView, /fetchMcpRoleMembers/)
+  assert.match(mcpView, /batchAddMcpRoleMembers/)
+  assert.match(mcpView, /batchRemoveMcpRoleMembers/)
 })
 
 test('cutover toggle and raw revision badges are removed and empty-state button colors are preserved', async () => {

@@ -9,7 +9,11 @@ import com.tpcoworkhub.dto.McpDto.HubTokenBinding;
 import com.tpcoworkhub.dto.McpDto.MyServersResponse;
 import com.tpcoworkhub.dto.McpDto.ProbeResult;
 import com.tpcoworkhub.dto.McpDto.RoleAdminView;
+import com.tpcoworkhub.dto.McpDto.RoleMembersBatchRequest;
+import com.tpcoworkhub.dto.McpDto.RoleMembersMutationResult;
 import com.tpcoworkhub.dto.McpDto.RoleUpsertRequest;
+import com.tpcoworkhub.dto.McpDto.RoleUserItem;
+import com.tpcoworkhub.dto.McpDto.RoleUserPageView;
 import com.tpcoworkhub.dto.McpDto.RoleUsersView;
 import com.tpcoworkhub.dto.McpDto.ServerAdminView;
 import com.tpcoworkhub.dto.McpDto.ServerUpsertRequest;
@@ -18,6 +22,7 @@ import com.tpcoworkhub.dto.McpDto.UserDirectoryItem;
 import com.tpcoworkhub.entity.Users;
 import com.tpcoworkhub.service.McpRepository.RoleRow;
 import com.tpcoworkhub.service.McpRepository.RoleServerRow;
+import com.tpcoworkhub.service.McpRepository.RoleUserPageRow;
 import com.tpcoworkhub.service.McpRepository.RoleUserRow;
 import com.tpcoworkhub.service.McpRepository.ServerRow;
 import com.tpcoworkhub.service.McpRepository.SettingsRow;
@@ -65,6 +70,9 @@ public class McpManagementService {
     public static final String AUTH_NONE = "none";
     public static final String AUTH_FIXED = "fixed";
     public static final String AUTH_HUB_TOKEN = "hub-token";
+    public static final String MEMBERSHIP_UNASSIGNED = "unassigned";
+    public static final String MEMBERSHIP_ASSIGNED = "assigned";
+    public static final String MEMBERSHIP_ALL = "all";
 
     private static final int IV_LENGTH = 12;
     private static final int DEFAULT_TIMEOUT_SECONDS = 60;
@@ -77,7 +85,11 @@ public class McpManagementService {
     private static final int MAX_KEY_LENGTH = 128;
     private static final int MAX_VALUE_LENGTH = 4096;
     private static final int MAX_HUB_TOKEN_BINDINGS = 10;
-    private static final int MAX_ROLE_USERS = 5000;
+    private static final int MAX_ROLE_USERS = 50000;
+    private static final int MAX_BATCH_ROLE_USERS = 500;
+    private static final int DEFAULT_ROLE_USER_PAGE_SIZE = 20;
+    private static final int MAX_ROLE_USER_PAGE_SIZE = 100;
+    private static final int MAX_SEARCH_QUERY_LENGTH = 200;
     private static final int DEFAULT_USER_SEARCH_LIMIT = 100;
     private static final int MAX_USER_SEARCH_LIMIT = 500;
 
@@ -338,16 +350,14 @@ public class McpManagementService {
             roleToServerIds.computeIfAbsent(link.getRoleId(), k -> new ArrayList<String>()).add(server.getId());
             roleToServerNames.computeIfAbsent(link.getRoleId(), k -> new ArrayList<String>()).add(server.getDisplayName());
         }
-        Map<String, List<String>> roleToUsernames = new HashMap<>();
-        for (RoleUserRow link : repository.listAllRoleUsers()) {
-            roleToUsernames.computeIfAbsent(link.getRoleId(), k -> new ArrayList<String>()).add(link.getUsername());
-        }
+        Map<String, Integer> roleUserCounts = repository.countUsersByRole();
 
         List<RoleAdminView> result = new ArrayList<>(roles.size());
         for (RoleRow role : roles) {
             List<String> sIds = roleToServerIds.getOrDefault(role.getId(), Collections.<String>emptyList());
             List<String> sNames = roleToServerNames.getOrDefault(role.getId(), Collections.<String>emptyList());
-            List<String> usernames = roleToUsernames.getOrDefault(role.getId(), Collections.<String>emptyList());
+            Integer countBoxed = roleUserCounts.get(role.getId());
+            int memberCount = countBoxed == null ? 0 : countBoxed.intValue();
             result.add(new RoleAdminView(
                     role.getId(),
                     role.getName(),
@@ -356,8 +366,9 @@ public class McpManagementService {
                     role.isEnabled(),
                     sIds,
                     sNames,
-                    usernames.size(),
-                    usernames,
+                    memberCount,
+                    memberCount,
+                    Collections.<String>emptyList(),
                     role.getCreatedAt(),
                     role.getUpdatedAt()
             ));
@@ -398,6 +409,7 @@ public class McpManagementService {
                 row.isEnabled(),
                 Collections.<String>emptyList(),
                 Collections.<String>emptyList(),
+                0,
                 0,
                 Collections.<String>emptyList(),
                 row.getCreatedAt(),
@@ -473,6 +485,202 @@ public class McpManagementService {
         requireRole(roleId);
         List<String> usernames = repository.listRoleUsernames(roleId);
         return new RoleUsersView(roleId, usernames, usernames.size());
+    }
+
+    public RoleUserPageView pageRoleUsers(String roleId,
+                                          String rawQuery,
+                                          String rawMembership,
+                                          Integer rawPage,
+                                          Integer rawPageSize) {
+        requireRole(roleId);
+        String membership = validateMembership(rawMembership);
+        String query = trimToEmpty(rawQuery);
+        if (query.length() > MAX_SEARCH_QUERY_LENGTH) {
+            throw new IllegalArgumentException("搜索关键词长度不能超过 " + MAX_SEARCH_QUERY_LENGTH + " 个字符");
+        }
+        int page = rawPage == null || rawPage.intValue() < 1 ? 1 : rawPage.intValue();
+        int pageSize = rawPageSize == null ? DEFAULT_ROLE_USER_PAGE_SIZE : rawPageSize.intValue();
+        if (pageSize < 1) {
+            pageSize = 1;
+        } else if (pageSize > MAX_ROLE_USER_PAGE_SIZE) {
+            pageSize = MAX_ROLE_USER_PAGE_SIZE;
+        }
+
+        long total = repository.countRoleUsersPage(roleId, query, membership);
+        int totalPages = total == 0L ? 0 : (int) ((total + pageSize - 1L) / pageSize);
+        long offset = (long) (page - 1) * (long) pageSize;
+        List<RoleUserPageRow> rows = (total == 0L || offset >= total || offset > Integer.MAX_VALUE)
+                ? Collections.<RoleUserPageRow>emptyList()
+                : repository.listRoleUsersPage(roleId, query, membership, pageSize, (int) offset);
+        int memberCount = (MEMBERSHIP_ASSIGNED.equals(membership) && query.isEmpty())
+                ? (int) total
+                : repository.countRoleUsers(roleId);
+
+        List<RoleUserItem> items = new ArrayList<>(rows.size());
+        for (RoleUserPageRow row : rows) {
+            items.add(new RoleUserItem(
+                    row.getId(),
+                    row.getUsername(),
+                    row.getDisplayName() == null ? "" : row.getDisplayName(),
+                    row.getDepartment() == null ? "" : row.getDepartment(),
+                    row.getRole() == null ? "" : row.getRole(),
+                    row.isAssigned(),
+                    row.getAssignedAt()
+            ));
+        }
+        return new RoleUserPageView(roleId, membership, query, items, total, page, pageSize, totalPages, memberCount);
+    }
+
+    @Transactional
+    public RoleMembersMutationResult batchAddRoleUsers(String roleId,
+                                                       RoleMembersBatchRequest input,
+                                                       String updatedBy) {
+        requireRole(roleId);
+        if (input == null) {
+            throw new IllegalArgumentException("请求体不能为空");
+        }
+        Set<String> uniqueUserIds = collectTrimmedNonEmpty(input.getUserIds());
+        Set<String> uniqueUsernames = collectTrimmedNonEmpty(input.getUsernames());
+        int rawTotal = uniqueUserIds.size() + uniqueUsernames.size();
+        if (rawTotal == 0) {
+            throw new IllegalArgumentException("请至少选择一名用户");
+        }
+        if (rawTotal > MAX_BATCH_ROLE_USERS) {
+            throw new IllegalArgumentException("单次批量操作最多支持 " + MAX_BATCH_ROLE_USERS + " 名用户");
+        }
+
+        Set<String> targetUsernames = new LinkedHashSet<>();
+        if (!uniqueUserIds.isEmpty()) {
+            List<UserRow> foundUsers = repository.findUsersByIds(uniqueUserIds);
+            Map<String, UserRow> userById = new HashMap<>(foundUsers.size());
+            for (UserRow u : foundUsers) {
+                userById.put(u.getId(), u);
+            }
+            for (String userId : uniqueUserIds) {
+                UserRow matched = userById.get(userId);
+                if (matched == null) {
+                    throw new IllegalArgumentException("存在无效或不存在的用户 ID：" + userId);
+                }
+                targetUsernames.add(matched.getUsername());
+            }
+        }
+        for (String username : uniqueUsernames) {
+            if (username.length() > MAX_KEY_LENGTH || containsWhitespaceOrControl(username)) {
+                throw new IllegalArgumentException("无效的员工账号：" + username);
+            }
+            targetUsernames.add(username);
+        }
+
+        long now = System.currentTimeMillis();
+        List<RoleUserRow> rows = new ArrayList<>(targetUsernames.size());
+        for (String username : targetUsernames) {
+            rows.add(new RoleUserRow(UUID.randomUUID().toString(), roleId, username, now));
+        }
+        int added = repository.addRoleUsers(roleId, rows);
+        int memberCount = repository.countRoleUsers(roleId);
+        if (memberCount > MAX_ROLE_USERS) {
+            throw new IllegalArgumentException("单角色分配员工数量不能超过 " + MAX_ROLE_USERS);
+        }
+        if (added > 0) {
+            bumpRevision(updatedBy);
+        }
+        int skipped = Math.max(0, targetUsernames.size() - added);
+        return new RoleMembersMutationResult(roleId, added, 0, skipped, memberCount, memberCount);
+    }
+
+    @Transactional
+    public RoleMembersMutationResult batchRemoveRoleUsers(String roleId,
+                                                          RoleMembersBatchRequest input,
+                                                          String updatedBy) {
+        requireRole(roleId);
+        if (input == null) {
+            throw new IllegalArgumentException("请求体不能为空");
+        }
+        Set<String> uniqueUserIds = collectTrimmedNonEmpty(input.getUserIds());
+        Set<String> uniqueUsernames = collectTrimmedNonEmpty(input.getUsernames());
+        int rawTotal = uniqueUserIds.size() + uniqueUsernames.size();
+        if (rawTotal == 0) {
+            throw new IllegalArgumentException("请至少选择一名用户");
+        }
+        if (rawTotal > MAX_BATCH_ROLE_USERS) {
+            throw new IllegalArgumentException("单次批量操作最多支持 " + MAX_BATCH_ROLE_USERS + " 名用户");
+        }
+
+        Set<String> targetUsernames = new LinkedHashSet<>();
+        int unresolvedIds = 0;
+        if (!uniqueUserIds.isEmpty()) {
+            List<UserRow> foundUsers = repository.findUsersByIds(uniqueUserIds);
+            Map<String, UserRow> userById = new HashMap<>(foundUsers.size());
+            for (UserRow u : foundUsers) {
+                userById.put(u.getId(), u);
+            }
+            for (String userId : uniqueUserIds) {
+                UserRow matched = userById.get(userId);
+                if (matched == null) {
+                    unresolvedIds++;
+                } else {
+                    targetUsernames.add(matched.getUsername());
+                }
+            }
+        }
+        for (String username : uniqueUsernames) {
+            if (username.length() > MAX_KEY_LENGTH || containsWhitespaceOrControl(username)) {
+                throw new IllegalArgumentException("无效的员工账号：" + username);
+            }
+            targetUsernames.add(username);
+        }
+
+        int removed = targetUsernames.isEmpty() ? 0 : repository.removeRoleUsers(roleId, targetUsernames);
+        if (removed > 0) {
+            bumpRevision(updatedBy);
+        }
+        int memberCount = repository.countRoleUsers(roleId);
+        int skipped = Math.max(0, (targetUsernames.size() - removed) + unresolvedIds);
+        return new RoleMembersMutationResult(roleId, 0, removed, skipped, memberCount, memberCount);
+    }
+
+    @Transactional
+    public RoleMembersMutationResult removeRoleUser(String roleId, String userIdOrUsername, String updatedBy) {
+        requireRole(roleId);
+        String target = trimToEmpty(userIdOrUsername);
+        if (target.isEmpty()) {
+            throw new IllegalArgumentException("用户标识不能为空");
+        }
+        UserRow found = repository.findUserById(target);
+        String username = found != null ? found.getUsername() : target;
+        int removed = repository.removeRoleUsers(roleId, Collections.singletonList(username));
+        if (removed > 0) {
+            bumpRevision(updatedBy);
+        }
+        int memberCount = repository.countRoleUsers(roleId);
+        return new RoleMembersMutationResult(roleId, 0, removed, removed > 0 ? 0 : 1, memberCount, memberCount);
+    }
+
+    private static String validateMembership(String raw) {
+        String value = trimToEmpty(raw).toLowerCase(Locale.ROOT);
+        if (value.isEmpty()) {
+            return MEMBERSHIP_UNASSIGNED;
+        }
+        if (MEMBERSHIP_UNASSIGNED.equals(value)
+                || MEMBERSHIP_ASSIGNED.equals(value)
+                || MEMBERSHIP_ALL.equals(value)) {
+            return value;
+        }
+        throw new IllegalArgumentException("不支持的成员筛选类型：" + value);
+    }
+
+    private static Set<String> collectTrimmedNonEmpty(List<String> values) {
+        Set<String> result = new LinkedHashSet<>();
+        if (values == null) {
+            return result;
+        }
+        for (String raw : values) {
+            String trimmed = trimToEmpty(raw);
+            if (!trimmed.isEmpty()) {
+                result.add(trimmed);
+            }
+        }
+        return result;
     }
 
     @Transactional
