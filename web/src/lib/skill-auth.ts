@@ -1,14 +1,6 @@
 export type SkillAuthScheme = 'https' | 'http'
 export type SkillAuthInjectMode = 'header' | 'query' | 'jsonBody'
 export type SkillAuthTokenForm = 'bearer' | 'raw'
-export type SkillAuthGrantStatus = 'none' | 'pending' | 'approved' | 'revoked'
-
-export interface SkillAuthManifest {
-  mode: 'hub-token'
-  targets: string[]
-  inject: SkillAuthInjectMode[]
-  reason?: string
-}
 
 export interface SkillAuthTargetRule {
   id: string
@@ -30,17 +22,16 @@ export interface SkillAuthAdminPolicy {
   updatedAt: number
 }
 
-export const SKILL_AUTH_SCHEMES: readonly SkillAuthScheme[] = ['https', 'http']
-export const SKILL_AUTH_INJECT_MODES: readonly SkillAuthInjectMode[] = ['header', 'query', 'jsonBody']
-export const SKILL_AUTH_TOKEN_FORMS: readonly SkillAuthTokenForm[] = ['bearer', 'raw']
+export const DEFAULT_SKILL_AUTH_INJECT: readonly SkillAuthInjectMode[] = ['header', 'query', 'jsonBody']
+export const DEFAULT_SKILL_AUTH_TOKEN_FORMS: readonly SkillAuthTokenForm[] = ['bearer', 'raw']
 export const DEFAULT_ALLOWED_INSECURE_HOSTS: readonly string[] = ['isptest.tpasset.com']
 
 const RULE_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/
 const DNS_LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 const DIGITS_ONLY = /^[0-9]+$/
-const ALLOWED_INJECT_SET = new Set<string>(SKILL_AUTH_INJECT_MODES)
-const ALLOWED_SCHEME_SET = new Set<string>(SKILL_AUTH_SCHEMES)
-const ALLOWED_TOKEN_FORM_SET = new Set<string>(SKILL_AUTH_TOKEN_FORMS)
+const ALLOWED_SCHEME_SET = new Set<string>(['https', 'http'])
+const ALLOWED_INJECT_SET = new Set<string>(DEFAULT_SKILL_AUTH_INJECT)
+const ALLOWED_TOKEN_FORM_SET = new Set<string>(DEFAULT_SKILL_AUTH_TOKEN_FORMS)
 
 function parseIpv4(value: string): number[] | null {
   const parts = value.split('.')
@@ -86,72 +77,167 @@ function hasControlOrWhitespace(text: string): boolean {
   return false
 }
 
-/** Validates and normalizes a single metadata.auth.targets URL prefix (mirrors backend SkillAuthManifest). */
-export function validateSkillAuthTargetUrl(rawUrl: string): { ok: true; url: string } | { ok: false; error: string } {
-  const trimmed = rawUrl.trim()
-  if (!trimmed) {
-    return { ok: false, error: 'SKILL.md 的 metadata.auth.targets 包含空地址' }
+export function generateSkillAuthRuleId(hostPattern: string, existingIds: Iterable<string> = []): string {
+  const taken = new Set<string>(existingIds)
+  let base = hostPattern
+    .trim()
+    .toLowerCase()
+    .replace(/^\*\./, 'sub-')
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+  if (!base || !/^[a-z0-9]/.test(base)) {
+    base = base ? `rule-${base}` : 'rule'
   }
-  if (hasControlOrWhitespace(trimmed)) {
-    return { ok: false, error: `SKILL.md 的 metadata.auth.targets 包含非法空白或控制字符：${trimmed}` }
+  if (base.length > 56) {
+    base = base.slice(0, 56).replace(/-+$/, '')
   }
-  const lower = trimmed.toLowerCase()
-  if (
-    trimmed.includes('\\')
-    || trimmed.includes('?')
-    || trimmed.includes('#')
-    || trimmed.includes('..')
-    || lower.includes('%2e')
-    || lower.includes('%2f')
-  ) {
-    return { ok: false, error: `SKILL.md 的 metadata.auth.targets 包含非法路径、查询参数或片段：${trimmed}` }
+  let candidate = base
+  let suffix = 2
+  while (taken.has(candidate)) {
+    candidate = `${base}-${suffix++}`
   }
-  const schemeMatch = /^(https?):\/\/([^/?#]+)(\/.*)?$/i.exec(trimmed)
-  if (!schemeMatch) {
-    return { ok: false, error: `SKILL.md 的 metadata.auth.targets 仅支持 http:// 或 https:// URL 前缀：${trimmed}` }
-  }
-  const scheme = schemeMatch[1]!.toLowerCase()
-  const rawAuthority = schemeMatch[2]!
-  const rawPath = schemeMatch[3] ?? '/'
-  if (rawAuthority.includes('@')) {
-    return { ok: false, error: `SKILL.md 的 metadata.auth.targets 不允许包含用户信息或缺少主机名：${trimmed}` }
-  }
-  let parsed: URL
-  try {
-    parsed = new URL(trimmed)
-  } catch {
-    return { ok: false, error: `SKILL.md 的 metadata.auth.targets 包含无效的 URL 前缀：${trimmed}` }
-  }
-  if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) {
-    return { ok: false, error: `SKILL.md 的 metadata.auth.targets 缺少合法的主机名：${trimmed}` }
-  }
-  if (parsed.username || parsed.password) {
-    return { ok: false, error: `SKILL.md 的 metadata.auth.targets 不允许包含用户信息或缺少主机名：${trimmed}` }
-  }
-  if (parsed.search || parsed.hash) {
-    return { ok: false, error: `SKILL.md 的 metadata.auth.targets 不允许包含查询参数或锚点：${trimmed}` }
-  }
-  let portPart = ''
-  if (rawAuthority.includes(':')) {
-    const colonIdx = rawAuthority.lastIndexOf(':')
-    const rawPort = rawAuthority.slice(colonIdx + 1)
-    if (!DIGITS_ONLY.test(rawPort)) {
-      return { ok: false, error: `SKILL.md 的 metadata.auth.targets 端口号不合法：${trimmed}` }
+  return candidate
+}
+
+/** Formats a target rule into concise, human-readable URL prefix strings for table display and editing. */
+export function formatSkillAuthRuleAddresses(rule: SkillAuthTargetRule): string[] {
+  const schemes: SkillAuthScheme[] = rule.schemes?.length ? rule.schemes : ['https']
+  const prefixes = rule.pathPrefixes?.length ? rule.pathPrefixes : ['/']
+  const ports: (number | null)[] = rule.ports?.length ? rule.ports : [null]
+  const result: string[] = []
+  const seen = new Set<string>()
+  for (const scheme of schemes) {
+    for (const port of ports) {
+      const omitPort = port === null || (scheme === 'https' && port === 443) || (scheme === 'http' && port === 80)
+      const portPart = omitPort ? '' : `:${port}`
+      for (const prefix of prefixes) {
+        const formatted = `${scheme}://${rule.hostPattern}${portPart}${prefix || '/'}`
+        if (!seen.has(formatted)) {
+          seen.add(formatted)
+          result.push(formatted)
+        }
+      }
     }
-    const portNum = Number(rawPort)
-    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
-      return { ok: false, error: `SKILL.md 的 metadata.auth.targets 端口号不合法：${trimmed}` }
-    }
-    portPart = `:${portNum}`
   }
-  const host = parsed.hostname.toLowerCase()
-  return { ok: true, url: `${scheme}://${host}${portPart}${rawPath || '/'}` }
+  return result
 }
 
 export interface TargetRuleValidationOptions {
-  /** When false, allows custom configured intranet hostnames for http:// to pass client preflight and be enforced by the server. */
+  /** When false, allows server-configured intranet hostnames over http:// to pass client preflight. */
   strictHttpHost?: boolean
   allowedInsecureHosts?: readonly string[]
+}
+
+/** Parses one (or multiple same-host) allowed address inputs into a validated, normalized TargetRule. */
+export function parseAllowedAddressToRule(
+  input: { id?: string; label: string; address: string; enabled: boolean },
+  existingIds: Iterable<string> = [],
+  options: TargetRuleValidationOptions = {},
+): { ok: true; rule: SkillAuthTargetRule } | { ok: false; error: string } {
+  const entries = input.address
+    .split(/[\r\n,，]+/)
+    .map((item) => item.trim())
+    .filter(Boolean)
+  if (entries.length === 0) {
+    return { ok: false, error: '请填写允许的内网地址' }
+  }
+
+  let sharedHost = ''
+  const schemes: SkillAuthScheme[] = []
+  const seenSchemes = new Set<string>()
+  const ports: number[] = []
+  const seenPorts = new Set<number>()
+  const pathPrefixes: string[] = []
+  const seenPrefixes = new Set<string>()
+
+  for (const rawEntry of entries) {
+    if (hasControlOrWhitespace(rawEntry)) {
+      return { ok: false, error: '地址不能包含空格或控制字符' }
+    }
+    const lower = rawEntry.toLowerCase()
+    if (
+      rawEntry.includes('\\')
+      || rawEntry.includes('?')
+      || rawEntry.includes('#')
+      || rawEntry.includes('..')
+      || lower.includes('%2e')
+      || lower.includes('%2f')
+    ) {
+      return { ok: false, error: '地址不能包含查询参数、锚点或非法路径片段' }
+    }
+
+    let scheme: SkillAuthScheme = 'https'
+    let rest = rawEntry
+    const schemeIdx = rawEntry.indexOf('://')
+    if (schemeIdx >= 0) {
+      const parsedScheme = rawEntry.slice(0, schemeIdx).toLowerCase()
+      if (parsedScheme !== 'https' && parsedScheme !== 'http') {
+        return { ok: false, error: '仅支持 https:// 或 http:// 地址' }
+      }
+      scheme = parsedScheme
+      rest = rawEntry.slice(schemeIdx + 3)
+    }
+
+    const slashIdx = rest.indexOf('/')
+    const authority = slashIdx >= 0 ? rest.slice(0, slashIdx) : rest
+    const path = slashIdx >= 0 ? rest.slice(slashIdx) : '/'
+    if (!authority || authority.includes('@')) {
+      return { ok: false, error: '地址格式不正确，请填写合法域名或内网 IP' }
+    }
+
+    let host = authority
+    const colonIdx = authority.lastIndexOf(':')
+    if (colonIdx >= 0) {
+      host = authority.slice(0, colonIdx)
+      const portRaw = authority.slice(colonIdx + 1)
+      if (!DIGITS_ONLY.test(portRaw)) {
+        return { ok: false, error: '端口号必须为 1 到 65535 之间的整数' }
+      }
+      const portNum = Number(portRaw)
+      if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+        return { ok: false, error: '端口号必须为 1 到 65535 之间的整数' }
+      }
+      if (!seenPorts.has(portNum)) {
+        seenPorts.add(portNum)
+        ports.push(portNum)
+      }
+    }
+
+    const normalizedHost = host.trim().toLowerCase()
+    if (!normalizedHost) {
+      return { ok: false, error: '地址格式不正确，请填写合法域名或内网 IP' }
+    }
+    if (!sharedHost) {
+      sharedHost = normalizedHost
+    } else if (sharedHost !== normalizedHost) {
+      return { ok: false, error: '单条规则仅支持同一个域名或 IP，不同地址请分开新增' }
+    }
+
+    if (!seenSchemes.has(scheme)) {
+      seenSchemes.add(scheme)
+      schemes.push(scheme)
+    }
+    if (!seenPrefixes.has(path)) {
+      seenPrefixes.add(path)
+      pathPrefixes.push(path)
+    }
+  }
+
+  const ruleId = (input.id ?? '').trim() || generateSkillAuthRuleId(sharedHost, existingIds)
+  return validateSkillAuthTargetRule(
+    {
+      id: ruleId,
+      label: input.label,
+      schemes,
+      hostPattern: sharedHost,
+      ports,
+      pathPrefixes,
+      inject: [...DEFAULT_SKILL_AUTH_INJECT],
+      tokenForms: [...DEFAULT_SKILL_AUTH_TOKEN_FORMS],
+      enabled: input.enabled,
+    },
+    options,
+  )
 }
 
 /** Validates and normalizes a single enterprise allowlist target rule (mirrors backend SkillAuthPolicyService). */
@@ -162,28 +248,23 @@ export function validateSkillAuthTargetRule(
   const strictHttpHost = options.strictHttpHost ?? true
   const allowedInsecureHosts = options.allowedInsecureHosts ?? DEFAULT_ALLOWED_INSECURE_HOSTS
 
-  const id = (raw.id ?? '').trim()
-  if (!id || !RULE_ID_PATTERN.test(id)) {
-    return { ok: false, error: `规则 ID 必须为小写字母、数字、下划线或短横线，且以字母或数字开头（最多 64 字符）：${id}` }
-  }
-
   const label = (raw.label ?? '').trim()
   if (!label || label.length > 80) {
-    return { ok: false, error: `规则名称不能为空且不能超过 80 个字符：${id}` }
+    return { ok: false, error: '服务名称不能为空且不能超过 80 个字符' }
   }
 
-  if (!Array.isArray(raw.schemes) || raw.schemes.length === 0) {
-    return { ok: false, error: `规则 ${id} 的 schemes 不能为空` }
+  const rawId = (raw.id ?? '').trim()
+  if (rawId && !RULE_ID_PATTERN.test(rawId)) {
+    return { ok: false, error: `规则 ID 格式无效：${rawId}` }
   }
+
+  const rawSchemes = Array.isArray(raw.schemes) && raw.schemes.length ? raw.schemes : ['https']
   const schemes: SkillAuthScheme[] = []
   const seenSchemes = new Set<string>()
-  for (const item of raw.schemes) {
+  for (const item of rawSchemes) {
     const val = String(item ?? '').trim().toLowerCase()
-    if (!ALLOWED_SCHEME_SET.has(val)) {
-      return { ok: false, error: `规则 ${id} 的 schemes 包含不支持的值：${item}` }
-    }
-    if (seenSchemes.has(val)) {
-      return { ok: false, error: `规则 ${id} 的 schemes 包含重复值：${val}` }
+    if (!ALLOWED_SCHEME_SET.has(val) || seenSchemes.has(val)) {
+      return { ok: false, error: '仅支持 https:// 或 http:// 地址' }
     }
     seenSchemes.add(val)
     schemes.push(val as SkillAuthScheme)
@@ -191,77 +272,61 @@ export function validateSkillAuthTargetRule(
 
   const allowsHttp = schemes.includes('http')
   const host = (raw.hostPattern ?? '').trim().toLowerCase()
-  if (!host || host.length > 253) {
-    return { ok: false, error: `规则 ${id} 的主机匹配规则不能为空或超过 253 个字符` }
-  }
-  if (hasControlOrWhitespace(host) || /[@:/\\?#]/.test(host)) {
-    return { ok: false, error: `规则 ${id} 的主机匹配规则包含非法字符：${host}` }
+  if (!host || host.length > 253 || hasControlOrWhitespace(host) || /[@:/\\?#]/.test(host)) {
+    return { ok: false, error: '地址格式不正确，请填写合法域名或内网 IP' }
   }
   if (host === '*') {
-    return { ok: false, error: `规则 ${id} 不允许使用全局通配符 *` }
+    return { ok: false, error: '不允许使用全局通配符 *' }
   }
   if (host.startsWith('*.')) {
     const suffix = host.slice(2)
     if (!suffix || suffix.includes('*') || suffix.startsWith('.') || suffix.endsWith('.') || suffix.includes('..')) {
-      return { ok: false, error: `规则 ${id} 的通配符域名格式无效：${host}` }
+      return { ok: false, error: '子域通配符格式无效，请使用类似 *.example.com 的形式' }
     }
     if (isIpv4Address(suffix)) {
-      return { ok: false, error: `规则 ${id} 不允许对 IP 地址使用通配符：${host}` }
+      return { ok: false, error: '不支持对 IP 地址使用通配符' }
     }
     const labels = suffix.split('.')
-    if (labels.length < 2) {
-      return { ok: false, error: `规则 ${id} 的通配符域名至少需要两级后缀（例如 *.example.com）：${host}` }
-    }
-    if (labels.some((lbl) => !DNS_LABEL_PATTERN.test(lbl)) || DIGITS_ONLY.test(labels[labels.length - 1]!)) {
-      return { ok: false, error: `规则 ${id} 的主机名标签无效：${host}` }
+    if (labels.length < 2 || labels.some((lbl) => !DNS_LABEL_PATTERN.test(lbl)) || DIGITS_ONLY.test(labels[labels.length - 1]!)) {
+      return { ok: false, error: '通配符域名至少需要两级后缀（如 *.example.com）' }
     }
     if (allowsHttp) {
-      return { ok: false, error: `规则 ${id} 启用 http 协议时不允许使用通配符域名：${host}` }
+      return { ok: false, error: 'http 地址不允许使用通配符域名' }
     }
   } else {
     if (host.includes('*') || host.startsWith('.') || host.endsWith('.') || host.includes('..')) {
-      return { ok: false, error: `规则 ${id} 的主机匹配规则无效：${host}` }
+      return { ok: false, error: '地址格式不正确，请填写合法域名或内网 IP' }
     }
     if (!isIpv4Address(host)) {
       const labels = host.split('.')
       if (labels.some((lbl) => !DNS_LABEL_PATTERN.test(lbl)) || DIGITS_ONLY.test(labels[labels.length - 1]!)) {
-        return { ok: false, error: `规则 ${id} 的主机名标签无效：${host}` }
+        return { ok: false, error: '地址格式不正确，请填写合法域名或内网 IP' }
       }
     }
     if (allowsHttp && strictHttpHost && !isAllowedInsecureHttpHost(host, allowedInsecureHosts)) {
-      return {
-        ok: false,
-        error: `规则 ${id} 启用 http 协议时仅允许回环地址、私网 IP 或已配置的内网测试主机：${host}`,
-      }
+      return { ok: false, error: '公网地址不支持 http，请改用 https 或填写内网 IP' }
     }
   }
 
   const ports: number[] = []
   const seenPorts = new Set<number>()
   for (const p of raw.ports ?? []) {
-    if (typeof p !== 'number' || !Number.isInteger(p) || p < 1 || p > 65535) {
-      return { ok: false, error: `规则 ${id} 包含非法端口：${p}` }
-    }
-    if (seenPorts.has(p)) {
-      return { ok: false, error: `规则 ${id} 包含重复端口：${p}` }
+    if (typeof p !== 'number' || !Number.isInteger(p) || p < 1 || p > 65535 || seenPorts.has(p)) {
+      return { ok: false, error: '端口号必须为 1 到 65535 之间的整数' }
     }
     seenPorts.add(p)
     ports.push(p)
   }
 
-  if (!Array.isArray(raw.pathPrefixes) || raw.pathPrefixes.length === 0) {
-    return { ok: false, error: `规则 ${id} 至少需要配置一个 pathPrefixes` }
-  }
+  const rawPrefixes = Array.isArray(raw.pathPrefixes) && raw.pathPrefixes.length ? raw.pathPrefixes : ['/']
   const pathPrefixes: string[] = []
   const seenPrefixes = new Set<string>()
-  for (const item of raw.pathPrefixes) {
+  for (const item of rawPrefixes) {
     const prefix = String(item ?? '').trim()
-    if (!prefix.startsWith('/')) {
-      return { ok: false, error: `规则 ${id} 的路径前缀必须以 / 开头：${prefix}` }
-    }
     const lower = prefix.toLowerCase()
     if (
-      prefix.includes('..')
+      !prefix.startsWith('/')
+      || prefix.includes('..')
       || lower.includes('%2e')
       || lower.includes('%2f')
       || prefix.includes('\\')
@@ -269,7 +334,7 @@ export function validateSkillAuthTargetRule(
       || prefix.includes('#')
       || hasControlOrWhitespace(prefix)
     ) {
-      return { ok: false, error: `规则 ${id} 的路径前缀包含非法片段或字符：${prefix}` }
+      return { ok: false, error: '地址不能包含查询参数、锚点或非法路径片段' }
     }
     if (!seenPrefixes.has(prefix)) {
       seenPrefixes.add(prefix)
@@ -277,51 +342,28 @@ export function validateSkillAuthTargetRule(
     }
   }
 
-  if (!Array.isArray(raw.inject) || raw.inject.length === 0) {
-    return { ok: false, error: `规则 ${id} 的 inject 不能为空` }
+  for (const item of raw.inject ?? []) {
+    if (!ALLOWED_INJECT_SET.has(String(item ?? '').trim())) {
+      return { ok: false, error: '规则包含不支持的注入方式' }
+    }
   }
-  const inject: SkillAuthInjectMode[] = []
-  const seenInject = new Set<string>()
-  for (const item of raw.inject) {
-    const val = String(item ?? '').trim()
-    if (!ALLOWED_INJECT_SET.has(val)) {
-      return { ok: false, error: `规则 ${id} 的 inject 包含不支持的值：${item}` }
+  for (const item of raw.tokenForms ?? []) {
+    if (!ALLOWED_TOKEN_FORM_SET.has(String(item ?? '').trim())) {
+      return { ok: false, error: '规则包含不支持的令牌形态' }
     }
-    if (seenInject.has(val)) {
-      return { ok: false, error: `规则 ${id} 的 inject 包含重复值：${val}` }
-    }
-    seenInject.add(val)
-    inject.push(val as SkillAuthInjectMode)
-  }
-
-  if (!Array.isArray(raw.tokenForms) || raw.tokenForms.length === 0) {
-    return { ok: false, error: `规则 ${id} 的 tokenForms 不能为空` }
-  }
-  const tokenForms: SkillAuthTokenForm[] = []
-  const seenForms = new Set<string>()
-  for (const item of raw.tokenForms) {
-    const val = String(item ?? '').trim()
-    if (!ALLOWED_TOKEN_FORM_SET.has(val)) {
-      return { ok: false, error: `规则 ${id} 的 tokenForms 包含不支持的值：${item}` }
-    }
-    if (seenForms.has(val)) {
-      return { ok: false, error: `规则 ${id} 的 tokenForms 包含重复值：${val}` }
-    }
-    seenForms.add(val)
-    tokenForms.push(val as SkillAuthTokenForm)
   }
 
   return {
     ok: true,
     rule: {
-      id,
+      id: rawId || generateSkillAuthRuleId(host),
       label,
       schemes,
       hostPattern: host,
       ports,
       pathPrefixes,
-      inject,
-      tokenForms,
+      inject: [...DEFAULT_SKILL_AUTH_INJECT],
+      tokenForms: [...DEFAULT_SKILL_AUTH_TOKEN_FORMS],
       enabled: raw.enabled !== false,
     },
   }
@@ -343,28 +385,4 @@ export function validateSkillAuthPolicyTargets(
     normalized.push(check.rule)
   }
   return { ok: true, targets: normalized }
-}
-
-/** Parses comma/whitespace-separated port input into validated integers. */
-export function parsePortsInput(raw: string): { ok: true; ports: number[] } | { ok: false; error: string } {
-  const trimmed = raw.trim()
-  if (!trimmed) return { ok: true, ports: [] }
-  const parts = trimmed.split(/[,，\s]+/).filter(Boolean)
-  const ports: number[] = []
-  const seen = new Set<number>()
-  for (const part of parts) {
-    if (!DIGITS_ONLY.test(part)) {
-      return { ok: false, error: `端口必须为 1 到 65535 之间的整数：${part}` }
-    }
-    const num = Number(part)
-    if (!Number.isInteger(num) || num < 1 || num > 65535) {
-      return { ok: false, error: `端口必须为 1 到 65535 之间的整数：${part}` }
-    }
-    if (seen.has(num)) {
-      return { ok: false, error: `存在重复端口：${num}` }
-    }
-    seen.add(num)
-    ports.push(num)
-  }
-  return { ok: true, ports }
 }

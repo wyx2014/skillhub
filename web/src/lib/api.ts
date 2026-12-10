@@ -1,7 +1,6 @@
 import { ref } from 'vue'
 import { apiUrl } from './api-url.ts'
 import { locale, t } from './i18n.ts'
-import type { SkillAuthGrantStatus, SkillAuthManifest } from './skill-auth.ts'
 
 export interface SkillFile {
   path: string
@@ -21,26 +20,6 @@ export interface SkillVersion {
   safetyLevel?: SafetyLevel | null
   safetyScore?: number | null
   scannedAt?: number | null
-  authManifest?: SkillAuthManifest | null
-  authGrantStatus?: SkillAuthGrantStatus
-  authApprovedBy?: string | null
-  authApprovedAt?: number | null
-  authAttestation?: string | null
-}
-export interface AuthGrantVersionSummary {
-  versionId: string
-  skillId: string
-  slug: string
-  skillName?: string
-  displayName: string
-  ownerHandle: string
-  version: string
-  approvalStatus?: string
-  authGrantStatus: SkillAuthGrantStatus
-  authManifest?: SkillAuthManifest | null
-  authApprovedBy?: string | null
-  authApprovedAt?: number | null
-  createdAt?: number | null
 }
 export type SafetyLevel = 'safe' | 'warning' | 'danger'
 export type Severity = 'critical' | 'high' | 'medium' | 'low'

@@ -6,7 +6,6 @@ import com.tpcoworkhub.common.Result;
 import com.tpcoworkhub.dto.SkillAuthPolicyDto;
 import com.tpcoworkhub.entity.Users;
 import com.tpcoworkhub.service.SkillAuthPolicyService;
-import com.tpcoworkhub.service.SkillsService;
 import com.tpcoworkhub.service.UsersService;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
@@ -15,23 +14,19 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
 import javax.servlet.http.HttpServletResponse;
-import java.util.List;
 
 /**
- * Admin endpoints for enterprise Skill Auth target allowlist policy and version auth grant revocation.
+ * Admin endpoints for enterprise Skill Auth target allowlist policy.
  */
 @RestController
 @RequestMapping("/tpcoworkapi/admin/skill-auth")
 public class SkillAuthAdminController {
     private final UsersService users;
     private final SkillAuthPolicyService policyService;
-    private final SkillsService skillsService;
 
-    public SkillAuthAdminController(UsersService users, SkillAuthPolicyService policyService,
-                                    SkillsService skillsService) {
+    public SkillAuthAdminController(UsersService users, SkillAuthPolicyService policyService) {
         this.users = users;
         this.policyService = policyService;
-        this.skillsService = skillsService;
     }
 
     @ModelAttribute
@@ -61,30 +56,6 @@ public class SkillAuthAdminController {
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().cacheControl(CacheControl.noStore())
                     .body(Result.<SkillAuthPolicyDto.AdminPolicyResponse>error(400, e.getMessage()));
-        }
-    }
-
-    @GetMapping("/versions")
-    public Result<List<SkillsService.AuthGrantVersionSummary>> listAuthVersions(
-            @RequestAttribute(AuthInterceptor.AUTH_USER_ATTR) AuthUser principal) {
-        requireAdmin(principal);
-        return Result.success(skillsService.listAuthGrantVersions(principal));
-    }
-
-    @PostMapping("/versions/{versionId}/revoke")
-    public ResponseEntity<Result<SkillsService.AuthGrantRevokeResult>> revokeVersionAuthGrant(
-            @RequestAttribute(AuthInterceptor.AUTH_USER_ATTR) AuthUser principal,
-            @PathVariable String versionId) {
-        requireAdmin(principal);
-        try {
-            SkillsService.AuthGrantRevokeResult result = skillsService.revokeAuthGrant(principal, versionId);
-            return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Result.success(result));
-        } catch (SecurityException e) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).cacheControl(CacheControl.noStore())
-                    .body(Result.<SkillsService.AuthGrantRevokeResult>error(403, e.getMessage()));
-        } catch (IllegalArgumentException e) {
-            return ResponseEntity.badRequest().cacheControl(CacheControl.noStore())
-                    .body(Result.<SkillsService.AuthGrantRevokeResult>error(400, e.getMessage()));
         }
     }
 

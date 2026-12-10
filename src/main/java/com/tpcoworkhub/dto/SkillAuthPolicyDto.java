@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import lombok.Getter;
 import lombok.Setter;
 
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
@@ -21,12 +22,12 @@ public final class SkillAuthPolicyDto {
     public static class TargetRule {
         private String id;
         private String label;
-        private List<String> schemes = Collections.emptyList();
+        private List<String> schemes = Collections.singletonList("https");
         private String hostPattern;
         private List<Integer> ports = Collections.emptyList();
-        private List<String> pathPrefixes = Collections.emptyList();
-        private List<String> inject = Collections.emptyList();
-        private List<String> tokenForms = Collections.emptyList();
+        private List<String> pathPrefixes = Collections.singletonList("/");
+        private List<String> inject = Arrays.asList("header", "query", "jsonBody");
+        private List<String> tokenForms = Arrays.asList("bearer", "raw");
         private boolean enabled = true;
 
         public void setEnabled(Boolean enabled) {
