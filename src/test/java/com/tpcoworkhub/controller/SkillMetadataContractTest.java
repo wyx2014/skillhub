@@ -73,6 +73,7 @@ class SkillMetadataContractTest {
 
         SkillsController rest = new SkillsController();
         ReflectionTestUtils.setField(rest, "skillsService", skillsService);
+        ReflectionTestUtils.setField(rest, "usersService", usersService);
 
         AuthInterceptor interceptor = new AuthInterceptor();
         ReflectionTestUtils.setField(interceptor, "tokenService", tokenService);
@@ -289,5 +290,73 @@ class SkillMetadataContractTest {
         verify(skillsService, times(2)).publish(eq(author), convexCaptor.capture(), any());
         assertTrue(convexCaptor.getAllValues().get(1).isPreserveExistingFiles());
         assertFalse(restCaptor.getValue().getSkillId().isEmpty());
+    }
+
+    @Test
+    void legacyCrudEndpointsStripProtectedFieldsAndPreventPrivilegeEscalation() throws Exception {
+        when(skillsService.addSkill(any(Skills.class))).thenReturn(true);
+        when(skillsService.updateSkill(any(Skills.class))).thenReturn(true);
+
+        Skills existing = new Skills();
+        existing.setId("skill-1");
+        existing.setOwnerUserId(author.getId());
+        existing.setVisibility("private");
+        existing.setApprovalStatus("rejected");
+        existing.setFeatured(0L);
+        existing.setIsBuiltin(0L);
+        when(skillsService.getById("skill-1")).thenReturn(existing);
+
+        // Non-admin attempting to forge approvalStatus, featured, isBuiltin, safetyLevel on POST
+        mvc.perform(post("/tpcoworkapi/skills")
+                        .header("Authorization", "Bearer author-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"displayName\":\"Forged\",\"visibility\":\"public\","
+                                + "\"approvalStatus\":\"approved\",\"featured\":1,\"isBuiltin\":1,"
+                                + "\"safetyLevel\":\"safe\",\"latestVersionId\":\"hijack\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+
+        ArgumentCaptor<Skills> addCaptor = ArgumentCaptor.forClass(Skills.class);
+        verify(skillsService).addSkill(addCaptor.capture());
+        Skills created = addCaptor.getValue();
+        assertEquals(author.getId(), created.getOwnerUserId());
+        assertEquals("pending", created.getApprovalStatus());
+        assertEquals(Long.valueOf(0L), created.getFeatured());
+        assertEquals(Long.valueOf(0L), created.getIsBuiltin());
+        assertNull(created.getSafetyLevel());
+        assertNull(created.getLatestVersionId());
+
+        // Non-admin attempting to forge protected fields on PUT
+        mvc.perform(put("/tpcoworkapi/skills")
+                        .header("Authorization", "Bearer author-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":\"skill-1\",\"displayName\":\"Renamed\",\"visibility\":\"public\","
+                                + "\"approvalStatus\":\"approved\",\"featured\":1,\"isBuiltin\":1,"
+                                + "\"safetyLevel\":\"safe\",\"ownerUserId\":\"admin-id\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+
+        ArgumentCaptor<Skills> updateCaptor = ArgumentCaptor.forClass(Skills.class);
+        verify(skillsService).updateSkill(updateCaptor.capture());
+        Skills patch = updateCaptor.getValue();
+        assertEquals("skill-1", patch.getId());
+        assertEquals("Renamed", patch.getDisplayName());
+        assertEquals("public", patch.getVisibility());
+        // Switching private -> public by non-admin resets approvalStatus to pending (never "approved")
+        assertEquals("pending", patch.getApprovalStatus());
+        assertNull(patch.getFeatured());
+        assertNull(patch.getIsBuiltin());
+        assertNull(patch.getSafetyLevel());
+        assertNull(patch.getOwnerUserId());
+
+        // Demoted admin with stale admin token must be rejected when trying to modify another user's skill
+        Users demotedAdmin = user("admin-id", "admin", "user");
+        when(usersService.getById("admin-id")).thenReturn(demotedAdmin);
+        mvc.perform(put("/tpcoworkapi/skills")
+                        .header("Authorization", "Bearer admin-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":\"skill-1\",\"displayName\":\"Hijacked\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(403));
     }
 }

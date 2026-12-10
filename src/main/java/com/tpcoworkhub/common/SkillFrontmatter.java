@@ -142,21 +142,14 @@ public final class SkillFrontmatter {
         }
         String description = (String) descValue;
 
-        SkillAuthManifest authManifest = null;
         if (data.containsKey("metadata")) {
             Object metadataValue = data.get("metadata");
             if (metadataValue != null && !(metadataValue instanceof Map)) {
                 throw new IllegalArgumentException("SKILL.md 的 YAML Frontmatter 字段 metadata 必须为键值对对象");
             }
-            if (metadataValue instanceof Map) {
-                Map<?, ?> metaMap = (Map<?, ?>) metadataValue;
-                if (metaMap.containsKey("auth")) {
-                    authManifest = SkillAuthManifest.parseAndValidate(metaMap.get("auth"));
-                }
-            }
         }
 
-        return new ParsedFrontmatter(name, description, body, Collections.unmodifiableMap(data), authManifest);
+        return new ParsedFrontmatter(name, description, body, Collections.unmodifiableMap(data));
     }
 
     /**
@@ -345,19 +338,12 @@ public final class SkillFrontmatter {
         private final String description;
         private final String body;
         private final Map<String, Object> data;
-        private final SkillAuthManifest authManifest;
 
         public ParsedFrontmatter(String name, String description, String body, Map<String, Object> data) {
-            this(name, description, body, data, null);
-        }
-
-        public ParsedFrontmatter(String name, String description, String body,
-                                 Map<String, Object> data, SkillAuthManifest authManifest) {
             this.name = name;
             this.description = description;
             this.body = body;
             this.data = data;
-            this.authManifest = authManifest;
         }
 
         public String getName() {
@@ -374,10 +360,6 @@ public final class SkillFrontmatter {
 
         public Map<String, Object> getData() {
             return data;
-        }
-
-        public SkillAuthManifest getAuthManifest() {
-            return authManifest;
         }
     }
 }

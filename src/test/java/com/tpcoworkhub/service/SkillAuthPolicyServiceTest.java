@@ -33,7 +33,6 @@ class SkillAuthPolicyServiceTest {
     private ObjectMapper json;
     private JdbcTemplate jdbc;
     private AtomicReference<Map<String, Object>> storedRow;
-    private List<String> revokedIds;
     private SkillAuthPolicyService policyService;
 
     @BeforeEach
@@ -41,14 +40,11 @@ class SkillAuthPolicyServiceTest {
         json = new ObjectMapper();
         jdbc = mock(JdbcTemplate.class);
         storedRow = new AtomicReference<>();
-        revokedIds = Collections.emptyList();
 
         when(jdbc.queryForList(contains("FROM `skill_auth_policy`"))).thenAnswer(inv -> {
             Map<String, Object> row = storedRow.get();
             return row == null ? Collections.<Map<String, Object>>emptyList() : Collections.singletonList(row);
         });
-        when(jdbc.queryForList(contains("FROM `skill_versions`"), eq(String.class)))
-                .thenAnswer(inv -> revokedIds);
         when(jdbc.update(contains("INSERT IGNORE INTO `skill_auth_policy`"), any(), any(), any(), any()))
                 .thenAnswer(inv -> {
                     if (storedRow.get() == null) {
@@ -175,25 +171,71 @@ class SkillAuthPolicyServiceTest {
     }
 
     @Test
-    void seedsDefaultPolicyFromEnvWhenRowAbsentAndFiltersDisabledTargetsInClientView() {
+    void seedsDefaultPolicyFromEnvAndNormalizesNarrowLegacyRulesAndMinimalInputs() {
+        // Legacy narrow stored rule (only inject=["header"] and tokenForms=["bearer"]) must normalize to full modes.
         String seedJson = "[{\"id\":\"isp-main\",\"label\":\"企业 ISP 网关\",\"schemes\":[\"https\"],"
                 + "\"hostPattern\":\"isp.tpasset.com\",\"ports\":[443],\"pathPrefixes\":[\"/\"],"
-                + "\"inject\":[\"header\",\"jsonBody\"],\"tokenForms\":[\"bearer\",\"raw\"],\"enabled\":true},"
+                + "\"inject\":[\"header\"],\"tokenForms\":[\"bearer\"],\"enabled\":true},"
                 + "{\"id\":\"disabled-one\",\"label\":\"停用项\",\"schemes\":[\"https\"],"
                 + "\"hostPattern\":\"old.tpasset.com\",\"pathPrefixes\":[\"/\"],"
                 + "\"inject\":[\"header\"],\"tokenForms\":[\"bearer\"],\"enabled\":false}]";
         SkillAuthPolicyService seeded = new SkillAuthPolicyService(jdbc, json, seedJson, "isptest.tpasset.com");
-        revokedIds = Collections.singletonList("ver-revoked-1");
 
         SkillAuthPolicyDto.AdminPolicyResponse adminView = seeded.getAdminPolicy();
         assertEquals(2, adminView.getTargets().size());
+        assertEquals(Arrays.asList("header", "query", "jsonBody"), adminView.getTargets().get(0).getInject());
+        assertEquals(Arrays.asList("bearer", "raw"), adminView.getTargets().get(0).getTokenForms());
 
         SkillAuthPolicyDto.ClientConfigView clientView = seeded.clientView();
         assertEquals(1, clientView.getVersion());
         assertNotNull(clientView.getRevision());
         assertEquals(1, clientView.getTargets().size());
         assertEquals("isp-main", clientView.getTargets().get(0).getId());
-        assertEquals(Collections.singletonList("ver-revoked-1"), clientView.getRevokedVersionIds());
+        assertEquals(Arrays.asList("header", "query", "jsonBody"), clientView.getTargets().get(0).getInject());
+        assertEquals(Arrays.asList("bearer", "raw"), clientView.getTargets().get(0).getTokenForms());
+        assertTrue(clientView.getRevokedVersionIds().isEmpty());
+        verify(jdbc, never()).queryForList(contains("skill_versions"), eq(String.class));
+
+        // Direct historical DB row with narrow inject/tokenForms is also normalized on read.
+        Map<String, Object> legacyRow = new HashMap<>();
+        legacyRow.put("policy_json", "[{\"id\":\"legacy-1\",\"label\":\"旧规则\",\"schemes\":[\"http\"],"
+                + "\"hostPattern\":\"10.17.11.192\",\"ports\":[],\"pathPrefixes\":[\"/tpa_sjzx_sjfw/\"],"
+                + "\"inject\":[\"header\"],\"tokenForms\":[\"raw\"],\"enabled\":true}]");
+        legacyRow.put("revision", "1733550000000");
+        legacyRow.put("updated_by", "admin-1");
+        legacyRow.put("updated_at", 1733550000000L);
+        storedRow.set(legacyRow);
+
+        SkillAuthPolicyDto.ClientConfigView legacyClientView = policyService.clientView();
+        assertEquals(1, legacyClientView.getTargets().size());
+        assertEquals(Arrays.asList("header", "query", "jsonBody"), legacyClientView.getTargets().get(0).getInject());
+        assertEquals(Arrays.asList("bearer", "raw"), legacyClientView.getTargets().get(0).getTokenForms());
+        assertTrue(legacyClientView.getRevokedVersionIds().isEmpty());
+
+        // Minimal input omitting id/schemes/ports/pathPrefixes/inject/tokenForms gets full defaults automatically.
+        TargetRule minimal1 = new TargetRule();
+        minimal1.setLabel("数据中心");
+        minimal1.setHostPattern("data.tpasset.com");
+        minimal1.setSchemes(null);
+        minimal1.setPorts(null);
+        minimal1.setPathPrefixes(null);
+        minimal1.setInject(null);
+        minimal1.setTokenForms(null);
+
+        TargetRule minimal2 = new TargetRule();
+        minimal2.setLabel("数据中心二期");
+        minimal2.setHostPattern("data.tpasset.com");
+        minimal2.setPathPrefixes(Collections.singletonList("/v2/"));
+        minimal2.setInject(Collections.<String>emptyList());
+        minimal2.setTokenForms(Collections.<String>emptyList());
+
+        List<TargetRule> normalized = policyService.validateAndNormalizeTargets(Arrays.asList(minimal1, minimal2));
+        assertEquals("data-tpasset-com", normalized.get(0).getId());
+        assertEquals("data-tpasset-com-2", normalized.get(1).getId());
+        assertEquals(Collections.singletonList("https"), normalized.get(0).getSchemes());
+        assertEquals(Collections.singletonList("/"), normalized.get(0).getPathPrefixes());
+        assertEquals(Arrays.asList("header", "query", "jsonBody"), normalized.get(0).getInject());
+        assertEquals(Arrays.asList("bearer", "raw"), normalized.get(0).getTokenForms());
     }
 
     @Test
@@ -213,14 +255,13 @@ class SkillAuthPolicyServiceTest {
 
         NewApiClientConfigService primary = mock(NewApiClientConfigService.class);
         FallbackModelService fallback = mock(FallbackModelService.class);
-        SkillsService skillsService = mock(SkillsService.class);
 
         AuthInterceptor auth = new AuthInterceptor();
         ReflectionTestUtils.setField(auth, "tokenService", tokens);
 
         MockMvc mvc = MockMvcBuilders.standaloneSetup(
                         new ClientConfigController(usersService, primary, fallback, null, policyService),
-                        new SkillAuthAdminController(usersService, policyService, skillsService))
+                        new SkillAuthAdminController(usersService, policyService))
                 .addMappedInterceptors(new String[]{
                         "/tpcoworkapi/client-config", "/api/v1/client-config", "/tpcoworkapi/admin/skill-auth/**"
                 }, auth)
@@ -228,10 +269,9 @@ class SkillAuthPolicyServiceTest {
 
         String adminToken = tokens.issue(admin);
         String userToken = tokens.issue(member);
-        String policyPayload = "{\"targets\":[{\"id\":\"isp-main\",\"label\":\"企业 ISP 网关\","
+        String policyPayload = "{\"targets\":[{\"label\":\"企业 ISP 网关\","
                 + "\"schemes\":[\"https\"],\"hostPattern\":\"isp.tpasset.com\",\"ports\":[443],"
-                + "\"pathPrefixes\":[\"/\"],\"inject\":[\"header\",\"query\",\"jsonBody\"],"
-                + "\"tokenForms\":[\"bearer\",\"raw\"],\"enabled\":true}]}";
+                + "\"pathPrefixes\":[\"/\"],\"enabled\":true}]}";
 
         // Auth & DB role enforcement on admin policy endpoints
         mvc.perform(get("/tpcoworkapi/admin/skill-auth/policy")).andExpect(status().isUnauthorized());
@@ -257,7 +297,7 @@ class SkillAuthPolicyServiceTest {
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.code").value(400));
 
-        // Save valid policy
+        // Save valid minimal policy (server auto-generates id and fills full inject/tokenForms)
         mvc.perform(put("/tpcoworkapi/admin/skill-auth/policy")
                         .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -266,12 +306,12 @@ class SkillAuthPolicyServiceTest {
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data.version").value(1))
-                .andExpect(jsonPath("$.data.targets[0].id").value("isp-main"))
+                .andExpect(jsonPath("$.data.targets[0].id").value("isp-tpasset-com"))
+                .andExpect(jsonPath("$.data.targets[0].inject.length()").value(3))
+                .andExpect(jsonPath("$.data.targets[0].tokenForms.length()").value(2))
                 .andExpect(jsonPath("$.data.updatedBy").value("admin-1"));
 
-        revokedIds = Collections.singletonList("ver-123");
-
-        // 1. Normal New API mode includes skillAuth
+        // 1. Normal New API mode includes skillAuth with empty revokedVersionIds
         ClientModelConfiguration normalCfg = new ClientModelConfiguration();
         normalCfg.setUserId("user-1");
         normalCfg.setQuotaStatus("active");
@@ -284,9 +324,15 @@ class SkillAuthPolicyServiceTest {
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.quotaStatus").value("active"))
                 .andExpect(jsonPath("$.skillAuth.version").value(1))
-                .andExpect(jsonPath("$.skillAuth.targets[0].id").value("isp-main"))
+                .andExpect(jsonPath("$.skillAuth.targets[0].id").value("isp-tpasset-com"))
                 .andExpect(jsonPath("$.skillAuth.targets[0].hostPattern").value("isp.tpasset.com"))
-                .andExpect(jsonPath("$.skillAuth.revokedVersionIds[0]").value("ver-123"));
+                .andExpect(jsonPath("$.skillAuth.targets[0].inject[0]").value("header"))
+                .andExpect(jsonPath("$.skillAuth.targets[0].inject[1]").value("query"))
+                .andExpect(jsonPath("$.skillAuth.targets[0].inject[2]").value("jsonBody"))
+                .andExpect(jsonPath("$.skillAuth.targets[0].tokenForms[0]").value("bearer"))
+                .andExpect(jsonPath("$.skillAuth.targets[0].tokenForms[1]").value("raw"))
+                .andExpect(jsonPath("$.skillAuth.revokedVersionIds").isArray())
+                .andExpect(jsonPath("$.skillAuth.revokedVersionIds.length()").value(0));
 
         // 2. Fallback model mode ALSO includes skillAuth
         ClientModelConfiguration fallbackCfg = new ClientModelConfiguration();
@@ -301,7 +347,8 @@ class SkillAuthPolicyServiceTest {
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.fallbackRevision").value("fb-rev-1"))
                 .andExpect(jsonPath("$.skillAuth.version").value(1))
-                .andExpect(jsonPath("$.skillAuth.targets[0].id").value("isp-main"))
-                .andExpect(jsonPath("$.skillAuth.revokedVersionIds[0]").value("ver-123"));
+                .andExpect(jsonPath("$.skillAuth.targets[0].id").value("isp-tpasset-com"))
+                .andExpect(jsonPath("$.skillAuth.revokedVersionIds").isArray())
+                .andExpect(jsonPath("$.skillAuth.revokedVersionIds.length()").value(0));
     }
 }

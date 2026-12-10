@@ -25,11 +25,15 @@ import java.util.regex.Pattern;
 
 /**
  * Manages the singleton enterprise Skill Auth target allowlist (skill_auth_policy id=1)
- * and builds the client-config skillAuth payload including revoked skill version IDs.
+ * and builds the client-config skillAuth payload.
  */
 @Service
 public class SkillAuthPolicyService {
     public static final int POLICY_VERSION = 1;
+    public static final List<String> ALL_INJECT_MODES = Collections.unmodifiableList(
+            Arrays.asList("header", "query", "jsonBody"));
+    public static final List<String> ALL_TOKEN_FORMS = Collections.unmodifiableList(
+            Arrays.asList("bearer", "raw"));
     private static final int MAX_TARGETS = 200;
     private static final int MAX_LABEL_LENGTH = 80;
     private static final int MAX_HOST_LENGTH = 253;
@@ -43,9 +47,9 @@ public class SkillAuthPolicyService {
     private static final Set<String> ALLOWED_SCHEMES = Collections.unmodifiableSet(
             new LinkedHashSet<>(Arrays.asList("https", "http")));
     private static final Set<String> ALLOWED_INJECT = Collections.unmodifiableSet(
-            new LinkedHashSet<>(Arrays.asList("header", "query", "jsonBody")));
+            new LinkedHashSet<>(ALL_INJECT_MODES));
     private static final Set<String> ALLOWED_TOKEN_FORMS = Collections.unmodifiableSet(
-            new LinkedHashSet<>(Arrays.asList("bearer", "raw")));
+            new LinkedHashSet<>(ALL_TOKEN_FORMS));
 
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
@@ -82,43 +86,16 @@ public class SkillAuthPolicyService {
         return new AdminPolicyResponse(POLICY_VERSION, revision, normalized, updatedBy, now);
     }
 
-    /** Advances skill_auth_policy.revision so clients refresh after a version auth grant revocation. */
-    public String bumpRevision(String updatedBy) {
-        StoredPolicy current = loadOrSeedPolicy();
-        long now = System.currentTimeMillis();
-        String revision = nextRevision(current.revision, now);
-        String policyJson = encodeTargets(current.targets);
-        upsertPolicyRow(policyJson, revision, updatedBy, now);
-        return revision;
-    }
-
-    /** Builds the client-config skillAuth block (only enabled targets + all revoked version IDs). */
+    /** Builds the client-config skillAuth block (enabled targets normalized to full inject/tokenForms, empty revoked list). */
     public ClientConfigView clientView() {
         StoredPolicy stored = loadOrSeedPolicy();
         List<TargetRule> enabledTargets = new ArrayList<>();
         for (TargetRule rule : stored.targets) {
             if (rule.isEnabled()) {
-                enabledTargets.add(rule);
+                enabledTargets.add(normalizeLoadedRule(rule));
             }
         }
-        List<String> revokedIds = listRevokedVersionIds();
-        return new ClientConfigView(POLICY_VERSION, stored.revision, enabledTargets, revokedIds);
-    }
-
-    public List<String> listRevokedVersionIds() {
-        List<String> rows = jdbc.queryForList(
-                "SELECT DISTINCT `id` FROM `skill_versions` WHERE `auth_grant_status` = 'revoked' ORDER BY `id` ASC",
-                String.class);
-        if (rows == null || rows.isEmpty()) {
-            return Collections.emptyList();
-        }
-        List<String> result = new ArrayList<>();
-        for (String id : rows) {
-            if (id != null && !id.trim().isEmpty()) {
-                result.add(id.trim());
-            }
-        }
-        return result;
+        return new ClientConfigView(POLICY_VERSION, stored.revision, enabledTargets, Collections.<String>emptyList());
     }
 
     public List<TargetRule> validateAndNormalizeTargets(List<TargetRule> rawTargets) {
@@ -134,7 +111,7 @@ public class SkillAuthPolicyService {
             if (raw == null) {
                 throw new IllegalArgumentException("白名单规则不能为空");
             }
-            TargetRule rule = validateAndNormalizeRule(raw);
+            TargetRule rule = validateAndNormalizeRule(raw, seenIds);
             if (!seenIds.add(rule.getId())) {
                 throw new IllegalArgumentException("白名单规则 ID 重复：" + rule.getId());
             }
@@ -143,23 +120,36 @@ public class SkillAuthPolicyService {
         return normalized;
     }
 
-    private TargetRule validateAndNormalizeRule(TargetRule raw) {
-        String id = trimToEmpty(raw.getId());
-        if (id.isEmpty() || !RULE_ID_PATTERN.matcher(id).matches()) {
-            throw new IllegalArgumentException("规则 ID 必须为小写字母、数字、下划线或短横线，且以字母或数字开头（最多 64 字符）：" + id);
+    private TargetRule validateAndNormalizeRule(TargetRule raw, Set<String> seenIds) {
+        String rawId = trimToEmpty(raw.getId());
+        if (!rawId.isEmpty() && !RULE_ID_PATTERN.matcher(rawId).matches()) {
+            throw new IllegalArgumentException("规则 ID 必须为小写字母、数字、下划线或短横线，且以字母或数字开头（最多 64 字符）：" + rawId);
         }
 
         String label = trimToEmpty(raw.getLabel());
+        String idForMsg = rawId.isEmpty() ? label : rawId;
         if (label.isEmpty() || label.length() > MAX_LABEL_LENGTH) {
-            throw new IllegalArgumentException("规则名称不能为空且不能超过 " + MAX_LABEL_LENGTH + " 个字符：" + id);
+            throw new IllegalArgumentException("规则名称不能为空且不能超过 " + MAX_LABEL_LENGTH + " 个字符：" + idForMsg);
         }
 
-        List<String> schemes = normalizeEnumSubset(raw.getSchemes(), ALLOWED_SCHEMES, "schemes", id, true);
-        String hostPattern = validateHostPattern(raw.getHostPattern(), schemes.contains("http"), id);
+        List<String> rawSchemes = (raw.getSchemes() == null || raw.getSchemes().isEmpty())
+                ? Collections.singletonList("https")
+                : raw.getSchemes();
+        List<String> schemes = normalizeEnumSubset(rawSchemes, ALLOWED_SCHEMES, "schemes", idForMsg, true);
+        String hostPattern = validateHostPattern(raw.getHostPattern(), schemes.contains("http"), idForMsg);
+        String id = rawId.isEmpty() ? generateUniqueRuleId(hostPattern, label, seenIds) : rawId;
         List<Integer> ports = validatePorts(raw.getPorts(), id);
-        List<String> pathPrefixes = validatePathPrefixes(raw.getPathPrefixes(), id);
-        List<String> inject = normalizeEnumSubset(raw.getInject(), ALLOWED_INJECT, "inject", id, false);
-        List<String> tokenForms = normalizeEnumSubset(raw.getTokenForms(), ALLOWED_TOKEN_FORMS, "tokenForms", id, false);
+        List<String> rawPrefixes = (raw.getPathPrefixes() == null || raw.getPathPrefixes().isEmpty())
+                ? Collections.singletonList("/")
+                : raw.getPathPrefixes();
+        List<String> pathPrefixes = validatePathPrefixes(rawPrefixes, id);
+        // Validate any caller-supplied inject/tokenForms values, then always normalize to full defaults for simplicity.
+        if (raw.getInject() != null && !raw.getInject().isEmpty()) {
+            normalizeEnumSubset(raw.getInject(), ALLOWED_INJECT, "inject", id, false);
+        }
+        if (raw.getTokenForms() != null && !raw.getTokenForms().isEmpty()) {
+            normalizeEnumSubset(raw.getTokenForms(), ALLOWED_TOKEN_FORMS, "tokenForms", id, false);
+        }
 
         TargetRule normalized = new TargetRule();
         normalized.setId(id);
@@ -168,10 +158,48 @@ public class SkillAuthPolicyService {
         normalized.setHostPattern(hostPattern);
         normalized.setPorts(ports);
         normalized.setPathPrefixes(pathPrefixes);
-        normalized.setInject(inject);
-        normalized.setTokenForms(tokenForms);
+        normalized.setInject(new ArrayList<>(ALL_INJECT_MODES));
+        normalized.setTokenForms(new ArrayList<>(ALL_TOKEN_FORMS));
         normalized.setEnabled(raw.isEnabled());
         return normalized;
+    }
+
+    private static TargetRule normalizeLoadedRule(TargetRule stored) {
+        TargetRule copy = new TargetRule();
+        copy.setId(stored.getId());
+        copy.setLabel(stored.getLabel());
+        copy.setSchemes(stored.getSchemes() == null || stored.getSchemes().isEmpty()
+                ? Collections.singletonList("https")
+                : new ArrayList<>(stored.getSchemes()));
+        copy.setHostPattern(stored.getHostPattern());
+        copy.setPorts(stored.getPorts() == null ? Collections.<Integer>emptyList() : new ArrayList<>(stored.getPorts()));
+        copy.setPathPrefixes(stored.getPathPrefixes() == null || stored.getPathPrefixes().isEmpty()
+                ? Collections.singletonList("/")
+                : new ArrayList<>(stored.getPathPrefixes()));
+        copy.setInject(new ArrayList<>(ALL_INJECT_MODES));
+        copy.setTokenForms(new ArrayList<>(ALL_TOKEN_FORMS));
+        copy.setEnabled(stored.isEnabled());
+        return copy;
+    }
+
+    private static String generateUniqueRuleId(String hostPattern, String label, Set<String> seenIds) {
+        String source = hostPattern != null && !hostPattern.isEmpty() ? hostPattern : label;
+        String base = source.toLowerCase(Locale.ROOT)
+                .replace("*.", "sub-")
+                .replaceAll("[^a-z0-9_-]+", "-")
+                .replaceAll("^-+|-+$", "");
+        if (base.isEmpty() || !Character.isLetterOrDigit(base.charAt(0))) {
+            base = "rule" + (base.isEmpty() ? "" : "-" + base);
+        }
+        if (base.length() > 56) {
+            base = base.substring(0, 56).replaceAll("-+$", "");
+        }
+        String candidate = base;
+        int suffix = 2;
+        while (seenIds.contains(candidate)) {
+            candidate = base + "-" + (suffix++);
+        }
+        return candidate;
     }
 
     private String validateHostPattern(String rawHost, boolean allowsHttp, String ruleId) {
@@ -449,7 +477,16 @@ public class SkillAuthPolicyService {
                 return Collections.emptyList();
             }
             List<TargetRule> rules = json.convertValue(arrayNode, new TypeReference<List<TargetRule>>() {});
-            return rules == null ? Collections.<TargetRule>emptyList() : rules;
+            if (rules == null || rules.isEmpty()) {
+                return Collections.emptyList();
+            }
+            List<TargetRule> normalized = new ArrayList<>(rules.size());
+            for (TargetRule rule : rules) {
+                if (rule != null) {
+                    normalized.add(normalizeLoadedRule(rule));
+                }
+            }
+            return normalized;
         } catch (Exception e) {
             throw new IllegalStateException("Invalid stored skill_auth_policy JSON", e);
         }

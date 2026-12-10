@@ -32,7 +32,7 @@ public class WebConfig implements WebMvcConfigurer {
                         "/tpcoworkapi/feedback/feature-requests", "/tpcoworkapi/admin/feedback",
                         "/tpcoworkapi/admin/feedback/**", "/tpcoworkapi/admin/online-users",
                         "/tpcoworkapi/admin/online-users/**", "/tpcoworkapi/admin/skill-auth/**",
-                        "/tpcoworkapi/skill-auth/**", "/tpcoworkapi/mcp/**", "/tpcoworkapi/admin/mcp/**");
+                        "/tpcoworkapi/mcp/**", "/tpcoworkapi/admin/mcp/**");
     }
 
     @Override
