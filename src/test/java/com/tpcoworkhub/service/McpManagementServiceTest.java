@@ -11,6 +11,7 @@ import com.tpcoworkhub.controller.ClientConfigController;
 import com.tpcoworkhub.controller.McpAdminController;
 import com.tpcoworkhub.controller.McpClientController;
 import com.tpcoworkhub.dto.McpDto.HubTokenBinding;
+import com.tpcoworkhub.dto.McpDto.MyServersResponse;
 import com.tpcoworkhub.dto.McpDto.ProbeResult;
 import com.tpcoworkhub.dto.McpDto.RoleAdminView;
 import com.tpcoworkhub.dto.McpDto.RoleUpsertRequest;
@@ -24,6 +25,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
+import javax.crypto.AEADBadTagException;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -774,6 +776,141 @@ class McpManagementServiceTest {
         } finally {
             httpServer.stop(0);
         }
+    }
+
+    @Test
+    void isolatesCorruptedSecretServerInMyServersAndReturnsConfigFailureOnTest() throws Exception {
+        McpManagementService legacyService = new McpManagementService(repo, probe, json, "old-rotated-secret");
+
+        ServerUpsertRequest goodReq = serverReq("good-mcp", "正常服务", "https://good.example.com/mcp", "fixed");
+        goodReq.setHeaders(Collections.singletonMap("X-Api-Key", "good-secret"));
+        ServerAdminView good = service.createServer(goodReq, "admin");
+
+        ServerUpsertRequest badReq = serverReq("bad-mcp", "密钥错配服务", "https://bad.example.com/mcp", "fixed");
+        badReq.setHeaders(Collections.singletonMap("Authorization", "Bearer stale-secret"));
+        badReq.setQuery(Collections.singletonMap("token", "stale-query"));
+        ServerAdminView bad = legacyService.createServer(badReq, "admin");
+
+        McpRepository.ServerRow badRow = repo.findServerById(bad.getId());
+        IllegalStateException decryptErr = assertThrows(IllegalStateException.class,
+                () -> service.decryptSecretMap(badRow.getEncryptedHeaders()));
+        assertTrue(decryptErr.getCause() instanceof AEADBadTagException);
+
+        RoleUpsertRequest roleReq = new RoleUpsertRequest();
+        roleReq.setName("mixed-role");
+        roleReq.setDisplayName("混合角色");
+        roleReq.setEnabled(true);
+        RoleAdminView role = service.createRole(roleReq, "admin");
+        service.replaceRoleServers(role.getId(), Arrays.asList(good.getId(), bad.getId()), "admin");
+        service.replaceRoleUsers(role.getId(), Collections.singletonList("alice"), "admin");
+
+        MyServersResponse adminResp = service.myServers(admin);
+        assertEquals(1, adminResp.getServers().size());
+        assertEquals("good-mcp", adminResp.getServers().get(0).getName());
+        assertEquals("good-secret", adminResp.getServers().get(0).getHeaders().get("X-Api-Key"));
+
+        String aliceToken = tokens.issue(alice);
+        mvc.perform(get("/tpcoworkapi/mcp/my-servers").header("Authorization", "Bearer " + aliceToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.servers.length()").value(1))
+                .andExpect(jsonPath("$.data.servers[0].name").value("good-mcp"));
+
+        ProbeResult probeRes = service.testServer(bad.getId(), null);
+        assertFalse(probeRes.isOk());
+        assertEquals("config", probeRes.getStage());
+        assertEquals(0L, probeRes.getDurationMs());
+        assertTrue(probeRes.getError().contains("无法使用当前密钥解密"));
+
+        String adminToken = tokens.issue(admin);
+        mvc.perform(post("/tpcoworkapi/admin/mcp/servers/" + bad.getId() + "/test")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.ok").value(false))
+                .andExpect(jsonPath("$.data.stage").value("config"));
+    }
+
+    @Test
+    void allowsDisablingClearingAndReencryptingCorruptedSecretServerOnUpdate() throws Exception {
+        McpManagementService legacyService = new McpManagementService(repo, probe, json, "old-rotated-secret");
+
+        ServerUpsertRequest badReq = serverReq("corrupted-mcp", "损坏密文服务", "https://bad.example.com/mcp", "fixed");
+        badReq.setHeaders(Collections.singletonMap("Authorization", "Bearer stale-secret"));
+        badReq.setQuery(Collections.singletonMap("token", "stale-query"));
+        ServerAdminView bad = legacyService.createServer(badReq, "admin");
+        McpRepository.ServerRow before = repo.findServerById(bad.getId());
+
+        // 1. Disable-only update (headers=null, query=null) preserves original ciphertext and succeeds.
+        ServerUpsertRequest disableReq = serverReq("corrupted-mcp", "损坏密文服务", "https://bad.example.com/mcp", "fixed");
+        disableReq.setEnabled(false);
+        ServerAdminView disabled = service.updateServer(bad.getId(), disableReq, "admin");
+        assertFalse(disabled.isEnabled());
+        assertEquals(Collections.singletonList("Authorization"), disabled.getHeaderKeys());
+        assertEquals(Collections.singletonList("token"), disabled.getQueryKeys());
+        McpRepository.ServerRow afterDisable = repo.findServerById(bad.getId());
+        assertEquals(before.getEncryptedHeaders(), afterDisable.getEncryptedHeaders());
+        assertEquals(before.getHeaderKeysJson(), afterDisable.getHeaderKeysJson());
+        assertEquals(before.getEncryptedQuery(), afterDisable.getEncryptedQuery());
+        assertEquals(before.getQueryKeysJson(), afterDisable.getQueryKeysJson());
+
+        // 2. Attempting to retain unreadable header/query via null or blank value throws 400 IllegalArgumentException.
+        ServerUpsertRequest retainHeaderReq = serverReq("corrupted-mcp", "损坏密文服务", "https://bad.example.com/mcp", "fixed");
+        retainHeaderReq.setHeaders(Collections.<String, String>singletonMap("Authorization", null));
+        IllegalArgumentException headerEx = assertThrows(IllegalArgumentException.class,
+                () -> service.updateServer(bad.getId(), retainHeaderReq, "admin"));
+        assertTrue(headerEx.getMessage().contains("原有请求头"));
+
+        ServerUpsertRequest blankHeaderReq = serverReq("corrupted-mcp", "损坏密文服务", "https://bad.example.com/mcp", "fixed");
+        blankHeaderReq.setHeaders(Collections.singletonMap("Authorization", "   "));
+        assertThrows(IllegalArgumentException.class, () -> service.updateServer(bad.getId(), blankHeaderReq, "admin"));
+
+        ServerUpsertRequest retainQueryReq = serverReq("corrupted-mcp", "损坏密文服务", "https://bad.example.com/mcp", "fixed");
+        retainQueryReq.setQuery(Collections.<String, String>singletonMap("token", null));
+        IllegalArgumentException queryEx = assertThrows(IllegalArgumentException.class,
+                () -> service.updateServer(bad.getId(), retainQueryReq, "admin"));
+        assertTrue(queryEx.getMessage().contains("原有查询参数"));
+
+        String adminToken = tokens.issue(admin);
+        mvc.perform(put("/tpcoworkapi/admin/mcp/servers/" + bad.getId())
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"displayName\":\"损坏密文服务\",\"endpoint\":\"https://bad.example.com/mcp\",\"authMode\":\"fixed\",\"headers\":{\"Authorization\":null}}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400));
+
+        // 3. Supplying complete new values re-encrypts with current key and restores myServers() delivery.
+        ServerUpsertRequest repairReq = serverReq("corrupted-mcp", "已修复服务", "https://bad.example.com/mcp", "fixed");
+        repairReq.setEnabled(true);
+        repairReq.setHeaders(Collections.singletonMap("Authorization", "Bearer fresh-secret"));
+        repairReq.setQuery(Collections.singletonMap("token", "fresh-query"));
+        service.updateServer(bad.getId(), repairReq, "admin");
+
+        MyServersResponse repairedResp = service.myServers(admin);
+        assertEquals(1, repairedResp.getServers().size());
+        assertEquals("corrupted-mcp", repairedResp.getServers().get(0).getName());
+        assertEquals("Bearer fresh-secret", repairedResp.getServers().get(0).getHeaders().get("Authorization"));
+        assertEquals("fresh-query", repairedResp.getServers().get(0).getQuery().get("token"));
+
+        // 4. Explicit clearHeaders=true clears unreadable headers without decrypting, preserving untouched fields.
+        ServerUpsertRequest bad2Req = serverReq("clearable-mcp", "可清空服务", "https://clearable.example.com/mcp", "fixed");
+        bad2Req.setHeaders(Collections.singletonMap("Authorization", "Bearer stale-2"));
+        bad2Req.setQuery(Collections.singletonMap("sig", "stale-sig"));
+        ServerAdminView bad2 = legacyService.createServer(bad2Req, "admin");
+
+        ServerUpsertRequest clearHeadersReq = serverReq("clearable-mcp", "可清空服务", "https://clearable.example.com/mcp", "fixed");
+        clearHeadersReq.setClearHeaders(true);
+        ServerAdminView afterClearHeaders = service.updateServer(bad2.getId(), clearHeadersReq, "admin");
+        assertTrue(afterClearHeaders.getHeaderKeys().isEmpty());
+        assertEquals(Collections.singletonList("sig"), afterClearHeaders.getQueryKeys());
+        assertNull(repo.findServerById(bad2.getId()).getEncryptedHeaders());
+
+        ServerUpsertRequest clearQueryReq = serverReq("clearable-mcp", "可清空服务", "https://clearable.example.com/mcp", "none");
+        clearQueryReq.setClearQuery(true);
+        ServerAdminView afterClearQuery = service.updateServer(bad2.getId(), clearQueryReq, "admin");
+        assertTrue(afterClearQuery.getQueryKeys().isEmpty());
+        assertFalse(afterClearQuery.isHasSecrets());
+        assertEquals(2, service.myServers(admin).getServers().size());
     }
 
     private static byte[] readAll(InputStream in) throws IOException {

@@ -27,6 +27,8 @@ import com.tpcoworkhub.service.McpRepository.RoleUserRow;
 import com.tpcoworkhub.service.McpRepository.ServerRow;
 import com.tpcoworkhub.service.McpRepository.SettingsRow;
 import com.tpcoworkhub.service.McpRepository.UserRow;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -65,6 +67,7 @@ import java.util.regex.Pattern;
  */
 @Service
 public class McpManagementService {
+    private static final Logger log = LoggerFactory.getLogger(McpManagementService.class);
 
     public static final String PROTOCOL_STREAMABLE_HTTP = "streamableHttp";
     public static final String AUTH_NONE = "none";
@@ -149,7 +152,13 @@ public class McpManagementService {
                 : repository.listEnabledServersForUsername(user.getUsername());
         List<ClientServerView> servers = new ArrayList<>(rows.size());
         for (ServerRow row : rows) {
-            servers.add(toClientServerView(row));
+            try {
+                servers.add(toClientServerView(row));
+            } catch (RuntimeException e) {
+                String cause = e.getCause() == null ? "none" : e.getCause().getClass().getSimpleName();
+                log.warn("Skipping MCP server id={} name={} due to {}: {} (cause={})",
+                        row.getId(), row.getName(), e.getClass().getSimpleName(), e.getMessage(), cause);
+            }
         }
         return new MyServersResponse(true, settings.getRevision(), servers);
     }
@@ -253,12 +262,12 @@ public class McpManagementService {
         String authMode = validateAuthMode(input.getAuthMode());
         List<HubTokenBinding> bindings = validateHubTokenBindings(authMode, input.getHubTokenBindings());
 
-        Map<String, String> existingHeaders = decryptSecretMap(existing.getEncryptedHeaders());
-        Map<String, String> existingQuery = decryptSecretMap(existing.getEncryptedQuery());
-        Map<String, String> headers = mergeSecretMap(
-                existingHeaders, input.getHeaders(), input.getClearHeaders(), true, false);
-        Map<String, String> query = mergeSecretMap(
-                existingQuery, input.getQuery(), input.getClearQuery(), false, false);
+        String[] headersState = resolveUpdatedSecrets(
+                existing.getEncryptedHeaders(), existing.getHeaderKeysJson(),
+                input.getHeaders(), input.getClearHeaders(), true);
+        String[] queryState = resolveUpdatedSecrets(
+                existing.getEncryptedQuery(), existing.getQueryKeysJson(),
+                input.getQuery(), input.getClearQuery(), false);
         int timeoutSeconds = input.getTimeoutSeconds() == null
                 ? existing.getTimeoutSeconds()
                 : validateTimeout(input.getTimeoutSeconds());
@@ -273,10 +282,10 @@ public class McpManagementService {
                 protocolType,
                 endpoint,
                 authMode,
-                encryptSecretMap(headers),
-                encryptSecretMap(query),
-                encodeStringList(new ArrayList<>(headers.keySet())),
-                encodeStringList(new ArrayList<>(query.keySet())),
+                headersState[0],
+                queryState[0],
+                headersState[1],
+                queryState[1],
                 encodeBindings(bindings),
                 timeoutSeconds,
                 enabled,
@@ -300,8 +309,14 @@ public class McpManagementService {
 
     public ProbeResult testServer(String id, String callerBearerToken) {
         ServerRow server = requireServer(id);
-        Map<String, String> probeHeaders = new LinkedHashMap<>(decryptSecretMap(server.getEncryptedHeaders()));
-        Map<String, String> probeQuery = new LinkedHashMap<>(decryptSecretMap(server.getEncryptedQuery()));
+        Map<String, String> probeHeaders;
+        Map<String, String> probeQuery;
+        try {
+            probeHeaders = new LinkedHashMap<>(decryptSecretMap(server.getEncryptedHeaders()));
+            probeQuery = new LinkedHashMap<>(decryptSecretMap(server.getEncryptedQuery()));
+        } catch (IllegalStateException e) {
+            return ProbeResult.failure("config", 0L, "该 MCP 服务的加密凭据无法使用当前密钥解密，请重新填写或清空后保存");
+        }
         Set<String> extraSecrets = new LinkedHashSet<>();
         addEncodedSecrets(extraSecrets, probeQuery.values());
 
@@ -1062,6 +1077,33 @@ public class McpManagementService {
             normalized.add(new HubTokenBinding(target, key, format));
         }
         return normalized;
+    }
+
+    private String[] resolveUpdatedSecrets(String existingEncrypted,
+                                           String existingKeysJson,
+                                           Map<String, String> input,
+                                           Boolean clearFlag,
+                                           boolean isHeader) {
+        if (Boolean.TRUE.equals(clearFlag)) {
+            return new String[]{null, encodeStringList(Collections.<String>emptyList())};
+        }
+        Map<String, String> existingMap;
+        try {
+            existingMap = decryptSecretMap(existingEncrypted);
+        } catch (IllegalStateException e) {
+            if (input == null) {
+                return new String[]{existingEncrypted, existingKeysJson};
+            }
+            for (String value : input.values()) {
+                if (value == null || value.trim().isEmpty()) {
+                    throw new IllegalArgumentException(
+                            (isHeader ? "原有请求头" : "原有查询参数") + "无法使用当前密钥解密，请重新填写完整值或清空后保存");
+                }
+            }
+            existingMap = Collections.emptyMap();
+        }
+        Map<String, String> merged = mergeSecretMap(existingMap, input, clearFlag, isHeader, false);
+        return new String[]{encryptSecretMap(merged), encodeStringList(new ArrayList<>(merged.keySet()))};
     }
 
     private static Map<String, String> mergeSecretMap(Map<String, String> existing,
