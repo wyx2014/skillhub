@@ -30,6 +30,7 @@ class LoginContractTest {
     private final ObjectMapper mapper = new ObjectMapper();
     private TokenService tokens;
     private UsersService users;
+    private UsersController controller;
     private MockMvc mvc;
     private Users user;
 
@@ -55,7 +56,7 @@ class LoginContractTest {
         user.setId("user-id"); user.setUsername("admin"); user.setPasswordHash("private-password"); user.setRole("admin");
         when(users.login("admin", "private-password")).thenReturn(user);
         when(users.getById("user-id")).thenReturn(user);
-        UsersController controller = new UsersController();
+        controller = new UsersController();
         ReflectionTestUtils.setField(controller, "usersService", users);
         ReflectionTestUtils.setField(controller, "tokenService", tokens);
         AuthInterceptor interceptor = new AuthInterceptor();
@@ -221,5 +222,42 @@ class LoginContractTest {
         mvc.perform(get("/protected").header("Authorization", "Bearer " + legacy))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.id").value("user-id"));
         assertNull(tokens.verifyRefresh(legacy));
+    }
+
+    @Test
+    void returnsPublicDesktopAuthConfigWithNoStoreAndSanitizesValues() throws Exception {
+        mvc.perform(get("/tpcoworkapi/users/desktop-auth-config"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", org.hamcrest.Matchers.containsString("no-store")))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.desktopSsoUrl").value(""));
+
+        ReflectionTestUtils.setField(controller, "desktopSsoUrl", "  https://login.test.cntaiping.com/portal?app=cowork  ");
+        mvc.perform(get("/tpcoworkapi/users/desktop-auth-config"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.desktopSsoUrl").value("https://login.test.cntaiping.com/portal?app=cowork"));
+
+        ReflectionTestUtils.setField(controller, "desktopSsoUrl", "http://127.0.0.1:8088/sso");
+        mvc.perform(get("/tpcoworkapi/users/desktop-auth-config"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.desktopSsoUrl").value("http://127.0.0.1:8088/sso"));
+
+        ReflectionTestUtils.setField(controller, "desktopSsoUrl", "OFF");
+        mvc.perform(get("/tpcoworkapi/users/desktop-auth-config"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.desktopSsoUrl").value("off"));
+
+        ReflectionTestUtils.setField(controller, "desktopSsoUrl", "Local");
+        mvc.perform(get("/tpcoworkapi/users/desktop-auth-config"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.desktopSsoUrl").value("local"));
+
+        for (String invalidOrAuto : new String[]{"auto", "AUTO", "javascript:alert(1)", "data:text/html,x",
+                "ftp://login.test.cntaiping.com", "https://user:pass@login.test.cntaiping.com", "/login", "https://"}) {
+            ReflectionTestUtils.setField(controller, "desktopSsoUrl", invalidOrAuto);
+            mvc.perform(get("/tpcoworkapi/users/desktop-auth-config"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.desktopSsoUrl").value(""));
+        }
     }
 }

@@ -3,9 +3,13 @@ package com.tpcoworkhub.config;
 import com.tpcoworkhub.auth.AuthInterceptor;
 import com.tpcoworkhub.auth.TokenService;
 import com.tpcoworkhub.controller.SpaController;
+import com.tpcoworkhub.controller.UsersController;
+import com.tpcoworkhub.service.UsersService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.mock.web.MockServletContext;
@@ -27,13 +31,18 @@ class WebBasePathTest {
     @Configuration
     @EnableWebMvc
     static class TestConfig {
+        @Bean
+        UsersService usersService() {
+            return Mockito.mock(UsersService.class);
+        }
     }
 
     @BeforeEach
     void setUp() {
         context = new AnnotationConfigWebApplicationContext();
         context.setServletContext(new MockServletContext());
-        context.register(TestConfig.class, WebConfig.class, SpaController.class, AuthInterceptor.class, TokenService.class);
+        context.register(TestConfig.class, WebConfig.class, SpaController.class, UsersController.class,
+                AuthInterceptor.class, TokenService.class);
         context.refresh();
         mvc = MockMvcBuilders.webAppContextSetup(context).build();
     }
@@ -62,5 +71,13 @@ class WebBasePathTest {
         }
         mvc.perform(get("/tp-cowork/assets/missing.js")).andExpect(status().isNotFound());
         mvc.perform(get("/tp-cowork/tpcoworkapi/users/login")).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void allowsAnonymousAccessToPublicDesktopAuthConfig() throws Exception {
+        mvc.perform(get("/tpcoworkapi/users/desktop-auth-config"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.desktopSsoUrl").value(""));
     }
 }

@@ -128,6 +128,14 @@ Content-Type: application/json
 
 网站和 tp-coworkdsh 均读取 `accessToken`，客户端同时兼容旧服务的 `token/user` 返回。已有访问凭证继续有效，桌面浏览器授权回传的 `token` 字段装载当前访问凭证。
 
+### 桌面浏览器授权 SSO 配置
+
+```text
+GET /tpcoworkapi/users/desktop-auth-config
+```
+
+公开只读接口，无需登录，响应带 `Cache-Control: no-store`。返回 `{ "code": 200, "message": "success", "data": { "desktopSsoUrl": "" } }`，透出可选配置 `tpcoworkhub.auth.desktop-sso-url`（环境变量 `TPCOWORKHUB_AUTH_DESKTOP_SSO_URL`）：留空或 `auto` 时由前端按域名自动匹配（`isptest.tpasset.com` -> `https://login.test.cntaiping.com`，`isp.tpasset.com` -> `https://login.cntaiping.com`，其他域名回退站内 `/tp-cowork/login`）；`off` / `local` 强制走站内登录；合法 `http(s)` URL 覆写外部统一门户地址（非法协议或含内嵌凭证的配置会被忽略）。详见[桌面浏览器登录](doc/desktop-auth.md)。
+
 ## 我的 Skills
 
 ```text
