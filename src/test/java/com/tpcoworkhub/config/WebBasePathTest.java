@@ -1,10 +1,12 @@
 package com.tpcoworkhub.config;
 
 import com.tpcoworkhub.auth.AuthInterceptor;
+import com.tpcoworkhub.auth.DesktopHandoffCodeService;
 import com.tpcoworkhub.auth.TokenService;
 import com.tpcoworkhub.controller.SpaController;
 import com.tpcoworkhub.controller.UsersController;
 import com.tpcoworkhub.service.UsersService;
+import org.hamcrest.Matchers;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -22,6 +24,7 @@ import org.springframework.web.servlet.config.annotation.EnableWebMvc;
 import java.io.InputStream;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 class WebBasePathTest {
@@ -34,6 +37,11 @@ class WebBasePathTest {
         @Bean
         UsersService usersService() {
             return Mockito.mock(UsersService.class);
+        }
+
+        @Bean
+        DesktopHandoffCodeService desktopHandoffCodeService() {
+            return new DesktopHandoffCodeService(30_000L);
         }
     }
 
@@ -74,10 +82,24 @@ class WebBasePathTest {
     }
 
     @Test
-    void allowsAnonymousAccessToPublicDesktopAuthConfig() throws Exception {
+    void enforcesAuthOnHandoffCodeIssueAllowsAnonymousExchangeAndRemovesDesktopAuthConfig() throws Exception {
         mvc.perform(get("/tpcoworkapi/users/desktop-auth-config"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(200))
-                .andExpect(jsonPath("$.data.desktopSsoUrl").value(""));
+                .andExpect(status().isNotFound());
+
+        // Issue endpoint is protected by AuthInterceptor.
+        mvc.perform(post("/tpcoworkapi/users/desktop-handoff-code"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
+                .andExpect(jsonPath("$.code").value(401))
+                .andExpect(jsonPath("$.message").value("未登录或登录已过期"));
+
+        // Exchange endpoint bypasses AuthInterceptor and reaches UsersController directly.
+        mvc.perform(post("/tpcoworkapi/users/desktop-handoff-exchange")
+                        .contentType("application/json")
+                        .content("{\"code\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
+                .andExpect(jsonPath("$.code").value(401))
+                .andExpect(jsonPath("$.message").value("授权码无效或已过期"));
     }
 }

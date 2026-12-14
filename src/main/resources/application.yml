@@ -19,7 +19,7 @@ tpcoworkhub:
     client-id: ${TPCOWORKHUB_AUTH_CLIENT_ID:skillhub}
     issuer: ${TPCOWORKHUB_AUTH_ISSUER:skillhub}
     license: ${TPCOWORKHUB_AUTH_LICENSE:${tpcoworkhub.auth.issuer}}
-    desktop-sso-url: ${TPCOWORKHUB_AUTH_DESKTOP_SSO_URL:}
+    desktop-handoff-ttl-ms: ${TPCOWORKHUB_AUTH_DESKTOP_HANDOFF_TTL_MS:30000}
   security-scan:
     # 发布时出现该级别及以上的扫描结果将拒绝发布：critical / high / medium / low / none
     block-severity: ${TPCOWORKHUB_SCAN_BLOCK_SEVERITY:critical}
