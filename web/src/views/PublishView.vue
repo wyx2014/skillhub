@@ -6,13 +6,10 @@
       }}</span>
     </nav>
     <div class="page-heading">
-      <span class="eyebrow">{{
-        updating ? 'EVERY VERSION TELLS A STORY' : 'GOOD SKILLS DESERVE TO BE SHARED'
-      }}</span>
-      <h1>{{ updating ? t('让你的 Skill，再进化一步。') : t('把你的拿手好戏，分享出来。') }}</h1>
+      <h1>{{ updating ? t('发布新版本') : t('发布 Skill') }}</h1>
       <p>
         {{
-          updating ? t('上传新的文件快照，历史版本会完整保留。') : t('上传技能文件夹，为你的专业能力找到更多可能。')
+          updating ? t('上传新的文件快照，历史版本会完整保留。') : t('选择技能文件夹，核对自动填写的信息后提交审核。')
         }}
       </p>
     </div>
@@ -31,7 +28,7 @@
       <h3>{{ t(initialError) }}</h3>
       <router-link to="/" class="button button-outline">{{ t('返回技能广场') }}</router-link>
     </div>
-    <form v-else @submit.prevent="publish" class="publish-form">
+    <form v-else @submit.prevent="publish" class="publish-form" @input="markDirty">
       <div v-if="managingOtherSkill" class="notice">
         <Info :size="16" /><span>{{
           t('你正在以管理员身份为 {owner}/{slug} 发布新版本，将保留原技能归属与标识。', {
@@ -40,7 +37,7 @@
           })
         }}</span>
       </div>
-      <div class="publish-columns">
+      <fieldset class="publish-columns" :disabled="publishing">
         <div class="publish-upload-column">
           <section class="panel">
             <h2 class="panel-heading"><FolderOpen :size="17" /> {{ t('技能文件') }}<span>01</span></h2>
@@ -244,11 +241,11 @@
             >
           </div>
         </section>
-      </div>
+      </fieldset>
       <div v-if="publishError" class="notice error" role="alert">{{ t(publishError) }}</div>
       <div class="publish-bottom">
         <label class="publish-license"
-          ><input v-model="acceptLicense" type="checkbox" required /><span
+          ><input v-model="acceptLicense" type="checkbox" :disabled="publishing" required /><span
             >{{ t('我同意以 MIT-0 协议分享此技能，并确认拥有发布权限。') }}</span
           ></label
         >
@@ -258,17 +255,7 @@
           ><button
             type="submit"
             class="button button-purple"
-            :disabled="
-              publishing ||
-              collecting ||
-              checkingFiles ||
-              !currentUser ||
-              !hasSkillMd ||
-              !files.length ||
-              !acceptLicense ||
-              !!fileError ||
-              preflightErrors.length > 0
-            "
+            :disabled="publishing || collecting || !!publishHint"
           >
             <span v-if="publishing" class="mini-spinner" /><Upload :size="14" v-else />{{
               publishing ? t(progress) : updating ? t('发布新版本') : t('发布 Skill')
@@ -282,8 +269,8 @@
 <script setup lang="ts">
 import { t } from '../lib/i18n'
 import { apiUrl } from '../lib/api-url'
-import { ref, computed, onMounted } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { ref, computed, onMounted, watch } from 'vue'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import {
   ArrowUpRight,
   Blocks,
@@ -358,6 +345,26 @@ interface DirectoryEntry {
   }
 }
 const files = ref<UploadEntry[]>([])
+const dirty = ref(false)
+function markDirty() {
+  dirty.value = true
+  publishError.value = ''
+}
+function confirmDiscard() {
+  if (publishing.value && dirty.value) return false
+  return !dirty.value || window.confirm(t('离开后会丢失未提交的修改和所选文件。确定离开吗？'))
+}
+onBeforeRouteLeave(confirmDiscard)
+onBeforeRouteUpdate(confirmDiscard)
+function warnOnClose(event: BeforeUnloadEvent) {
+  event.preventDefault()
+  event.returnValue = true
+}
+watch(dirty, (changed, _previous, onCleanup) => {
+  if (!changed) return
+  window.addEventListener('beforeunload', warnOnClose)
+  onCleanup(() => window.removeEventListener('beforeunload', warnOnClose))
+})
 const uploadedPayloads = ref<PreflightUploadFile[]>([])
 const previousFiles = ref<PreviousSkillFile[]>([])
 let preflightSeq = 0
@@ -396,6 +403,11 @@ const publishHint = computed(() => {
   if (fileError.value) return '请先解决文件问题'
   if (!hasSkillMd.value) return '根目录需要包含 SKILL.md'
   if (preflightErrors.value.length) return '请先解决预检发现的问题'
+  if (!displayName.value.trim()) return '请填写技能名称'
+  if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug.value)) return '请检查技能标识符'
+  if (!semverPattern.test(version.value)) return '版本号格式应为 1.0.0，不允许前导零。'
+  if (!category.value) return '请选择分类'
+  if (updating.value && !changelog.value.trim()) return '请填写更新日志'
   if (!acceptLicense.value) return '勾选协议后即可发布'
   return ''
 })
@@ -491,6 +503,7 @@ async function refreshPreflightPayloads(entries: UploadEntry[]) {
   }
 }
 function setFiles(entries: UploadEntry[]) {
+  markDirty()
   fileError.value = ''
   const unique = new Map(
     entries
@@ -601,22 +614,21 @@ async function dropFolder(event: DragEvent) {
   }
 }
 async function publish() {
-  if (
-    !currentUser.value ||
-    !hasSkillMd.value ||
-    !acceptLicense.value ||
-    publishing.value ||
-    checkingFiles.value ||
-    preflightErrors.value.length > 0
-  )
-    return
+  if (!currentUser.value || publishing.value || collecting.value || publishHint.value) return
   publishError.value = ''
-  if (!semverPattern.test(version.value)) {
-    publishError.value = '版本号格式应为 1.0.0，不允许前导零。'
-    return
-  }
   publishing.value = true
+  progress.value = '正在检查技能信息…'
   try {
+    if (!updating.value) {
+      // The publish API also accepts an existing owner/slug as an update.
+      const existing = await api<SkillItem | null>('query', 'skills:getBySlug', {
+        ownerHandle: currentUser.value.username, slug: slug.value,
+      })
+      if (existing) {
+        publishError.value = '你已有相同标识符的技能。请修改标识符，或从原技能详情页发布新版本。'
+        return
+      }
+    }
     const uploaded: { path: string; storageId: string; contentType: string }[] = []
     const { url } = await api<{ url: string }>('mutation', 'uploads:generateUploadUrl')
     for (const [index, entry] of files.value.entries()) {
@@ -653,6 +665,7 @@ async function publish() {
       ...(effectivePreserve.value ? { preserveExistingFiles: true } : {}),
       files: uploaded,
     })
+    dirty.value = false
     await router.push({
       name: 'skill-detail',
       params: { owner: publishOwner, slug: slug.value },
@@ -671,17 +684,18 @@ async function publish() {
   padding-bottom: 65px;
 }
 .page-heading {
-  padding-top: 12px;
-  padding-bottom: 29px;
+  padding: 0 0 22px;
 }
 .publish-columns {
   display: grid;
+  min-width: 0;
   grid-template-columns: 1fr 1.1fr;
   gap: 24px;
 }
 .panel-heading {
   margin: 0;
-  font-size: 13px;
+  padding: 14px 22px;
+  font-size: 15px;
 }
 .panel-heading > span {
   margin-left: auto;
@@ -691,7 +705,7 @@ async function publish() {
 .publish-fields {
   display: flex;
   flex-direction: column;
-  gap: 22px;
+  gap: 16px;
 }
 .field b {
   color: var(--ink-soft);
@@ -732,12 +746,12 @@ async function publish() {
   margin-bottom: 17px;
 }
 .upload-dropzone strong {
-  font-size: 13px;
+  font-size: 16px;
   color: var(--ink-soft);
   font-weight: 550;
 }
 .upload-dropzone p {
-  font-size: 12px;
+  font-size: 14px;
   color: var(--ink-soft);
   margin: 9px 0 18px;
 }
@@ -753,7 +767,7 @@ async function publish() {
   gap: 8px;
 }
 .upload-dropzone .button {
-  font-size: 12px;
+  font-size: 14px;
   color: var(--ink-soft);
 }
 .upload-files {
@@ -873,11 +887,11 @@ async function publish() {
   margin-top: 1px;
 }
 .publish-guide strong {
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 500;
 }
 .publish-guide p {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--ink-soft);
   line-height: 2;
   margin: 8px 0 0;
@@ -920,7 +934,29 @@ async function publish() {
   gap: 14px;
 }
 .publish-bottom .button {
-  font-size: 12px;
+  font-size: 14px;
+}
+@media (min-width: 901px) {
+  .publish-bottom {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+    padding: 16px 0;
+    background: white;
+    box-shadow: 0 -8px 14px #25204405;
+  }
+  .publish-license,
+  .publish-hint {
+    font-size: 13px;
+  }
+  .publish-fields :is(input, select, textarea) {
+    scroll-margin-bottom: 100px;
+  }
+  .publish-form > .notice.error {
+    position: sticky;
+    bottom: 80px;
+    z-index: 1;
+  }
 }
 .mini-spinner {
   width: 13px;

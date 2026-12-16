@@ -78,21 +78,7 @@ export function pluginInstallPrompt(plugin: Plugin, origin: string): string {
   return t('请帮我安装 DeepSeek Harness 插件 {plugin}。先读取 {url} 获取最新安装计划，核对仓库、精确 commit、依赖、生命周期脚本及权限。若验证不通过，请停止并说明原因。确认目标 profile，按计划完成兼容性检查和安装，最后验证插件可以正常启动。', { plugin: pluginCoordinate(plugin), url })
 }
 
-export async function copyPluginText(text: string): Promise<boolean> {
-  try { await navigator.clipboard.writeText(text); return true } catch { /* HTTP and restricted clipboard fallback. */ }
-  const element = document.createElement('textarea')
-  const previous = document.activeElement
-  element.value = text
-  element.style.cssText = 'position:fixed;opacity:0;top:0;left:0'
-  document.body.appendChild(element)
-  try {
-    element.select()
-    return document.execCommand('copy')
-  } catch { return false } finally {
-    element.remove()
-    if (previous instanceof HTMLElement) previous.focus()
-  }
-}
+export { copyText as copyPluginText } from './clipboard.ts'
 
 export function renderPluginReadme(source: string, plugin: Plugin): string {
   const markdown = new MarkdownIt({ html: false, linkify: true, breaks: true })

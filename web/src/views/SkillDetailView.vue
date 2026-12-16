@@ -9,9 +9,27 @@
     <p>{{ t(error) || t('技能不存在或尚未公开') }}</p>
     <router-link to="/" class="button button-outline">{{ t('返回技能广场') }}</router-link>
   </div>
+  <section v-else-if="unavailableVersion !== null" class="page-container empty-panel unavailable-version" role="alert">
+    <GitBranch :size="32" />
+    <h2>{{ t('指定版本不可用') }}</h2>
+    <p>{{ t('未找到「{name}」的版本 {version}。', { name: item.skill.displayName, version: unavailableVersion || '—' }) }}</p>
+    <div v-if="versions.length" class="version-options">
+      <button type="button" class="button button-purple" @click="selectVersion(latestVersionId)">
+        {{ t('查看最新版本') }}
+      </button>
+      <select v-if="versions.length > 1" :aria-label="t('选择版本')" class="field-input" @change="selectVersion(($event.target as HTMLSelectElement).value)">
+        <option disabled selected value="">{{ t('选择版本') }}</option>
+        <option v-for="version in versions" :key="version._id" :value="version._id">v{{ version.version }}</option>
+      </select>
+    </div>
+    <router-link v-else to="/" class="button button-outline">{{ t('返回技能广场') }}</router-link>
+  </section>
   <div v-else class="detail-page page-container">
     <nav class="breadcrumb">
-      <router-link to="/">{{ t('技能广场') }}</router-link><ChevronRight :size="12" /><router-link
+      <button v-if="fromLibrary" type="button" class="back-to-results" @click="router.back()">
+        <ArrowLeft :size="14" />{{ t('返回搜索结果') }}
+      </button>
+      <router-link v-else to="/">{{ t('技能广场') }}</router-link><ChevronRight :size="12" /><router-link
         :to="{ path: '/', query: { q: item.ownerHandle } }"
         >{{ item.ownerHandle }}</router-link
       ><ChevronRight :size="12" /><span>{{ item.skill.slug }}</span>
@@ -39,7 +57,7 @@
     </div>
     <div class="detail-hero">
       <div class="detail-heading">
-        <span class="skill-icon detail-icon"><Blocks :size="30" /></span>
+        <SkillIcon class="detail-icon" :category="item.skill.categories?.[0]" :size="27" />
         <div>
           <div class="detail-title">
             <h1>{{ item.skill.displayName }}</h1>
@@ -48,7 +66,7 @@
               v-if="selectedVersion"
               type="button"
               :class="['status-badge', 'safety-badge', safetyBadgeClass(selectedVersion.safetyLevel)]"
-              @click="activeTab = 'security'"
+              @click="openTab('security')"
             >
               <component :is="safetyIcon(selectedVersion.safetyLevel)" :size="12" />{{ safetyLabel(selectedVersion.safetyLevel) }}
             </button>
@@ -70,9 +88,6 @@
     <p class="detail-summary">
       {{ cleanSummary(item.skill.summary || item.skill.description) }}
     </p>
-    <div v-if="skillTags(item.skill).length" class="detail-tags">
-      <span v-for="tag in skillTags(item.skill)" :key="tag">{{ tag }}</span>
-    </div>
     <div class="detail-layout">
       <section class="panel detail-workspace">
         <div class="detail-tabs" role="tablist" :aria-label="t('技能内容')">
@@ -82,7 +97,7 @@
             role="tab"
             :aria-selected="activeTab === tab.id"
             :class="{ active: activeTab === tab.id }"
-            @click="activeTab = tab.id"
+            @click="openTab(tab.id)"
           >
             <component :is="tab.icon" :size="15" />{{ t(tab.label)
             }}<span v-if="tab.id === 'versions'">{{ versions.length }}</span
@@ -99,6 +114,9 @@
           <div v-else class="empty-panel">
             <FileText :size="30" />
             <h3>{{ t('这个版本暂无说明文档') }}</h3>
+          </div>
+          <div v-if="skillTags(item.skill).length" class="detail-tags">
+            <span v-for="tag in skillTags(item.skill)" :key="tag">{{ tag }}</span>
           </div>
         </div>
         <div v-else-if="activeTab === 'files'" class="detail-content" role="tabpanel">
@@ -281,7 +299,7 @@
       </section>
       <aside class="detail-sidebar">
         <section class="panel">
-          <div class="panel-heading"><PackageOpen :size="16" /> {{ t('获取这个 Skill') }}</div>
+          <div class="panel-heading"><PackageOpen :size="16" /> {{ t('下载技能') }}</div>
           <div class="panel-body download-panel">
             <template v-if="versions.length > 1">
               <label for="version-select">{{ t('选择版本') }}</label
@@ -304,21 +322,31 @@
               <Download :size="15" />{{
                 downloadingId
                   ? t('正在打包…')
-                  : t('下载 {value0}', { value0: selectedVersion ? `v${selectedVersion.version}` : 'Skill' })
+                  : selectedVersion ? t('下载 ZIP · v{version}', { version: selectedVersion.version }) : t('尚未发布')
               }}
             </button>
-            <p><Info :size="13" /> {{ t('解压后放入 AI 工具的 Skills 目录即可使用。') }}</p>
+            <details v-if="selectedVersion" class="install-help">
+              <summary>{{ t('如何安装到 TP Cowork？') }} <ChevronDown :size="15" /></summary>
+              <ol>
+                <li>{{ t('在桌面端打开「工具箱」中的「技能」。') }}</li>
+                <li>{{ t('点击「导入技能」，选择「从 ZIP 技能包导入」。') }}</li>
+                <li>{{ t('选择刚下载的 ZIP，核对并确认导入后，在「我的技能」中查看。') }}</li>
+              </ol>
+            </details>
           </div>
         </section>
         <div v-if="operationError" class="notice error" role="alert">{{ t(operationError) }}</div>
-        <div v-if="versions.length > 1" class="version-tip">
-          <GitBranch :size="17" />
+        <section v-if="selectedVersion && !readmeLoading" class="trial-prompt">
           <div>
-            <strong>{{ t('每个版本，独立保存') }}</strong>
-            <p>{{ t('说明文档与文件随版本切换，历史版本可随时查看和下载。') }}</p>
-            <button @click="activeTab = 'versions'">{{ t('查看版本历史') }} <ArrowRight :size="12" /></button>
+            <strong>{{ t('试用示例') }}</strong>
+            <button type="button" @click="copyPrompt">
+              <component :is="copyStatus === 'copied' ? Check : Copy" :size="14" />
+              <span aria-live="polite">{{ copyStatus === 'copied' ? t('已复制') : t('复制指令') }}</span>
+            </button>
           </div>
-        </div>
+          <p>{{ trialPrompt }}</p>
+          <small role="status">{{ copyStatus === 'failed' ? t('复制失败，请手动复制') : t('安装后，将指令粘贴到新对话中试用。') }}</small>
+        </section>
         <button v-if="canManage" class="delete-skill" @click="showDelete = true">
           <Trash2 :size="13" /> {{ t('删除技能') }}
         </button>
@@ -371,11 +399,14 @@
 </template>
 <script setup lang="ts">
 import { t } from '../lib/i18n'
-import { ref, computed, nextTick, onMounted, watch } from 'vue'
+import { ref, computed, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import MarkdownIt from 'markdown-it'
 import {
-  Blocks,
+  ArrowLeft,
+  Check,
+  ChevronDown,
+  Copy,
   ChevronRight,
   Clock3,
   Download,
@@ -389,7 +420,6 @@ import {
   Plus,
   Trash2,
   X,
-  ArrowRight,
   GitCompare,
   RefreshCw,
   RotateCcw,
@@ -399,6 +429,9 @@ import {
   Undo2,
 } from 'lucide-vue-next'
 import { currentUser } from '../lib/auth'
+import SkillIcon from '../components/SkillIcon.vue'
+import { copyText } from '../lib/clipboard'
+import { examplePrompt, resolveVersion } from '../lib/skill-detail'
 import { apiUrl } from '../lib/api-url'
 import {
   api,
@@ -421,6 +454,15 @@ import {
 import { resolveSkillLink } from '../lib/skill-file'
 const route = useRoute(),
   router = useRouter()
+const detailPath = route.path
+const requestedVersion = computed(() => {
+  const value = route.query.version
+  return value === undefined || typeof value === 'string' ? value : ''
+})
+const fromLibrary = computed(() => {
+  const previousPage = router.options.history.state.back
+  return route.path === detailPath && typeof previousPage === 'string' && /^\/(?:[?#]|$)/.test(previousPage)
+})
 const md = new MarkdownIt({ html: false, linkify: true, typographer: true })
 const renderLink = md.renderer.rules.link_open ?? ((tokens, index, options, _env, self) => self.renderToken(tokens, index, options))
 md.renderer.rules.link_open = (tokens, index, options, env, self) => {
@@ -431,6 +473,7 @@ md.renderer.rules.link_open = (tokens, index, options, env, self) => {
   return renderLink(tokens, index, options, env, self)
 }
 const item = ref<SkillItem | null>(null),
+  unavailableVersion = ref<string | null>(null),
   versions = ref<SkillVersion[]>([]),
   selectedVersionId = ref(''),
   latestVersionId = ref('')
@@ -440,7 +483,7 @@ const loading = ref(true),
   readme = ref(''),
   readmeError = ref(''),
   readmeLoading = ref(false)
-const activeTab = ref('readme'),
+const activeTab = ref(route.query.tab === 'security' ? 'security' : 'readme'),
   activeFile = ref(''),
   fileText = ref(''),
   fileError = ref(''),
@@ -484,32 +527,70 @@ const withdrawCancel = ref<HTMLButtonElement | null>(null)
 watch(withdrawTarget, (target) => {
   if (target) void nextTick(() => withdrawCancel.value?.focus())
 })
-// Version switches reload the report in changeVersion(); this covers opening the tab.
+// Keep a review deep link shareable while the report is open.
+watch(() => route.query.tab, (tab) => {
+  if (route.path !== detailPath) return
+  if (tab === 'security') activeTab.value = 'security'
+  else if (activeTab.value === 'security') activeTab.value = 'readme'
+})
+function openTab(tab: string) {
+  activeTab.value = tab
+  if ((route.query.tab === 'security') !== (tab === 'security')) {
+    void router.replace({ query: { ...route.query, tab: tab === 'security' ? 'security' : undefined } })
+  }
+}
 watch(activeTab, (tab) => {
   if (tab === 'security') void loadScan()
 })
 const totalSize = computed(() => selectedVersion.value?.files?.reduce((sum, file) => sum + file.size, 0) || 0)
-const renderedMarkdown = computed(() =>
-  md.render(readme.value.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '')),
-)
-/** Loads the skill and its versions; keeps the selected version if it still exists. */
-async function loadSkill(preferredVersion?: string) {
+const documentTokens = computed(() => md.parse(readme.value.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, ''), {}))
+const renderedMarkdown = computed(() => md.renderer.render(documentTokens.value, md.options, {}))
+const trialPrompt = computed(() => examplePrompt(documentTokens.value)
+  || t('请介绍「{name}」能帮我完成哪些任务，并列出需要我提供的材料。', { name: item.value?.skill.displayName || '' }))
+const copyStatus = ref<'idle' | 'copied' | 'failed'>('idle')
+let copyTimer: number | undefined
+function clearCopyStatus() {
+  window.clearTimeout(copyTimer)
+  copyStatus.value = 'idle'
+}
+watch([trialPrompt, selectedVersionId], clearCopyStatus)
+onBeforeUnmount(clearCopyStatus)
+async function copyPrompt() {
+  clearCopyStatus()
+  const text = trialPrompt.value
+  const copied = await copyText(text)
+  if (text !== trialPrompt.value) return
+  copyStatus.value = copied ? 'copied' : 'failed'
+  copyTimer = window.setTimeout(clearCopyStatus, 2500)
+}
+async function loadSkill(withdrawnVersion?: string) {
   const result = await api<SkillItem | null>('query', 'skills:getBySlug', {
     ownerHandle: route.params.owner,
     slug: route.params.slug,
   })
   if (!result) throw new Error('技能不存在，或当前账号没有查看权限。')
+  const releases = await api<SkillVersion[]>('query', 'skills:listVersions', { skillId: result.skill._id })
+  if (route.path !== detailPath) return
   item.value = result
-  versions.value = await api<SkillVersion[]>('query', 'skills:listVersions', { skillId: result.skill._id })
-  latestVersionId.value =
-    result.latestVersion?._id || result.skill.latestVersionId || versions.value[0]?._id || ''
-  selectedVersionId.value =
-    versions.value.find((v) => v.version === preferredVersion)?._id || latestVersionId.value
+  versions.value = releases
+  // Only an explicit withdrawal of the viewed release can fall back to the current one.
+  await applyVersion(requestedVersion.value === withdrawnVersion ? undefined : requestedVersion.value)
+}
+async function applyVersion(requested?: string) {
+  const selection = resolveVersion(versions.value, item.value?.latestVersion?._id || item.value?.skill.latestVersionId, requested)
+  latestVersionId.value = selection.latestId
+  selectedVersionId.value = selection.selectedId
+  unavailableVersion.value = selection.unavailable
   await changeVersion()
 }
+watch(requestedVersion, (requested) => {
+  if (route.path !== detailPath || !item.value || (selectedVersion.value && selectedVersion.value.version === requested)) return
+  activeTab.value = route.query.tab === 'security' ? 'security' : 'readme'
+  void applyVersion(requested)
+})
 onMounted(async () => {
   try {
-    await loadSkill(route.query.version as string | undefined)
+    await loadSkill()
   } catch (e) {
     error.value = e instanceof Error ? e.message : '加载失败，请稍后重试'
   } finally {
@@ -539,7 +620,7 @@ async function loadScan(force = false) {
   }
 }
 function openFinding(finding: ScanFinding) {
-  activeTab.value = 'files'
+  openTab('files')
   void openFile(finding.path)
   void nextTick(() => document.querySelector('.file-preview')?.scrollIntoView({ block: 'center' }))
 }
@@ -569,12 +650,11 @@ async function toggleDiff(version: SkillVersion) {
 async function changeCurrentVersion(version: SkillVersion, path: string) {
   versionBusy.value = version._id
   operationError.value = ''
-  const keep = selectedVersion.value?.version
   try {
     await api<VersionChange>('mutation', path, { versionId: version._id })
     diffFor.value = ''
     withdrawTarget.value = null
-    await loadSkill(keep)
+    await loadSkill(path === 'skills:withdrawVersion' ? version.version : undefined)
   } catch (e) {
     withdrawTarget.value = null
     operationError.value = e instanceof Error ? e.message : '操作失败，请稍后重试'
@@ -603,9 +683,12 @@ async function changeVersion() {
   fileError.value = ''
   readme.value = ''
   readmeError.value = ''
+  readmeLoading.value = false
   const version = selectedVersion.value
   if (!version) return
-  void router.replace({ query: { ...route.query, version: version.version } })
+  if (route.query.version !== version.version) {
+    void router.replace({ query: { ...route.query, version: version.version } })
+  }
   const path =
     version.readmePath || version.files?.find((f) => /^(skill|skills|readme)\.md$/i.test(f.path))?.path
   if (!path) return
@@ -620,8 +703,9 @@ async function changeVersion() {
   }
 }
 function selectVersion(id: string) {
+  unavailableVersion.value = null
   selectedVersionId.value = id
-  activeTab.value = 'readme'
+  activeTab.value = route.query.tab === 'security' ? 'security' : 'readme'
   void changeVersion()
 }
 // README links point at files in the skill, which have no page of their own.
@@ -637,7 +721,7 @@ function openReadmeLink(event: MouseEvent) {
     operationError.value = `这个版本中没有找到文件：${link.path}`
     return
   }
-  activeTab.value = 'files'
+  openTab('files')
   void openFile(link.path)
   void nextTick(() => document.querySelector('.file-preview')?.scrollIntoView({ block: 'center' }))
 }
@@ -711,23 +795,62 @@ async function deleteSkill() {
 .detail-page {
   padding-bottom: 65px;
 }
+.back-to-results,
+.version-options {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.back-to-results {
+  color: var(--accent-deep);
+}
+.unavailable-version {
+  margin-top: 48px;
+  max-width: 720px;
+  overflow-wrap: anywhere;
+}
+.unavailable-version h2 {
+  font-size: 22px;
+  color: var(--ink);
+}
+.unavailable-version p {
+  font-size: 15px;
+}
+.version-options {
+  justify-content: center;
+  flex-wrap: wrap;
+}
+.version-options select {
+  width: auto;
+  max-width: 100%;
+  padding: 9px;
+}
 .detail-hero {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 20px;
-  margin: 30px 0 18px;
+  margin: 18px 0 13px;
 }
 .detail-heading {
   display: flex;
   align-items: center;
-  gap: 17px;
+  gap: 14px;
   min-width: 0;
 }
+.detail-heading > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.detail-title .version-badge {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
 .detail-icon {
-  width: 64px;
-  height: 64px;
-  border-radius: 17px;
+  width: 56px;
+  height: 56px;
+  border-radius: 14px;
 }
 .detail-title {
   display: flex;
@@ -736,11 +859,11 @@ async function deleteSkill() {
   gap: 12px;
 }
 .detail-title h1 {
-  font-size: 29px;
+  font-size: 22px;
   font-weight: 650;
   letter-spacing: -1px;
   line-height: 1.4;
-  margin: 0 0 6px;
+  margin: 0 0 2px;
   overflow-wrap: anywhere;
 }
 .detail-byline {
@@ -748,7 +871,7 @@ async function deleteSkill() {
   align-items: center;
   flex-wrap: wrap;
   gap: 7px;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--ink-soft);
 }
 .detail-byline > span:not(.tiny-avatar) {
@@ -756,15 +879,18 @@ async function deleteSkill() {
 }
 .detail-summary {
   max-width: 850px;
-  color: var(--ink-soft);
-  font-size: 12px;
-  line-height: 1.9;
+  color: #424e62;
+  overflow-wrap: anywhere;
+  font-size: 15px;
+  line-height: 1.8;
   margin-bottom: 18px;
 }
 .detail-tags {
   display: flex;
   gap: 7px;
-  margin-bottom: 25px;
+  margin-top: 24px;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
 }
 .detail-tags span {
   font-size: 12px;
@@ -775,15 +901,17 @@ async function deleteSkill() {
 }
 .detail-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 286px;
-  gap: 25px;
-  margin-top: 28px;
+  grid-template-columns: minmax(0, 1fr) 322px;
+  gap: 24px;
+  margin-top: 21px;
 }
 .detail-workspace {
   align-self: start;
+  min-width: 0;
 }
 .detail-tabs {
   display: flex;
+  overflow-x: auto;
   gap: 27px;
   padding: 0 24px;
   border-bottom: 1px solid var(--line);
@@ -794,14 +922,16 @@ async function deleteSkill() {
   gap: 6px;
   border: 0;
   border-bottom: 2px solid transparent;
-  padding: 19px 0;
+  padding: 14px 0;
   background: none;
+  white-space: nowrap;
   color: var(--ink-soft);
-  font-size: 12px;
+  font-size: 14px;
 }
 .detail-tabs button.active {
-  color: var(--ink-soft);
-  border-bottom-color: #a58abb;
+  color: var(--accent-deep);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
 }
 .detail-tabs button span {
   padding: 0 5px;
@@ -810,15 +940,15 @@ async function deleteSkill() {
   border-radius: 4px;
 }
 .detail-content {
-  padding: 28px;
+  padding: 24px 30px;
   min-height: 350px;
 }
 .detail-sidebar {
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 15px;
   position: sticky;
-  top: 94px;
+  top: 80px;
   align-self: start;
 }
 .download-panel > .download-facts:first-child {
@@ -837,9 +967,10 @@ async function deleteSkill() {
 .download-panel {
   display: flex;
   flex-direction: column;
+  padding: 18px 20px 14px;
 }
 .download-panel label {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--ink-soft);
   margin-bottom: 7px;
 }
@@ -848,61 +979,86 @@ async function deleteSkill() {
   border: 1px solid #eae3f0;
   border-radius: 7px;
   background: white;
-  color: var(--ink-soft);
-  padding: 10px;
-  font: 12px var(--font-mono);
+  color: var(--ink);
+  padding: 8px;
+  font: 13px var(--font-mono);
 }
 .download-facts {
   display: grid;
   grid-template-columns: 1fr auto;
-  gap: 11px;
-  font-size: 12px;
+  gap: 7px;
+  font-size: 13px;
   color: var(--ink-soft);
-  margin: 21px 0 23px;
+  margin: 15px 0;
 }
 .download-facts strong {
-  font-weight: 400;
-  color: var(--ink-soft);
+  font-weight: 530;
+  color: var(--ink);
   text-align: right;
 }
-.download-panel > p {
+.detail-sidebar .panel-heading {
+  padding: 13px 20px;
+  font-size: 15px;
+}
+.download-panel .button {
+  min-height: 42px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.install-help {
+  margin-top: 12px;
+  font-size: 13px;
+}
+.install-help summary,
+.trial-prompt button {
   display: flex;
+  align-items: center;
   justify-content: center;
-  align-items: center;
-  gap: 5px;
-  color: var(--ink-soft);
-  font-size: 12px;
-  margin: 12px 0 0;
+  gap: 6px;
+  color: var(--accent-deep);
+  font-size: 13px;
+  cursor: pointer;
 }
-.version-tip {
+.install-help[open] summary svg {
+  transform: rotate(180deg);
+}
+.install-help ol {
+  list-style: decimal;
+  padding-left: 20px;
+  margin: 12px 0 2px;
+  color: #424e62;
+}
+.install-help li + li {
+  margin-top: 6px;
+}
+.trial-prompt {
+  padding: 16px 20px;
+  background: #f8f8ff;
+  border: 1px solid #e9e6fc;
+  border-radius: 12px;
+}
+.trial-prompt > div {
   display: flex;
-  gap: 11px;
-  padding: 19px 12px;
-  color: var(--ink-soft);
-}
-.version-tip > svg {
-  flex-shrink: 0;
-  margin-top: 2px;
-}
-.version-tip strong {
-  font-size: 12px;
-  font-weight: 550;
-}
-.version-tip p {
-  font-size: 12px;
-  color: var(--ink-soft);
-  line-height: 1.9;
-  margin: 7px 0;
-}
-.version-tip button {
-  display: flex;
-  gap: 7px;
+  justify-content: space-between;
   align-items: center;
-  font-size: 12px;
+  gap: 8px;
+}
+.trial-prompt p {
+  margin: 10px 0;
+  color: #41485e;
+  line-height: 1.75;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.trial-prompt small {
   color: var(--ink-soft);
-  border: 0;
-  background: none;
-  padding: 0;
+  font-size: 12px;
+}
+@media (min-width: 851px) {
+  .detail-summary {
+    margin-left: 70px;
+  }
 }
 .delete-skill {
   display: flex;
@@ -1135,9 +1291,6 @@ async function deleteSkill() {
     position: static;
     grid-row: 1;
   }
-  .detail-sidebar .version-tip {
-    display: none;
-  }
   .download-facts {
     margin: 15px 0;
   }
@@ -1164,12 +1317,8 @@ async function deleteSkill() {
 }
 .versions-intro h2,
 .release-heading h3,
-.version-tip strong,
 .dialog-panel h2 {
   color: var(--ink);
-}
-.version-tip button {
-  color: var(--accent);
 }
 .dialog-icon,
 .delete-skill:hover {

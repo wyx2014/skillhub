@@ -17,7 +17,7 @@
       </div>
     </header>
 
-    <div v-if="error" class="adm-alert error" role="alert">
+    <div v-if="error && !failedId" class="adm-alert error" role="alert">
       <span>{{ t(error) }}</span>
     </div>
     <div v-else-if="notice" class="adm-alert success" role="status">
@@ -51,11 +51,11 @@
               <th>{{ t('服务名称') }}</th>
               <th>{{ t('允许的地址') }}</th>
               <th>{{ t('状态') }}</th>
-              <th>{{ t('操作') }}</th>
+              <th class="adm-action-cell">{{ t('操作') }}</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="(rule, index) in targets" :key="rule.id" :class="{ 'policy-row-disabled': !rule.enabled }">
+            <tr v-for="(rule, index) in targets" :key="rule.id">
               <td class="policy-name-cell">
                 <strong>{{ rule.label }}</strong>
               </td>
@@ -67,32 +67,20 @@
                 </div>
               </td>
               <td>
-                <label class="policy-inline-switch">
-                  <input
-                    type="checkbox"
-                    role="switch"
-                    :checked="rule.enabled"
-                    :disabled="saving"
-                    @change="toggleRuleEnabled(index, ($event.target as HTMLInputElement).checked)"
-                  />
-                  <span>{{ t(rule.enabled ? '已启用' : '已停用') }}</span>
-                </label>
+                <AdminSwitch :enabled="rule.enabled" :name="rule.label" :disabled="saving"
+                  :pending="switchingId === rule.id" :error="failedId === rule.id ? error : ''"
+                  @change="toggleRuleEnabled(index, $event)" />
               </td>
-              <td>
-                <div class="policy-row-actions">
+              <td class="adm-action-cell">
+                <div class="adm-row-actions">
                   <button type="button" class="adm-btn adm-btn-sm" :disabled="saving" @click="openEditDialog(index)">
-                    <Pencil :size="13" />
-                    <span>{{ t('编辑') }}</span>
+                    <Pencil :size="13" />{{ t('编辑') }}
                   </button>
-                  <button
-                    type="button"
-                    class="adm-btn adm-btn-sm adm-btn-danger-soft"
-                    :disabled="saving"
-                    @click="removeRule(index)"
-                  >
-                    <Trash2 :size="13" />
-                    <span>{{ t('删除') }}</span>
-                  </button>
+                  <AdminPopover :name="rule.label" :disabled="saving">
+                    <button type="button" class="adm-danger-action" :disabled="saving" @click="removeRule(index)">
+                      <Trash2 :size="14" />{{ t('删除') }}
+                    </button>
+                  </AdminPopover>
                 </div>
               </td>
             </tr>
@@ -104,19 +92,19 @@
     <!-- Create / Edit Modal -->
     <div
       v-if="editor.visible"
-      class="policy-modal-mask"
+      class="adm-modal-mask"
       @click.self="closeEditor"
       @keydown.esc="closeEditor"
     >
-      <form class="policy-modal" role="dialog" aria-modal="true" aria-labelledby="policy-modal-title" @submit.prevent="submitEditor">
-        <div class="policy-modal-head">
+      <form class="adm-modal adm-modal-sm" role="dialog" aria-modal="true" aria-labelledby="policy-modal-title" @submit.prevent="submitEditor">
+        <div class="adm-modal-head">
           <h3 id="policy-modal-title">{{ t(editor.editIndex >= 0 ? '编辑白名单' : '新增白名单') }}</h3>
           <button type="button" class="adm-drawer-close" :aria-label="t('关闭')" @click="closeEditor">
             <X :size="17" />
           </button>
         </div>
 
-        <div class="policy-modal-body">
+        <div class="adm-modal-body">
           <div v-if="editor.error" class="adm-alert error" role="alert">{{ t(editor.error) }}</div>
 
           <label class="adm-field">
@@ -148,7 +136,7 @@
               :placeholder="t('例如：https://isp.tpasset.com/')"
               required
             />
-            <small class="policy-hint">
+            <small class="adm-hint">
               {{ t('支持完整地址前缀、域名或子域通配（如 https://*.example.com）；公网地址不支持 http，不能填 *。') }}
             </small>
           </label>
@@ -157,13 +145,13 @@
             <span>{{ t('该 http 地址不是内网私网 IP，仅当服务端已放行该主机时才可保存。') }}</span>
           </div>
 
-          <label class="policy-check">
+          <label class="adm-check-row">
             <input v-model="editor.enabled" type="checkbox" />
             <span>{{ t('启用该规则') }}</span>
           </label>
         </div>
 
-        <div class="policy-modal-foot">
+        <div class="adm-modal-foot">
           <button type="button" class="adm-btn adm-btn-sm" :disabled="saving" @click="closeEditor">{{ t('取消') }}</button>
           <button type="submit" class="adm-btn adm-btn-sm adm-btn-primary" :disabled="saving">
             <span>{{ t(saving ? '正在保存…' : '保存') }}</span>
@@ -177,6 +165,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { Pencil, Plus, RefreshCw, ShieldCheck, Trash2, X } from 'lucide-vue-next'
+import AdminSwitch from '../components/AdminSwitch.vue'
+import AdminPopover from '../components/AdminPopover.vue'
 import { apiUrl } from '../lib/api-url'
 import { t } from '../lib/i18n'
 import {
@@ -197,6 +187,8 @@ const targets = ref<SkillAuthTargetRule[]>([])
 const loaded = ref(false)
 const loading = ref(false)
 const saving = ref(false)
+const switchingId = ref('')
+const failedId = ref('')
 const error = ref('')
 const notice = ref('')
 
@@ -245,6 +237,7 @@ async function load() {
 
 async function persistTargets(nextTargets: SkillAuthTargetRule[], successMessage: string): Promise<boolean> {
   saving.value = true
+  failedId.value = ''
   error.value = ''
   notice.value = ''
   try {
@@ -339,7 +332,10 @@ async function toggleRuleEnabled(index: number, enabled: boolean) {
   const current = targets.value[index]
   if (!current || saving.value) return
   const nextTargets = targets.value.map((item, idx) => (idx === index ? { ...item, enabled } : item))
-  await persistTargets(nextTargets, enabled ? '已启用该白名单规则。' : '已停用该白名单规则。')
+  switchingId.value = current.id
+  const saved = await persistTargets(nextTargets, enabled ? '已启用该白名单规则。' : '已停用该白名单规则。')
+  if (!saved) failedId.value = current.id
+  switchingId.value = ''
 }
 
 async function removeRule(index: number) {
@@ -360,12 +356,10 @@ onMounted(() => {
   margin-top: 8px;
 }
 
-.policy-row-disabled td {
-  opacity: 0.6;
-}
-
 .policy-name-cell {
   min-width: 140px;
+  max-width: 300px;
+  overflow-wrap: anywhere;
   font-weight: 620;
   color: var(--adm-ink);
 }
@@ -388,90 +382,4 @@ onMounted(() => {
   word-break: break-all;
 }
 
-.policy-inline-switch {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12.5px;
-  color: var(--adm-ink-2);
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.policy-row-actions {
-  display: flex;
-  flex-wrap: nowrap;
-  align-items: center;
-  gap: 6px;
-  white-space: nowrap;
-}
-
-.policy-modal-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 1000;
-  background: rgba(15, 23, 42, 0.42);
-  backdrop-filter: blur(2px);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-}
-
-.policy-modal {
-  width: 100%;
-  max-width: 500px;
-  max-height: 90vh;
-  overflow-y: auto;
-  background: var(--adm-surface);
-  border: 1px solid var(--adm-border);
-  border-radius: 14px;
-  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.22);
-}
-
-.policy-modal-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 16px 20px;
-  border-bottom: 1px solid var(--adm-border-subtle);
-}
-
-.policy-modal-head h3 {
-  margin: 0;
-  font-size: 15.5px;
-  font-weight: 680;
-}
-
-.policy-modal-body {
-  padding: 18px 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.policy-hint {
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--adm-ink-3);
-}
-
-.policy-check {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  color: var(--adm-ink);
-  cursor: pointer;
-}
-
-.policy-modal-foot {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  padding: 14px 20px;
-  border-top: 1px solid var(--adm-border-subtle);
-  background: #fcfdff;
-}
 </style>

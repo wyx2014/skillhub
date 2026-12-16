@@ -75,7 +75,7 @@ const handleLogin = async () => {
     await checkAuth()
     const target = typeof route.query.redirect === 'string' ? route.query.redirect : '/'
     const redirect = target.startsWith('/') && !target.startsWith('//') ? target : '/'
-    router.push(redirect)
+    await router.replace(router.resolve(redirect).name === 'login' ? '/' : redirect)
   } catch (err: any) {
     error.value = err.message || '登录失败'
   } finally {

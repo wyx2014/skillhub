@@ -40,9 +40,7 @@
             <h2 class="adm-card-title">{{ t('备用模型路由配置') }}</h2>
             <p class="adm-card-subtitle">{{ t(saved.enabled ? '当前使用备用供应商' : '当前使用 New API') }}</p>
           </div>
-          <span class="adm-badge" :class="saved.enabled ? 'adm-badge-success' : ''">
-            {{ t(saved.enabled ? '已开启' : '已关闭') }}
-          </span>
+          <span v-if="dirty" class="adm-badge adm-badge-warn" role="status">{{ t('未保存') }}</span>
         </div>
 
         <fieldset :disabled="saving" class="adm-card-body fallback-fields">
@@ -52,10 +50,7 @@
               <strong>{{ t('启用兜底') }}</strong>
               <p>{{ t('开启并保存后，已登录的 TP Cowork 会切换到备用模型。关闭后恢复 New API。') }}</p>
             </div>
-            <span class="toggle-control">
-              <input v-model="enabled" type="checkbox" role="switch" />
-              <span class="toggle-track" aria-hidden="true" />
-            </span>
+            <input v-model="enabled" type="checkbox" :aria-label="t('启用兜底')" />
           </label>
 
           <label class="adm-field">
@@ -74,7 +69,7 @@
                 placeholder="http://192.168.1.118:1025/v1"
                 required
               />
-              <small class="fallback-field-note">{{ t('客户端将直连此地址，请确保用户设备网络可达') }}</small>
+              <small class="adm-hint">{{ t('客户端将直连此地址，请确保用户设备网络可达') }}</small>
             </label>
             <label class="adm-field">
               <span>{{ t('API 协议') }}</span>
@@ -167,12 +162,12 @@
           </label>
 
           <div v-if="error" class="adm-alert error" role="alert">{{ t(error) }}</div>
-          <div v-else-if="notice" class="adm-alert success" role="status">{{ t(notice) }}</div>
+          <div v-else-if="notice && !dirty" class="adm-alert success" role="status">{{ t(notice) }}</div>
 
           <div class="fallback-actions">
             <button v-if="conflict" type="button" class="adm-btn" @click="load">{{ t('重新读取') }}</button>
             <button class="adm-btn adm-btn-primary" type="submit" :disabled="!canSave">
-              {{ t('保存配置') }}
+              {{ t(saving ? '保存中…' : '保存配置') }}
             </button>
           </div>
         </fieldset>
@@ -262,6 +257,12 @@ const notice = ref('')
 const discovering = ref(false)
 const discoveryError = ref('')
 let discoveryRequest: AbortController | undefined
+const dirty = computed(() => {
+  const current = saved.value
+  return current && (enabled.value !== current.enabled || providerName.value !== current.providerName ||
+    baseURL.value !== current.baseURL || !!apiKey.value || defaultModel.value !== current.defaultModel ||
+    models.value.length !== current.models.length || models.value.some((model, i) => current.models[i] !== model))
+})
 const canDiscover = computed(() => Boolean(saved.value && validAddress.value && keyValid.value
   && !discovering.value && !saving.value && !conflict.value))
 const canSave = computed(() => !discovering.value && !conflict.value && validAddress.value && keyValid.value
@@ -465,55 +466,10 @@ onBeforeUnmount(resetDiscovery)
   color: var(--adm-ink-3);
 }
 
-.toggle-control {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
-}
-
-.toggle-control input {
-  position: absolute;
-  opacity: 0;
-  width: 40px;
-  height: 22px;
-  margin: 0;
-  cursor: pointer;
-}
-
-.toggle-track {
-  width: 40px;
-  height: 22px;
-  border-radius: 999px;
-  background: #cbd5e1;
-  position: relative;
-  transition: background 0.18s ease;
-}
-
-.toggle-track::after {
-  content: '';
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 18px;
-  height: 18px;
-  border-radius: 999px;
-  background: #ffffff;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.25);
-  transition: transform 0.18s ease;
-}
-
-.toggle-control input:checked + .toggle-track {
-  background: var(--adm-primary);
-}
-
-.toggle-control input:checked + .toggle-track::after {
-  transform: translateX(18px);
-}
-
-.toggle-control input:focus-visible + .toggle-track {
-  outline: 2px solid var(--adm-primary);
-  outline-offset: 2px;
+.fallback-toggle-box input {
+  flex: none;
+  width: 16px;
+  height: 16px;
 }
 
 .fallback-models {
@@ -549,11 +505,6 @@ onBeforeUnmount(resetDiscovery)
 
 .fallback-hint {
   margin: 2px 0 0;
-  font-size: 12px;
-  color: var(--adm-ink-3);
-}
-
-.fallback-field-note {
   font-size: 12px;
   color: var(--adm-ink-3);
 }

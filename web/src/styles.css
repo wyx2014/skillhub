@@ -121,7 +121,7 @@ a svg {
   margin: 0 auto;
 }
 .site-header {
-  height: 76px;
+  height: 64px;
   position: sticky;
   top: 0;
   z-index: 40;
@@ -130,18 +130,18 @@ a svg {
   border-bottom: 1px solid #f1f2f5;
 }
 .header-inner {
-  width: min(1360px, calc(100% - 96px));
+  width: min(var(--page-max), calc(100% - 96px));
   height: 100%;
   display: flex;
   align-items: center;
   margin: auto;
-  gap: 54px;
+  gap: 42px;
 }
 .brand {
   display: inline-flex;
   align-items: center;
   gap: 9px;
-  font-size: 22px;
+  font-size: 21px;
   font-weight: 760;
   letter-spacing: -1px;
   white-space: nowrap;
@@ -173,7 +173,7 @@ a svg {
   align-items: center;
   gap: 6px;
   color: #727680;
-  font-size: 13px;
+  font-size: 14px;
   white-space: nowrap;
 }
 .main-nav a:hover,
@@ -205,21 +205,12 @@ a svg {
   background: transparent;
   color: var(--ink);
   font: inherit;
-  font-size: 12px;
+  font-size: 14px;
   cursor: pointer;
 }
 .language-switch select:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
-}
-:lang(en-US) .discovery-hero h1 {
-  font-size: clamp(30px, 3.1vw, 49px);
-}
-:lang(en-US) .hero-title-accent {
-  white-space: normal;
-}
-:lang(en-US) .discovery-hero .mobile-break {
-  display: block;
 }
 .button {
   display: inline-flex;
@@ -230,7 +221,7 @@ a svg {
   padding: 8px 18px;
   border: 1px solid transparent;
   border-radius: 9px;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 550;
   line-height: 1.4;
   transition:
@@ -292,25 +283,17 @@ a svg {
 }
 .discovery-hero {
   text-align: center;
-  padding: 40px 24px 12px;
+  padding: 36px 24px 28px;
   overflow: hidden;
-}
-.live-dot {
-  display: inline-block;
-  width: 5px;
-  height: 5px;
-  background: #9181e9;
-  border-radius: 50%;
-  flex-shrink: 0;
 }
 .discovery-hero h1 {
   position: relative;
   width: fit-content;
-  margin: 20px auto 15px;
-  font-size: clamp(30px, 3.2vw, 46px);
-  font-weight: 760;
-  line-height: 1.5;
-  letter-spacing: -1.8px;
+  margin: 0 auto 26px;
+  font-size: 36px;
+  font-weight: 750;
+  line-height: 1.34;
+  letter-spacing: -0.8px;
 }
 .hero-title-accent {
   position: relative;
@@ -320,8 +303,8 @@ a svg {
 .hero-title-accent svg {
   position: absolute;
   width: 100%;
-  height: 13px;
-  bottom: -10px;
+  height: 9px;
+  bottom: -9px;
   left: 0;
   stroke: #c7bcff;
   stroke-width: 3;
@@ -329,29 +312,20 @@ a svg {
 }
 .hero-spark {
   position: absolute;
-  font-size: 28px;
-  color: #675798;
-  right: -36px;
-  top: -14px;
+  font-size: 24px;
+  color: #9983ef;
+  right: -30px;
+  top: -5px;
   transform: rotate(16deg);
-}
-.mobile-break {
-  display: none;
-}
-.hero-description {
-  color: #757985;
-  font-size: 13px;
-  letter-spacing: 0.5px;
-  margin: 16px 0 29px;
 }
 .hero-search {
   display: flex;
   align-items: center;
   gap: 13px;
-  width: min(650px, 100%);
-  padding: 7px 7px 7px 20px;
+  width: min(660px, 100%);
+  padding: 6px 6px 6px 18px;
   margin: auto;
-  border: 1px solid #dedce9;
+  border: 1px solid #c9c5e4;
   border-radius: 13px;
   background: #fff;
   box-shadow:
@@ -374,11 +348,11 @@ a svg {
   background: none;
   box-shadow: none !important;
   height: 37px;
-  font-size: 12px;
-  color: #4f4a5e;
+  font-size: 15px;
+  color: var(--ink);
 }
 .hero-search input::placeholder {
-  color: #797585;
+  color: #697087;
 }
 .hero-search kbd {
   border: 1px solid #eeedf3;
@@ -397,36 +371,22 @@ a svg {
   justify-content: center;
   align-items: center;
   flex-wrap: wrap;
-  gap: 13px;
-  margin-top: 17px;
-  font-size: 12px;
-  color: #747485;
+  gap: 17px;
+  margin-top: 16px;
+  font-size: 13px;
+  color: #63687b;
 }
 .search-suggestions button {
   display: flex;
   align-items: center;
   gap: 3px;
-  color: #787585;
+  color: #565b6d;
   border: 0;
   background: transparent;
   padding: 0;
-  font-size: 12px;
 }
 .search-suggestions button:hover {
   color: var(--accent);
-}
-.hero-footnote {
-  margin-top: 27px;
-  color: #757785;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  gap: 7px;
-  font-size: 12px;
-}
-.hero-footnote > span {
-  margin: 0 8px;
-  color: #727288;
 }
 .eyebrow {
   font-family: var(--font-mono);
@@ -435,30 +395,7 @@ a svg {
   font-size: 12px;
 }
 .skill-library {
-  padding-top: 28px;
-  scroll-margin-top: 15px;
-}
-.section-heading {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  margin-bottom: 14px;
-}
-.section-heading h2 {
-  font-size: 25px;
-  line-height: 1.5;
-  font-weight: 650;
-  letter-spacing: -0.6px;
-  margin: 8px 0;
-}
-.section-heading h2 > span {
-  font-weight: 600;
-  position: relative;
-}
-.section-heading p {
-  font-size: 12px;
-  color: #757985;
-  margin: 0;
+  padding-top: 14px;
 }
 .library-toolbar {
   display: flex;
@@ -474,22 +411,22 @@ a svg {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 0 0 14px;
+  padding: 5px 0 14px;
   background: transparent;
   border: 0;
-  color: #757785;
+  color: #63687b;
   position: relative;
-  font-size: 12px;
+  font-size: 16px;
 }
 .sort-tabs button.active {
-  color: #615798;
+  color: var(--accent-deep);
   font-weight: 600;
 }
 .sort-tabs button.active::after {
   content: '';
   position: absolute;
   height: 2px;
-  background: #8170dd;
+  background: var(--accent);
   left: 0;
   right: 0;
   bottom: -1px;
@@ -499,9 +436,9 @@ a svg {
   display: flex;
   align-items: center;
   gap: 16px;
-  padding-bottom: 12px;
-  font-size: 12px;
-  color: #747786;
+  padding-bottom: 10px;
+  font-size: 13px;
+  color: #5d6172;
 }
 .view-switch {
   display: flex;
@@ -511,7 +448,7 @@ a svg {
   padding: 3px;
 }
 .view-switch button {
-  padding: 3px 5px;
+  padding: 5px 7px;
   border: 0;
   background: none;
   color: #767684;
@@ -519,8 +456,8 @@ a svg {
   border-radius: 3px;
 }
 .view-switch button.active {
-  color: #777082;
-  background: #f0edf6;
+  color: var(--accent-deep);
+  background: var(--accent-subtle);
 }
 .library-toolbar + .skills-grid {
   margin-top: 20px;
@@ -528,8 +465,8 @@ a svg {
 .category-filters {
   display: flex;
   flex-wrap: wrap;
-  gap: 7px;
-  margin: 20px 0 24px;
+  gap: 10px;
+  margin: 16px 0 20px;
 }
 .category-filters button {
   display: flex;
@@ -537,33 +474,34 @@ a svg {
   gap: 7px;
   border: 1px solid transparent;
   background: none;
-  font-size: 12px;
-  color: #757885;
+  font-size: 14px;
+  color: #494f62;
   padding: 6px 12px;
   border-radius: 6px;
 }
 .category-filters button.active {
-  background: #f0edf9;
-  color: #695798;
+  background: var(--accent-subtle);
+  color: var(--accent-deep);
 }
 .category-filters button:hover {
   background: #f5f3fa;
 }
 .category-filters button span {
   font: 12px var(--font-mono);
-  color: #705e92;
+  opacity: 0.85;
 }
 .skills-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 18px;
+  gap: 16px 18px;
 }
 .skill-card {
   min-width: 0;
   background: white;
-  border: 1px solid #e9eaf0;
+  border: 1px solid #e1e4ee;
   border-radius: 12px;
-  padding: 21px 22px 0;
+  padding: 20px 21px 15px;
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   transition:
@@ -572,19 +510,20 @@ a svg {
     border-color 0.2s;
 }
 .skill-card:hover {
-  transform: translateY(-4px);
+  transform: translateY(-2px);
   border-color: #d3cbed;
   box-shadow: 0 9px 24px #45395f08;
 }
 .skill-card-top {
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 10px;
-  margin-bottom: 15px;
+  margin-bottom: 13px;
 }
 .skill-icon {
-  width: 43px;
-  height: 43px;
+  width: 39px;
+  height: 39px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -614,10 +553,11 @@ a svg {
   color: #577698;
 }
 .card-category {
-  color: #777585;
+  color: #565d70;
   background: #f7f7f9;
   padding: 2px 7px;
   border-radius: 4px;
+  white-space: nowrap;
   font-size: 12px;
 }
 .card-arrow {
@@ -628,54 +568,60 @@ a svg {
   color: var(--accent);
 }
 .skill-card h3 {
-  font-size: 15px;
+  font-size: 17px;
   font-weight: 650;
-  line-height: 1.5;
-  margin: 0 0 2px;
-  color: #373440;
+  line-height: 1.3;
+  margin: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+  overflow: hidden;
+}
+.card-owner > span:last-child,
+.skill-card .version-badge {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.skill-slug {
-  font: 12px var(--font-mono);
-  color: #7b7486;
-}
-.skill-card-content p {
-  font-size: 12px;
-  color: #797684;
-  line-height: 1.9;
-  margin: 11px 0 18px;
+.skill-card-summary {
+  margin: 0 0 17px;
+  color: #50596b;
+  font-size: 14px;
+  line-height: 1.7;
+  min-height: 48px;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  min-height: 42px;
   overflow-wrap: anywhere;
 }
 .skill-card-meta {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 7px;
+  gap: 9px;
   margin-top: auto;
-  margin-bottom: 15px;
+  padding-top: 13px;
+  border-top: 1px solid #eef0f5;
+  font-size: 12px;
+  color: #636a7e;
+  white-space: nowrap;
 }
-.card-owner {
+.card-owner,
+.card-downloads {
   display: flex;
   align-items: center;
-  min-width: 0;
   gap: 6px;
-  font-size: 12px;
-  color: #7a7486;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  min-width: 0;
+}
+.card-downloads {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
 }
 .tiny-avatar {
   width: 19px;
   height: 19px;
-  font-size: 12px;
   flex-shrink: 0;
 }
 .version-badge {
@@ -687,22 +633,29 @@ a svg {
   border-radius: 4px;
   white-space: nowrap;
 }
-.skill-card-footer {
-  padding: 11px 0;
-  display: flex;
-  justify-content: space-between;
-  border-top: 1px solid #f1f0f5;
-  font-size: 12px;
-  color: #797387;
-  gap: 5px;
+.skill-card .version-badge {
+  padding: 0 5px;
+  border: 0;
+  color: inherit;
+  max-width: 30%;
+  flex-shrink: 0;
 }
-.skill-card-footer > span:first-child {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-}
-.skill-card-footer svg:nth-of-type(2) {
-  margin-left: 8px;
+@container (max-width: 319px) {
+  .skill-card-top .card-category {
+    display: none;
+  }
+  .skill-card-meta {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px;
+  }
+  .skill-card .version-badge {
+    max-width: 115px;
+    justify-self: end;
+  }
+  .card-downloads {
+    margin-left: 0;
+  }
 }
 .skills-list {
   grid-template-columns: 1fr;
@@ -710,23 +663,31 @@ a svg {
 }
 .skills-list .skill-card {
   display: grid;
-  grid-template-columns: 170px minmax(0, 1fr) 160px;
+  grid-template-columns: minmax(0, 1fr) min(42%, 400px);
   align-items: center;
-  padding: 17px 22px;
-  gap: 0 25px;
+  padding: 15px 21px;
+  gap: 2px 30px;
 }
-.skills-list .skill-card-top,
-.skills-list .skill-card-meta {
+.skills-list .skill-card-top {
   margin: 0;
 }
-.skills-list .card-arrow,
-.skills-list .skill-card-footer {
+.skills-list .card-arrow {
   display: none;
 }
-.skills-list .skill-card-content p {
-  margin: 6px 0 0;
+.skills-list .skill-card-summary {
+  margin: 0 0 0 49px;
   min-height: 0;
   -webkit-line-clamp: 1;
+}
+.skills-list .skill-card-meta {
+  grid-column: 2;
+  grid-row: 1 / 3;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.skills-list .card-downloads {
+  min-width: 64px;
 }
 .community-banner {
   margin-top: 55px;
@@ -811,9 +772,9 @@ a svg {
   display: flex;
   align-items: center;
   gap: 12px;
-  font-size: 12px;
-  color: #7a6c8e;
-  margin-bottom: 18px;
+  overflow-wrap: anywhere;
+  color: #4b5265;
+  margin: 16px 0;
 }
 .search-context button {
   display: flex;
@@ -821,12 +782,12 @@ a svg {
   gap: 3px;
   background: none;
   border: 0;
-  font-size: 12px;
-  color: #7e7288;
+  flex-shrink: 0;
+  color: var(--accent-deep);
 }
 .skeleton-card {
-  min-height: 250px;
-  gap: 17px;
+  min-height: 187px;
+  gap: 12px;
   padding-bottom: 24px;
 }
 .skeleton {
@@ -891,13 +852,14 @@ a svg {
   margin: 0;
 }
 .breadcrumb {
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 9px;
-  color: #7c708a;
-  font-size: 12px;
-  margin: 27px 0 12px;
+  color: #676d80;
+  font-size: 13px;
+  margin: 21px 0 12px;
 }
 .breadcrumb a:hover {
   color: var(--accent);
@@ -956,8 +918,8 @@ a svg {
 }
 .field > span,
 .field-label {
-  color: #756b80;
-  font-size: 12px;
+  color: #424e62;
+  font-size: 14px;
   font-weight: 550;
 }
 .field input,
@@ -968,8 +930,8 @@ a svg {
   border: 1px solid #e6e1eb;
   border-radius: 7px;
   padding: 11px 12px;
-  font-size: 12px;
-  color: #72677f;
+  font-size: 14px;
+  color: var(--ink);
   background: #fefeff;
 }
 .field input::placeholder,
@@ -1023,16 +985,16 @@ a svg {
   margin: 0;
 }
 .markdown {
-  font-size: 13px;
-  color: #7f7287;
-  line-height: 1.95;
+  font-size: 15px;
+  color: #424e62;
+  line-height: 1.8;
   overflow-wrap: anywhere;
 }
 .markdown h1 {
-  font-size: 25px;
+  font-size: 22px;
 }
 .markdown h2 {
-  font-size: 20px;
+  font-size: 18px;
 }
 .markdown h3 {
   font-size: 16px;
@@ -1041,8 +1003,8 @@ a svg {
 .markdown h2,
 .markdown h3 {
   font-weight: 600;
-  color: #5d5069;
-  margin: 24px 0 14px;
+  color: #262a39;
+  margin: 24px 0 10px;
 }
 .markdown > :first-child {
   margin-top: 0;
@@ -1088,12 +1050,17 @@ a svg {
   max-width: 100%;
 }
 .markdown blockquote {
-  border-left: 3px solid #d5c4e7;
-  padding: 8px 18px;
-  margin: 20px 0;
+  border-left: 3px solid #7666d8;
+  padding: 10px 16px;
+  margin: 8px 0;
   background: #faf7fd;
 }
+.markdown blockquote > :last-child {
+  margin-bottom: 0;
+}
 .markdown table {
+  display: block;
+  overflow-x: auto;
   border-collapse: collapse;
   width: 100%;
 }
@@ -1102,21 +1069,12 @@ a svg {
   border: 1px solid var(--line);
   padding: 8px 12px;
 }
-@media (min-width: 1600px) {
-  .discovery-hero {
-    padding-top: 80px;
-    padding-bottom: 55px;
-  }
-}
 @media (max-width: 1150px) {
   .header-inner {
     gap: 30px;
   }
   .main-nav {
     gap: 20px;
-  }
-  .discovery-hero h1 {
-    font-size: 37px;
   }
   .brand {
     font-size: 20px;
@@ -1140,11 +1098,12 @@ a svg {
     grid-template-columns: 1fr;
   }
   .skills-list .skill-card {
-    grid-template-columns: 100px minmax(0, 1fr) 120px;
-    gap: 15px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
   }
-  .skills-list .card-category {
-    display: none;
+  .skills-list .skill-card-meta {
+    grid-area: auto;
+    margin-left: 49px;
   }
   .hero-spark {
     display: none;
@@ -1213,26 +1172,14 @@ a svg {
     display: none;
   }
   .discovery-hero {
-    padding: 39px 20px 31px;
+    padding: 28px 20px 20px;
   }
   .discovery-hero h1 {
-    margin-top: 19px;
-    font-size: 30px;
-    line-height: 1.6;
-    letter-spacing: -1px;
-  }
-  .mobile-break {
-    display: block;
+    font-size: 26px;
   }
   .hero-title-accent svg {
     height: 8px;
     bottom: -7px;
-  }
-  .hero-description {
-    font-size: 12px;
-    line-height: 1.9;
-    max-width: 290px;
-    margin: 18px auto 25px;
   }
   .hero-search {
     padding-left: 13px;
@@ -1254,30 +1201,8 @@ a svg {
   .hero-search .button svg {
     display: none;
   }
-  .hero-footnote {
-    font-size: 12px;
-    gap: 4px;
-  }
-  .hero-footnote > span {
-    margin: 0 3px;
-  }
-  .hero-footnote svg {
-    width: 11px;
-  }
   .text-link {
     margin-top: 11px;
-  }
-  .skill-library {
-    padding-top: 36px;
-  }
-  .section-heading {
-    margin-bottom: 23px;
-  }
-  .section-heading h2 {
-    font-size: 23px;
-  }
-  .section-heading p {
-    font-size: 12px;
   }
   .sort-tabs {
     gap: 19px;
@@ -1304,25 +1229,11 @@ a svg {
     grid-template-columns: 1fr;
     gap: 13px;
   }
-  .skill-card {
-    padding: 20px 20px 0;
-  }
-  .skill-card-top {
-    margin-bottom: 11px;
-  }
   .skill-card h3 {
     font-size: 16px;
   }
-  .skill-card-content p {
-    font-size: 12px;
-  }
-  .skills-list .skill-card {
-    grid-template-columns: 43px minmax(0, 1fr);
-    padding: 17px;
-    gap: 15px;
-  }
   .skills-list .skill-card-meta {
-    display: none;
+    margin-left: 0;
   }
   .community-banner {
     padding: 25px 22px;
@@ -1355,14 +1266,6 @@ a svg {
     padding: 20px;
   }
 }
-@media (max-width: 640px) {
-  .discovery-hero {
-    padding-top: 28px;
-  }
-  .hero-footnote {
-    display: none;
-  }
-}
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -1370,35 +1273,5 @@ a svg {
     scroll-behavior: auto !important;
     animation: none !important;
     transition: none !important;
-  }
-}
-
-@media (max-width: 640px) {}
-
-.hero-description {
-  font-size: 14px;
-}
-.hero-search input {
-  font-size: 13px;
-}
-.skill-card h3 {
-  font-size: 16px;
-}
-.skill-card-content p {
-  font-size: 12px;
-}
-.skill-slug,
-.skill-card-footer {
-  font-size: 12px;
-}
-.card-owner {
-  font-size: 12px;
-}
-@media (max-width: 640px) {
-  .hero-description {
-    font-size: 12px;
-  }
-  .hero-search input {
-    font-size: 12px;
   }
 }

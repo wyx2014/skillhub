@@ -16,6 +16,7 @@ import {
   Wifi,
   X,
 } from 'lucide-vue-next'
+import AdminFilterActions from '../../components/AdminFilterActions.vue'
 import { apiUrl } from '../../lib/api-url'
 import { logout, token } from '../../lib/auth'
 import { locale, t } from '../../lib/i18n'
@@ -406,15 +407,10 @@ onBeforeUnmount(() => {
           </option>
         </select>
 
-        <button type="submit" class="adm-btn adm-btn-primary">{{ t('筛选') }}</button>
-
-        <button v-if="hasActiveFilters" type="button" class="adm-btn" @click="resetFilters">
-          <RotateCcw :size="14" />
-          <span>{{ t('清空筛选') }}</span>
-        </button>
-
+        <AdminFilterActions :active="!!(hasActiveFilters || search)" @reset="resetFilters" />
         <span class="toolbar-hint">
-          {{ hasActiveFilters ? t('筛选命中 {count} 位在线用户', { count: seats.length }) : t('点击任意工位查看设备与连接详情') }}
+          {{ hasActiveFilters ? t('筛选命中 {count} 位在线用户', { count: seats.length })
+            : viewMode === 'room' ? t('点击任意工位查看设备与连接详情') : t('共 {count} 位在线用户', { count: seats.length }) }}
         </span>
       </form>
 
@@ -537,7 +533,7 @@ onBeforeUnmount(() => {
               <th>{{ t('客户端 IP') }}</th>
               <th>{{ t('在线时长') }}</th>
               <th>{{ t('最近心跳') }}</th>
-              <th>{{ t('操作') }}</th>
+              <th class="adm-action-cell">{{ t('操作') }}</th>
             </tr>
           </thead>
           <tbody>
@@ -559,7 +555,7 @@ onBeforeUnmount(() => {
               <td class="adm-mono">{{ primaryIp(seat) }}</td>
               <td>{{ formatFocusDuration(seat.onlineSince, effectiveNow, locale) }}</td>
               <td>{{ formatHeartbeatAgo(seat.lastSeenAt, effectiveNow, locale) }}</td>
-              <td>
+              <td class="adm-action-cell">
                 <button type="button" class="adm-link-btn" @click="openSeat(seat)">{{ t('查看详情') }}</button>
               </td>
             </tr>

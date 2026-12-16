@@ -11,10 +11,10 @@
       <template v-else>
         <p v-if="checking" role="status">{{ t('正在检查登录状态…') }}</p>
         <template v-else-if="request && currentUser">
-          <p>{{ t('使用以下 TP Cowork 账号登录 TP Cowork：') }}</p>
+          <p>{{ t('确认使用此账号登录桌面端') }}</p>
           <div class="authorize-account">
             <strong>{{ currentUser.name || currentUser.username }}</strong>
-            <span>@{{ currentUser.username }}</span>
+            <span v-if="currentUser.name && currentUser.name !== currentUser.username">@{{ currentUser.username }}</span>
           </div>
           <button type="button" class="authorize-confirm" :disabled="loading" @click="confirm">
             {{ loading ? t('正在登录…') : t('确认登录') }}

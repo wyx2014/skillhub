@@ -105,8 +105,16 @@ export async function api<T>(
     body: JSON.stringify({ path, args }),
   })
   const text = await response.text()
-  const body = text ? JSON.parse(text) : null
-  if (!response.ok) throw new Error(body?.error || body?.message || '请求失败，请稍后重试')
+  let body: unknown
+  try {
+    body = text ? JSON.parse(text) : null
+  } catch {
+    throw new Error('请求失败，请稍后重试')
+  }
+  if (!response.ok) {
+    const failure = body as { error?: string; message?: string } | null
+    throw new Error(failure?.error || failure?.message || '请求失败，请稍后重试')
+  }
   return body as T
 }
 /** Kept across navigation so returning to the library restores its scroll position. */

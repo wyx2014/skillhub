@@ -9,7 +9,7 @@
         </router-link>
         <nav class="main-nav" :aria-label="t('主导航')">
           <router-link
-            :to="{ path: '/', hash: '#skill-library' }"
+            :to="{ path: '/', query: route.name === 'home' ? route.query : {}, hash: '#skill-library' }"
             :class="{ active: route.path === '/' }"
             @click="scrollToLibrary"
             >{{ t('技能广场') }}</router-link
@@ -28,7 +28,7 @@
               </option>
             </select>
           </label>
-          <router-link to="/skills/publish" class="button button-dark header-publish"
+          <router-link to="/skills/publish" class="button button-outline header-publish"
             :aria-label="t('发布 Skill')"
             ><Plus :size="15" /><span class="publish-label">{{ t('发布 Skill') }}</span></router-link
           >
@@ -44,16 +44,16 @@
             </div>
           </details>
           <router-link
-            v-else
+            v-else-if="route.name !== 'login'"
             :to="{ name: 'login', query: { redirect: route.fullPath } }"
-            class="button button-outline"
+            class="button button-dark"
             >{{ t('登录') }} <ArrowUpRight :size="14"
           /></router-link>
         </div>
       </div>
     </header>
     <main class="app-main">
-      <router-view :key="String(route.name || '') + String(route.params.owner || '') + String(route.params.slug || route.params.name || '')" />
+      <router-view :key="route.name === 'publish' ? route.fullPath : route.path" />
     </main>
     <footer class="site-footer">
       <div class="footer-inner">

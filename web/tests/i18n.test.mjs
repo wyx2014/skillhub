@@ -96,7 +96,13 @@ test('language switching still works when browser storage is unavailable', () =>
 })
 
 test('all application source messages have English translations with matching placeholders', async () => {
-  const files = ['App.vue', ...await readdir(new URL('../src/views/', import.meta.url)).then(names => names.filter(name => name.endsWith('.vue')).map(name => 'views/' + name))]
+  const files = ['App.vue']
+  for (const folder of ['views', 'components']) {
+    const names = await readdir(new URL(`../src/${folder}/`, import.meta.url))
+    for (const name of names) {
+      if (name.endsWith('.vue') && (folder === 'views' || name.startsWith('Admin'))) files.push(`${folder}/${name}`)
+    }
+  }
   const missing = new Set()
   const inspect = source => {
     const parsed = ts.createSourceFile('source.ts', source, ts.ScriptTarget.Latest, true)

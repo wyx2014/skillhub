@@ -61,7 +61,7 @@
       </article>
     </div>
 
-    <div v-if="error" class="adm-alert error" role="alert">
+    <div v-if="error && !failedId" class="adm-alert error" role="alert">
       <span>{{ t(error) }}</span>
     </div>
     <div v-else-if="notice" class="adm-alert success" role="status">
@@ -128,25 +128,22 @@
         <table class="adm-table">
           <thead>
             <tr>
-              <th>{{ t('标识') }}</th>
-              <th>{{ t('显示名') }}</th>
+              <th>{{ t('服务名称') }}</th>
               <th>{{ t('上游地址') }}</th>
               <th>{{ t('鉴权方式') }}</th>
               <th>{{ t('状态') }}</th>
-              <th>{{ t('操作') }}</th>
+              <th class="adm-action-cell">{{ t('操作') }}</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="server in servers" :key="server.id" :class="{ 'mcp-row-disabled': !server.enabled }">
-              <td>
-                <code class="mcp-code-pill">{{ server.name }}</code>
+            <tr v-for="server in servers" :key="server.id">
+              <td class="mcp-name-cell">
+                <div class="adm-cell-title" :title="server.displayName">{{ server.displayName }}</div>
+                <code class="adm-cell-sub adm-mono" :title="server.name">{{ server.name }}</code>
               </td>
-              <td>
-                <div class="mcp-cell-title">{{ server.displayName }}</div>
-                <div v-if="server.description" class="mcp-cell-sub">{{ server.description }}</div>
-              </td>
-              <td>
+              <td class="mcp-endpoint-cell">
                 <code class="mcp-endpoint-text" :title="server.endpoint">{{ server.endpoint }}</code>
+                <div v-if="server.description" class="adm-cell-sub" :title="server.description">{{ server.description }}</div>
                 <div v-if="server.headerKeys.length || server.queryKeys.length" class="mcp-key-chips">
                   <span v-for="k in server.headerKeys" :key="`h-${k}`" class="mcp-mini-chip">H: {{ k }}</span>
                   <span v-for="k in server.queryKeys" :key="`q-${k}`" class="mcp-mini-chip">Q: {{ k }}</span>
@@ -158,46 +155,23 @@
                 </span>
               </td>
               <td>
-                <label class="mcp-inline-switch">
-                  <input
-                    type="checkbox"
-                    role="switch"
-                    :checked="server.enabled"
-                    :disabled="busy"
-                    @change="handleToggleServerEnabled(server, ($event.target as HTMLInputElement).checked)"
-                  />
-                  <span>{{ t(server.enabled ? '已启用' : '已停用') }}</span>
-                </label>
+                <AdminSwitch :enabled="server.enabled" :name="server.displayName" :disabled="loading || busy"
+                  :pending="switchingId === server.id" :error="failedId === server.id ? error : ''"
+                  @change="handleToggleServerEnabled(server, $event)" />
               </td>
-              <td>
-                <div class="mcp-row-actions">
-                  <button
-                    type="button"
-                    class="adm-btn adm-btn-sm"
-                    :disabled="busy"
-                    @click="openProbeModal(server)"
-                  >
-                    <Activity :size="13" />
-                    <span>{{ t('测试连接') }}</span>
+              <td class="adm-action-cell">
+                <div class="adm-row-actions">
+                  <button type="button" class="adm-btn adm-btn-sm" :disabled="busy" @click="openEditServer(server)">
+                    <Pencil :size="13" />{{ t('编辑') }}
                   </button>
-                  <button
-                    type="button"
-                    class="adm-btn adm-btn-sm"
-                    :disabled="busy"
-                    @click="openEditServer(server)"
-                  >
-                    <Pencil :size="13" />
-                    <span>{{ t('编辑') }}</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="adm-btn adm-btn-sm adm-btn-danger-soft"
-                    :disabled="busy"
-                    @click="handleDeleteServer(server)"
-                  >
-                    <Trash2 :size="13" />
-                    <span>{{ t('删除') }}</span>
-                  </button>
+                  <AdminPopover :name="server.displayName" :disabled="busy">
+                    <button type="button" :disabled="busy" @click="openProbeModal(server)">
+                      <Activity :size="14" />{{ t('测试连接') }}
+                    </button>
+                    <button type="button" class="adm-danger-action" :disabled="busy" @click="handleDeleteServer(server)">
+                      <Trash2 :size="14" />{{ t('删除') }}
+                    </button>
+                  </AdminPopover>
                 </div>
               </td>
             </tr>
@@ -236,14 +210,14 @@
               <th>{{ t('状态') }}</th>
               <th>{{ t('已分配 MCP') }}</th>
               <th>{{ t('已分配成员') }}</th>
-              <th>{{ t('操作') }}</th>
+              <th class="adm-action-cell">{{ t('操作') }}</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="role in roles" :key="role.id" :class="{ 'mcp-row-disabled': !role.enabled }">
-              <td>
-                <div class="mcp-cell-title">{{ role.displayName }}</div>
-                <code class="mcp-code-pill">{{ role.name }}</code>
+            <tr v-for="role in roles" :key="role.id">
+              <td class="mcp-name-cell">
+                <div class="adm-cell-title" :title="role.displayName">{{ role.displayName }}</div>
+                <code class="adm-cell-sub adm-mono" :title="role.name">{{ role.name }}</code>
               </td>
               <td class="mcp-role-desc-cell">
                 <span class="mcp-cell-sub">{{ role.description || '—' }}</span>
@@ -264,44 +238,22 @@
               <td>
                 <span class="adm-badge">{{ role.memberCount ?? role.userCount }}</span>
               </td>
-              <td>
-                <div class="mcp-role-actions">
-                  <button
-                    type="button"
-                    class="adm-btn adm-btn-sm"
-                    :disabled="busy"
-                    @click="openRoleServersModal(role)"
-                  >
-                    <Plug :size="13" />
-                    <span>{{ t('分配 MCP') }}</span>
+              <td class="adm-action-cell">
+                <div class="adm-row-actions">
+                  <button type="button" class="adm-btn adm-btn-sm" :disabled="busy" @click="openRoleUsersModal(role)">
+                    <Users :size="13" />{{ t('分配用户') }}
                   </button>
-                  <button
-                    type="button"
-                    class="adm-btn adm-btn-sm"
-                    :disabled="busy"
-                    @click="openRoleUsersModal(role)"
-                  >
-                    <Users :size="13" />
-                    <span>{{ t('分配用户') }}</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="adm-btn adm-btn-sm"
-                    :disabled="busy"
-                    @click="openEditRole(role)"
-                  >
-                    <Pencil :size="13" />
-                    <span>{{ t('编辑') }}</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="adm-btn adm-btn-sm adm-btn-danger-soft"
-                    :disabled="busy"
-                    @click="handleDeleteRole(role)"
-                  >
-                    <Trash2 :size="13" />
-                    <span>{{ t('删除') }}</span>
-                  </button>
+                  <AdminPopover :name="role.displayName" :disabled="busy">
+                    <button type="button" :disabled="busy" @click="openRoleServersModal(role)">
+                      <Plug :size="14" />{{ t('分配 MCP') }}
+                    </button>
+                    <button type="button" :disabled="busy" @click="openEditRole(role)">
+                      <Pencil :size="14" />{{ t('编辑') }}
+                    </button>
+                    <button type="button" class="adm-danger-action" :disabled="busy" @click="handleDeleteRole(role)">
+                      <Trash2 :size="14" />{{ t('删除') }}
+                    </button>
+                  </AdminPopover>
                 </div>
               </td>
             </tr>
@@ -313,19 +265,19 @@
     <!-- Modal: Create / Edit MCP Server -->
     <div
       v-if="serverModal.visible"
-      class="mcp-modal-mask"
+      class="adm-modal-mask"
       @click.self="closeServerModal"
       @keydown.esc="closeServerModal"
     >
-      <form class="mcp-modal mcp-modal-lg" role="dialog" aria-modal="true" @submit.prevent="submitServerModal">
-        <div class="mcp-modal-head">
+      <form class="adm-modal adm-modal-lg" role="dialog" aria-modal="true" @submit.prevent="submitServerModal">
+        <div class="adm-modal-head">
           <h3>{{ t(serverModal.editingId ? '编辑 MCP 服务' : '新增 MCP 服务') }}</h3>
           <button type="button" class="adm-drawer-close" :aria-label="t('关闭')" @click="closeServerModal">
             <X :size="17" />
           </button>
         </div>
 
-        <div class="mcp-modal-body">
+        <div class="adm-modal-body">
           <div v-if="serverModal.error" class="adm-alert error" role="alert">{{ t(serverModal.error) }}</div>
 
           <div class="adm-field-row">
@@ -339,7 +291,7 @@
                 placeholder="juyuan-ds-mcp"
                 required
               />
-              <small class="mcp-hint">{{ t('小写字母、数字、短横线或下划线，最多 32 字符，创建后不可修改') }}</small>
+              <small class="adm-hint">{{ t('小写字母、数字、短横线或下划线，最多 32 字符，创建后不可修改') }}</small>
             </label>
             <label class="adm-field">
               <span>{{ t('显示名称') }}</span>
@@ -372,7 +324,7 @@
               placeholder="https://mcp.example.com/mcp"
               required
             />
-            <small class="mcp-hint">{{ t('仅填写纯 http(s) 地址，不要包含 ? 查询参数或账号密码') }}</small>
+            <small class="adm-hint">{{ t('仅填写纯 http(s) 地址，不要包含 ? 查询参数或账号密码') }}</small>
           </label>
 
           <div v-if="detectedEndpointQuery.hadQuery" class="adm-alert mcp-split-alert">
@@ -515,13 +467,13 @@
             </div>
           </div>
 
-          <label class="mcp-check-row">
+          <label class="adm-check-row">
             <input v-model="serverModal.enabled" type="checkbox" />
             <span>{{ t('启用该 MCP 服务') }}</span>
           </label>
         </div>
 
-        <div class="mcp-modal-foot">
+        <div class="adm-modal-foot">
           <button type="button" class="adm-btn adm-btn-sm" :disabled="serverModal.saving" @click="closeServerModal">
             {{ t('取消') }}
           </button>
@@ -535,12 +487,12 @@
     <!-- Modal: Connectivity Probe / Inspect Tools -->
     <div
       v-if="probeModal.visible"
-      class="mcp-modal-mask"
+      class="adm-modal-mask"
       @click.self="closeProbeModal"
       @keydown.esc="closeProbeModal"
     >
-      <div class="mcp-modal mcp-modal-lg" role="dialog" aria-modal="true">
-        <div class="mcp-modal-head">
+      <div class="adm-modal adm-modal-lg" role="dialog" aria-modal="true">
+        <div class="adm-modal-head">
           <div>
             <h3>{{ t('连接测试与工具清单') }}</h3>
             <p v-if="probeModal.server" class="mcp-modal-sub">
@@ -552,7 +504,7 @@
           </button>
         </div>
 
-        <div class="mcp-modal-body">
+        <div class="adm-modal-body">
           <div v-if="probeModal.loading" class="adm-empty" role="status">
             <RefreshCw :size="20" class="adm-spin" />
             <span>{{ t('正在执行 MCP 握手与 tools/list 探测…') }}</span>
@@ -593,7 +545,7 @@
           </template>
         </div>
 
-        <div class="mcp-modal-foot">
+        <div class="adm-modal-foot">
           <button
             v-if="probeModal.server"
             type="button"
@@ -614,19 +566,19 @@
     <!-- Modal: Create / Edit MCP Role -->
     <div
       v-if="roleModal.visible"
-      class="mcp-modal-mask"
+      class="adm-modal-mask"
       @click.self="closeRoleModal"
       @keydown.esc="closeRoleModal"
     >
-      <form class="mcp-modal" role="dialog" aria-modal="true" @submit.prevent="submitRoleModal">
-        <div class="mcp-modal-head">
+      <form class="adm-modal" role="dialog" aria-modal="true" @submit.prevent="submitRoleModal">
+        <div class="adm-modal-head">
           <h3>{{ t(roleModal.editingId ? '编辑 MCP 角色' : '新增 MCP 角色') }}</h3>
           <button type="button" class="adm-drawer-close" :aria-label="t('关闭')" @click="closeRoleModal">
             <X :size="17" />
           </button>
         </div>
 
-        <div class="mcp-modal-body">
+        <div class="adm-modal-body">
           <div v-if="roleModal.error" class="adm-alert error" role="alert">{{ t(roleModal.error) }}</div>
 
           <label class="adm-field">
@@ -639,7 +591,7 @@
               placeholder="research-team"
               required
             />
-            <small class="mcp-hint">{{ t('小写字母、数字、短横线或下划线，创建后不可修改') }}</small>
+            <small class="adm-hint">{{ t('小写字母、数字、短横线或下划线，创建后不可修改') }}</small>
           </label>
 
           <label class="adm-field">
@@ -664,13 +616,13 @@
             />
           </label>
 
-          <label class="mcp-check-row">
+          <label class="adm-check-row">
             <input v-model="roleModal.enabled" type="checkbox" />
             <span>{{ t('启用该角色') }}</span>
           </label>
         </div>
 
-        <div class="mcp-modal-foot">
+        <div class="adm-modal-foot">
           <button type="button" class="adm-btn adm-btn-sm" :disabled="roleModal.saving" @click="closeRoleModal">
             {{ t('取消') }}
           </button>
@@ -684,12 +636,12 @@
     <!-- Modal: Assign MCP Servers to Role -->
     <div
       v-if="roleServersModal.visible"
-      class="mcp-modal-mask"
+      class="adm-modal-mask"
       @click.self="closeRoleServersModal"
       @keydown.esc="closeRoleServersModal"
     >
-      <div class="mcp-modal" role="dialog" aria-modal="true">
-        <div class="mcp-modal-head">
+      <div class="adm-modal" role="dialog" aria-modal="true">
+        <div class="adm-modal-head">
           <div>
             <h3>{{ t('为角色分配 MCP 服务') }}</h3>
             <p v-if="roleServersModal.role" class="mcp-modal-sub">{{ roleServersModal.role.displayName }}</p>
@@ -699,7 +651,7 @@
           </button>
         </div>
 
-        <div class="mcp-modal-body">
+        <div class="adm-modal-body">
           <div v-if="roleServersModal.error" class="adm-alert error" role="alert">
             {{ t(roleServersModal.error) }}
           </div>
@@ -712,7 +664,7 @@
               <div class="mcp-checklist-copy">
                 <div class="mcp-checklist-title">
                   <strong>{{ server.displayName }}</strong>
-                  <code class="mcp-code-pill">{{ server.name }}</code>
+                  <code class="adm-badge adm-mono">{{ server.name }}</code>
                   <span v-if="!server.enabled" class="adm-badge">{{ t('已停用') }}</span>
                 </div>
                 <small>{{ server.endpoint }}</small>
@@ -721,7 +673,7 @@
           </div>
         </div>
 
-        <div class="mcp-modal-foot">
+        <div class="adm-modal-foot">
           <button
             type="button"
             class="adm-btn adm-btn-sm"
@@ -745,12 +697,12 @@
     <!-- Modal: Assign Users to Role (Server-side Paginated) -->
     <div
       v-if="roleUsersModal.visible"
-      class="mcp-modal-mask"
+      class="adm-modal-mask"
       @click.self="closeRoleUsersModal"
       @keydown.esc="closeRoleUsersModal"
     >
-      <div class="mcp-modal mcp-modal-users" role="dialog" aria-modal="true" :aria-label="t('分配用户')">
-        <div class="mcp-modal-head">
+      <div class="adm-modal mcp-modal-users" role="dialog" aria-modal="true" :aria-label="t('分配用户')">
+        <div class="adm-modal-head">
           <div>
             <h3>{{ t('分配用户') }}</h3>
             <p v-if="roleUsersModal.role" class="mcp-modal-sub">{{ roleUsersModal.role.displayName }}</p>
@@ -878,7 +830,7 @@
                 }}
               </span>
             </div>
-            <table v-else class="adm-table mcp-users-table">
+            <table v-else class="adm-table adm-table-compact mcp-users-table">
               <thead>
                 <tr>
                   <th class="mcp-col-check">
@@ -948,61 +900,9 @@
             </table>
           </div>
 
-          <div class="mcp-users-pager">
-            <span class="adm-pager-meta">
-              {{
-                roleUsersModal.addTotal > 0
-                  ? t('共 {total} 人 · 第 {page} / {totalPages} 页', {
-                      total: roleUsersModal.addTotal,
-                      page: roleUsersModal.addPage,
-                      totalPages: Math.max(1, roleUsersModal.addTotalPages),
-                    })
-                  : t('共 {total} 人', { total: 0 })
-              }}
-            </span>
-            <div class="mcp-pager-controls">
-              <select
-                :value="roleUsersModal.addPageSize"
-                class="adm-select mcp-page-size-select"
-                :aria-label="t('每页条数')"
-                :disabled="roleUsersModal.addLoading"
-                @change="changeAddPageSize(Number(($event.target as HTMLSelectElement).value))"
-              >
-                <option :value="20">{{ t('{count} 条/页', { count: 20 }) }}</option>
-                <option :value="50">{{ t('{count} 条/页', { count: 50 }) }}</option>
-                <option :value="100">{{ t('{count} 条/页', { count: 100 }) }}</option>
-              </select>
-              <button
-                type="button"
-                class="adm-btn adm-btn-sm"
-                :disabled="roleUsersModal.addPage <= 1 || roleUsersModal.addLoading"
-                @click="goAddPage(roleUsersModal.addPage - 1)"
-              >
-                {{ t('上一页') }}
-              </button>
-              <template v-for="(item, idx) in addPaginationItems" :key="`ap-${idx}-${item}`">
-                <span v-if="item === 'ellipsis'" class="mcp-pager-ellipsis">…</span>
-                <button
-                  v-else
-                  type="button"
-                  class="adm-btn adm-btn-sm mcp-page-num"
-                  :class="{ 'adm-btn-primary': item === roleUsersModal.addPage }"
-                  :disabled="roleUsersModal.addLoading"
-                  @click="goAddPage(item)"
-                >
-                  {{ item }}
-                </button>
-              </template>
-              <button
-                type="button"
-                class="adm-btn adm-btn-sm"
-                :disabled="roleUsersModal.addPage >= roleUsersModal.addTotalPages || roleUsersModal.addLoading"
-                @click="goAddPage(roleUsersModal.addPage + 1)"
-              >
-                {{ t('下一页') }}
-              </button>
-            </div>
-          </div>
+          <AdminPager users :page="roleUsersModal.addPage" :total="roleUsersModal.addTotal"
+            :total-pages="roleUsersModal.addTotalPages" :page-size="roleUsersModal.addPageSize"
+            :busy="roleUsersModal.addLoading" @page="goAddPage" @size="changeAddPageSize" />
         </template>
 
         <!-- Tab 2: Assigned Members -->
@@ -1065,7 +965,7 @@
                 {{ roleUsersModal.membersQuery.trim() ? t('未找到匹配的成员') : t('该角色暂无已加入成员') }}
               </span>
             </div>
-            <table v-else class="adm-table mcp-users-table">
+            <table v-else class="adm-table adm-table-compact mcp-users-table">
               <thead>
                 <tr>
                   <th class="mcp-col-check">
@@ -1127,61 +1027,9 @@
             </table>
           </div>
 
-          <div class="mcp-users-pager">
-            <span class="adm-pager-meta">
-              {{
-                roleUsersModal.membersTotal > 0
-                  ? t('共 {total} 人 · 第 {page} / {totalPages} 页', {
-                      total: roleUsersModal.membersTotal,
-                      page: roleUsersModal.membersPage,
-                      totalPages: Math.max(1, roleUsersModal.membersTotalPages),
-                    })
-                  : t('共 {total} 人', { total: 0 })
-              }}
-            </span>
-            <div class="mcp-pager-controls">
-              <select
-                :value="roleUsersModal.membersPageSize"
-                class="adm-select mcp-page-size-select"
-                :aria-label="t('每页条数')"
-                :disabled="roleUsersModal.membersLoading"
-                @change="changeMembersPageSize(Number(($event.target as HTMLSelectElement).value))"
-              >
-                <option :value="20">{{ t('{count} 条/页', { count: 20 }) }}</option>
-                <option :value="50">{{ t('{count} 条/页', { count: 50 }) }}</option>
-                <option :value="100">{{ t('{count} 条/页', { count: 100 }) }}</option>
-              </select>
-              <button
-                type="button"
-                class="adm-btn adm-btn-sm"
-                :disabled="roleUsersModal.membersPage <= 1 || roleUsersModal.membersLoading"
-                @click="goMembersPage(roleUsersModal.membersPage - 1)"
-              >
-                {{ t('上一页') }}
-              </button>
-              <template v-for="(item, idx) in membersPaginationItems" :key="`mp-${idx}-${item}`">
-                <span v-if="item === 'ellipsis'" class="mcp-pager-ellipsis">…</span>
-                <button
-                  v-else
-                  type="button"
-                  class="adm-btn adm-btn-sm mcp-page-num"
-                  :class="{ 'adm-btn-primary': item === roleUsersModal.membersPage }"
-                  :disabled="roleUsersModal.membersLoading"
-                  @click="goMembersPage(item)"
-                >
-                  {{ item }}
-                </button>
-              </template>
-              <button
-                type="button"
-                class="adm-btn adm-btn-sm"
-                :disabled="roleUsersModal.membersPage >= roleUsersModal.membersTotalPages || roleUsersModal.membersLoading"
-                @click="goMembersPage(roleUsersModal.membersPage + 1)"
-              >
-                {{ t('下一页') }}
-              </button>
-            </div>
-          </div>
+          <AdminPager users :page="roleUsersModal.membersPage" :total="roleUsersModal.membersTotal"
+            :total-pages="roleUsersModal.membersTotalPages" :page-size="roleUsersModal.membersPageSize"
+            :busy="roleUsersModal.membersLoading" @page="goMembersPage" @size="changeMembersPageSize" />
         </template>
       </div>
     </div>
@@ -1206,10 +1054,12 @@ import {
   X,
 } from 'lucide-vue-next'
 import { t } from '../lib/i18n'
+import AdminPopover from '../components/AdminPopover.vue'
+import AdminSwitch from '../components/AdminSwitch.vue'
+import AdminPager from '../components/AdminPager.vue'
 import {
   batchAddMcpRoleMembers,
   batchRemoveMcpRoleMembers,
-  buildPaginationItems,
   buildSecretMapPayload,
   createMcpRole,
   createMcpServer,
@@ -1250,6 +1100,8 @@ const servers = ref<McpServerAdmin[]>([])
 const roles = ref<McpRoleAdmin[]>([])
 const loading = ref(false)
 const busy = ref(false)
+const switchingId = ref('')
+const failedId = ref('')
 const error = ref('')
 const notice = ref('')
 
@@ -1414,14 +1266,6 @@ const membersPageSelection = computed(() =>
   getPageSelectionState(roleUsersModal.value.selectedMemberKeys, membersPageKeys.value),
 )
 
-const addPaginationItems = computed(() =>
-  buildPaginationItems(roleUsersModal.value.addPage, roleUsersModal.value.addTotalPages),
-)
-
-const membersPaginationItems = computed(() =>
-  buildPaginationItems(roleUsersModal.value.membersPage, roleUsersModal.value.membersTotalPages),
-)
-
 function authModeLabel(mode: McpAuthMode): string {
   if (mode === 'fixed') return '固定密钥'
   if (mode === 'hub-token') return '自动带员工登录 Token'
@@ -1434,9 +1278,14 @@ function authModeBadgeClass(mode: McpAuthMode): string {
   return ''
 }
 
+function clearError() {
+  failedId.value = ''
+  error.value = ''
+}
+
 async function loadAll() {
   loading.value = true
-  error.value = ''
+  clearError()
   try {
     const [s, srv, rl] = await Promise.all([fetchMcpSettings(), fetchMcpServers(), fetchMcpRoles()])
     settings.value = s
@@ -1568,7 +1417,7 @@ async function submitServerModal() {
     enabled: serverModal.value.enabled,
   }
   serverModal.value.saving = true
-  error.value = ''
+  clearError()
   notice.value = ''
   try {
     if (isEdit && serverModal.value.editingId) {
@@ -1589,10 +1438,11 @@ async function submitServerModal() {
 
 async function handleToggleServerEnabled(server: McpServerAdmin, enabled: boolean) {
   busy.value = true
-  error.value = ''
+  clearError()
   notice.value = ''
   try {
-    await updateMcpServer(server.id, {
+    switchingId.value = server.id
+    const updated = await updateMcpServer(server.id, {
       name: server.name,
       displayName: server.displayName,
       description: server.description,
@@ -1603,10 +1453,13 @@ async function handleToggleServerEnabled(server: McpServerAdmin, enabled: boolea
       timeoutSeconds: server.timeoutSeconds,
       enabled,
     })
+    server.enabled = updated.enabled
     await loadAll()
   } catch (err) {
+    failedId.value = server.id
     error.value = err instanceof Error ? err.message : '更新 MCP 服务状态失败，请重试。'
   } finally {
+    switchingId.value = ''
     busy.value = false
   }
 }
@@ -1616,7 +1469,7 @@ async function handleDeleteServer(server: McpServerAdmin) {
     return
   }
   busy.value = true
-  error.value = ''
+  clearError()
   notice.value = ''
   try {
     await deleteMcpServer(server.id)
@@ -1709,7 +1562,7 @@ async function submitRoleModal() {
     return
   }
   roleModal.value.saving = true
-  error.value = ''
+  clearError()
   notice.value = ''
   try {
     const payload = {
@@ -1739,7 +1592,7 @@ async function handleDeleteRole(role: McpRoleAdmin) {
     return
   }
   busy.value = true
-  error.value = ''
+  clearError()
   notice.value = ''
   try {
     await deleteMcpRole(role.id)
@@ -2192,26 +2045,14 @@ onBeforeUnmount(() => {
   margin-top: 8px;
 }
 
-.mcp-row-disabled td {
-  opacity: 0.65;
+.mcp-name-cell {
+  min-width: 155px;
+  max-width: 260px;
 }
-
-.mcp-code-pill {
-  display: inline-block;
-  white-space: nowrap;
-  font-family: var(--font-mono);
-  font-size: 12px;
-  padding: 2px 7px;
-  border-radius: 6px;
-  background: var(--adm-surface-subtle);
-  color: var(--adm-ink-2);
+.mcp-endpoint-cell {
+  min-width: 175px;
+  max-width: 300px;
 }
-
-.mcp-cell-title {
-  font-weight: 620;
-  color: var(--adm-ink);
-}
-
 .mcp-cell-sub {
   margin-top: 2px;
   font-size: 12px;
@@ -2221,12 +2062,13 @@ onBeforeUnmount(() => {
 .mcp-role-desc-cell {
   min-width: 140px;
   max-width: 240px;
+  overflow-wrap: anywhere;
   line-height: 1.5;
 }
 
 .mcp-endpoint-text {
-  display: inline-block;
-  max-width: 220px;
+  display: block;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2242,6 +2084,12 @@ onBeforeUnmount(() => {
   margin-top: 4px;
 }
 
+.mcp-key-chips > span {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .mcp-mini-chip {
   font-family: var(--font-mono);
   font-size: 11px;
@@ -2251,105 +2099,14 @@ onBeforeUnmount(() => {
   color: var(--adm-ink-3);
 }
 
-.mcp-inline-switch {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12.5px;
-  color: var(--adm-ink-2);
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.mcp-row-actions {
-  display: flex;
-  flex-wrap: nowrap;
-  align-items: center;
-  gap: 6px;
-  white-space: nowrap;
-}
-
-.mcp-role-actions {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, auto));
-  gap: 6px;
-  width: max-content;
-}
-
-.mcp-modal-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 1000;
-  background: rgba(15, 23, 42, 0.46);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-}
-
-.mcp-modal {
-  width: 100%;
-  max-width: 580px;
-  max-height: 90vh;
-  display: flex;
-  flex-direction: column;
-  background: var(--adm-surface);
-  border: 1px solid var(--adm-border);
-  border-radius: 14px;
-  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.22);
-  overflow: hidden;
-}
-
-.mcp-modal-lg {
-  max-width: 720px;
-}
-
 .mcp-modal-users {
   max-width: 840px;
   height: min(88vh, 780px);
 }
 
-.mcp-modal-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 16px 20px;
-  border-bottom: 1px solid var(--adm-border-subtle);
-}
-
-.mcp-modal-head h3 {
-  margin: 0;
-  font-size: 15.5px;
-  font-weight: 680;
-}
-
 .mcp-modal-sub {
   margin: 3px 0 0;
   font-size: 12.5px;
-  color: var(--adm-ink-3);
-}
-
-.mcp-modal-body {
-  padding: 18px 20px;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.mcp-modal-foot {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  padding: 14px 20px;
-  border-top: 1px solid var(--adm-border-subtle);
-  background: #fcfdff;
-}
-
-.mcp-hint {
-  font-size: 11.5px;
   color: var(--adm-ink-3);
 }
 
@@ -2401,15 +2158,6 @@ onBeforeUnmount(() => {
 
 .mcp-binding-row {
   grid-template-columns: 110px minmax(0, 1fr) 130px auto;
-}
-
-.mcp-check-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  color: var(--adm-ink);
-  cursor: pointer;
 }
 
 .mcp-probe-meta {
@@ -2504,7 +2252,7 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px;
-  padding: 12px 20px;
+  padding: 12px var(--adm-gutter);
   border-bottom: 1px solid var(--adm-border-subtle);
   background: #fcfdff;
 }
@@ -2528,7 +2276,7 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px;
-  padding: 12px 20px;
+  padding: 12px var(--adm-gutter);
   border-bottom: 1px solid var(--adm-border-subtle);
 }
 
@@ -2605,20 +2353,10 @@ onBeforeUnmount(() => {
   font-size: 13px;
 }
 
-.mcp-users-table {
-  font-size: 13px;
-}
-
 .mcp-users-table thead th {
   position: sticky;
   top: 0;
   z-index: 1;
-  padding: 10px 14px;
-  background: #f8fafc;
-}
-
-.mcp-users-table tbody td {
-  padding: 8px 14px;
 }
 
 .mcp-col-check {
@@ -2690,52 +2428,6 @@ onBeforeUnmount(() => {
 .mcp-status-muted {
   font-size: 12.5px;
   color: var(--adm-ink-3);
-}
-
-.mcp-users-pager {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding: 11px 20px;
-  border-top: 1px solid var(--adm-border-subtle);
-  background: #fcfdff;
-}
-
-.mcp-pager-controls {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.mcp-page-size-select {
-  height: 32px;
-  padding: 0 8px;
-  font-size: 12.5px;
-}
-
-.mcp-page-num {
-  min-width: 32px;
-  padding: 0 8px;
-  font-variant-numeric: tabular-nums;
-}
-
-.mcp-pager-ellipsis {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 24px;
-  color: var(--adm-ink-3);
-  font-size: 12.5px;
-  user-select: none;
-}
-
-@media (max-width: 1120px) {
-  .mcp-row-actions {
-    flex-wrap: wrap;
-  }
 }
 
 @media (max-width: 720px) {

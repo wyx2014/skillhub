@@ -2,22 +2,21 @@
   <div class="home-page">
     <section class="discovery-hero">
       <h1>
-        {{ t('让 AI 多一项技能，') }}<br class="mobile-break" /><span class="hero-title-accent"
-          >{{ t('让工作多一种可能') }}<svg viewBox="0 0 440 15" aria-hidden="true">
+        {{ t('发现适合你的') }} <span class="hero-title-accent"
+          >{{ t('AI 技能') }}<svg viewBox="0 0 440 15" aria-hidden="true">
             <path d="M3 11 Q220 -3 437 8" /></svg></span
-        ><span class="hero-spark">✳</span>
+        ><span class="hero-spark" aria-hidden="true">✳</span>
       </h1>
-      <p class="hero-description">{{ t('发现、分享与复用优质 Skills，让专业能力成为你的日常生产力。') }}</p>
       <form class="hero-search" @submit.prevent="browse">
         <Search :size="21" />
         <input
           v-model="searchQuery"
           type="search"
-          :placeholder="t('搜索技能、创作者，或你想完成的事…')"
+          :placeholder="t('搜索技能、创作者或关键词')"
           :aria-label="t('搜索技能')"
         />
         <kbd v-if="!searchQuery" aria-hidden="true">{{ shortcutLabel }}</kbd>
-        <button type="submit" class="button button-dark">{{ t('发现技能') }} <ArrowRight :size="16" /></button>
+        <button type="submit" class="button button-purple">{{ t('搜索技能') }} <ArrowRight :size="16" /></button>
       </form>
       <div v-if="suggestions.length" class="search-suggestions">
         <span>{{ t('试试搜索') }}</span
@@ -29,31 +28,23 @@
           {{ word }} <ArrowUpRight :size="11" />
         </button>
       </div>
-      <div class="hero-footnote">
-        <ShieldCheck :size="14" /> {{ t('审核后公开') }} <span>·</span><GitBranch :size="14" /> {{ t('每个版本，清晰可溯') }}
-        <span>·</span><PackageOpen :size="14" /> {{ t('下载即用') }}
-      </div>
     </section>
 
-    <section id="skill-library" class="skill-library page-container">
-      <div class="section-heading">
-        <h2>{{ t('发现值得一试的') }} Skills</h2>
-      </div>
+    <section id="skill-library" class="skill-library page-container" :aria-label="t('技能广场')">
       <div class="library-toolbar">
-        <div class="sort-tabs" role="tablist" :aria-label="t('技能排序')">
+        <div class="sort-tabs" role="group" :aria-label="t('技能排序')">
           <button
             v-for="tab in sortTabs"
             :key="tab.id"
-            role="tab"
-            :aria-selected="sort === tab.id"
+            :aria-pressed="sort === tab.id"
             :class="{ active: sort === tab.id }"
             @click="sort = tab.id"
           >
-            <component :is="tab.icon" :size="15" />{{ t(tab.label) }}
+            <component :is="tab.icon" :size="17" />{{ t(tab.label) }}
           </button>
         </div>
         <div class="library-tools">
-          <span>{{ t('{count} 个结果', { count: filteredSkills.length }) }}</span>
+          <span role="status">{{ loading && !skills.length ? t('正在加载技能') : t('{count} 个结果', { count: filteredSkills.length }) }}</span>
           <div class="view-switch">
             <button
               :class="{ active: view === 'grid' }"
@@ -73,7 +64,7 @@
           </div>
         </div>
       </div>
-      <div v-if="filterChips.some((chip) => chip.count < skills.length)" class="category-filters" :aria-label="t('技能分类')">
+      <div v-if="filterChips.length > 1" class="category-filters" role="group" :aria-label="t('技能分类')">
         <button
           v-for="chip in filterChips"
           :key="chip.id"
@@ -84,7 +75,7 @@
           {{ t(chip.label) }}<span>{{ chip.count }}</span>
         </button>
       </div>
-      <div v-if="searchQuery" class="search-context">
+      <div v-if="searchQuery.trim()" class="search-context">
         {{ t('搜索「{query}」', { query: searchQuery }) }}<button @click="searchQuery = ''"><X :size="13" /> {{ t('清除') }}</button>
       </div>
       <div v-if="loading && !skills.length" class="skills-grid" :aria-label="t('正在加载技能')" aria-busy="true">
@@ -107,7 +98,10 @@
         <p>
           {{ skills.length ? t('换个关键词，或试试其他分类。') : t('分享你的专业能力，成为这里的第一位创作者。') }}
         </p>
-        <button v-if="skills.length" class="button button-outline" @click="resetFilters">{{ t('查看全部技能') }}</button
+        <button v-if="category !== 'all' && matchingSkills.length" class="button button-outline" @click="category = 'all'">
+          {{ t('在全部分类中查看匹配结果') }}
+        </button>
+        <button v-else-if="skills.length" class="button button-outline" @click="resetFilters">{{ t('查看全部技能') }}</button
         ><router-link v-else to="/skills/publish" class="button button-dark"
           ><Plus :size="15" /> {{ t('发布第一个 Skill') }}</router-link
         >
@@ -120,9 +114,9 @@
           class="skill-card"
         >
           <div class="skill-card-top">
-            <span :class="['skill-icon', `tone-${item.skill.categories?.[0] || 'general'}`]"
-              ><component :is="categoryIcon(item.skill.categories?.[0])" :size="23" /></span
-            ><span v-if="item.skill.approvalStatus === 'pending'" class="status-badge pending">{{ t('审核中') }}</span
+            <SkillIcon :category="item.skill.categories?.[0]" :size="22" />
+            <h3 :title="item.skill.displayName">{{ item.skill.displayName }}</h3>
+            <span v-if="item.skill.approvalStatus === 'pending'" class="status-badge pending">{{ t('审核中') }}</span
             ><span v-else-if="item.skill.approvalStatus === 'rejected'" class="status-badge rejected"
               >{{ t('已拒绝') }}</span
             ><span v-else-if="item.skill.categories?.[0] !== 'general'" class="card-category">{{
@@ -130,23 +124,18 @@
             }}</span
             ><ArrowUpRight :size="17" class="card-arrow" />
           </div>
-          <div class="skill-card-content">
-            <h3>{{ item.skill.displayName }}</h3>
-            <span v-if="slugify(item.skill.displayName) !== item.skill.slug" class="skill-slug">{{ item.skill.slug }}</span>
-            <p>{{ cleanSummary(item.skill.summary || item.skill.description) }}</p>
-          </div>
+          <p class="skill-card-summary">{{ cleanSummary(item.skill.summary || item.skill.description) }}</p>
           <div class="skill-card-meta">
-            <span class="card-owner"
+            <span class="card-owner" :title="item.ownerHandle"
               ><span class="tiny-avatar">{{ (item.ownerHandle || '?').slice(0, 1).toUpperCase() }}</span
-              >{{ item.ownerHandle }}</span
+              ><span>{{ item.ownerHandle }}</span></span
             ><span v-if="item.latestVersion?.version || item.skill.version" class="version-badge"
               >v{{ item.latestVersion?.version || item.skill.version }}</span
             ><span v-else class="muted">{{ t('尚未发布') }}</span>
-          </div>
-          <div class="skill-card-footer">
-            <span v-if="item.skill.downloadCount"
-              ><Download :size="13" /> {{ formatCount(item.skill.downloadCount) }}</span
-            ><span>{{ t('{date} 更新', { date: formatDate(item.skill.updatedAt) }) }}</span>
+            <span class="card-downloads" :title="t('下载')">
+              <Download :size="13" /> {{ formatCount(item.skill.downloadCount) }}
+            </span>
+            <span class="card-date">{{ t('{date} 更新', { date: formatDate(item.skill.updatedAt) }) }}</span>
           </div>
         </router-link>
       </div>
@@ -167,13 +156,11 @@ import { t } from '../lib/i18n'
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { currentUser } from '../lib/auth'
+import SkillIcon from '../components/SkillIcon.vue'
 import {
   Search,
   ArrowRight,
   ArrowUpRight,
-  ShieldCheck,
-  GitBranch,
-  PackageOpen,
   Flame,
   Clock3,
   LayoutGrid,
@@ -184,12 +171,6 @@ import {
   RefreshCw,
   PackageSearch,
   Plus,
-  Code2,
-  PenTool,
-  Palette,
-  ChartNoAxesCombined,
-  Zap,
-  Blocks,
 } from 'lucide-vue-next'
 import {
   api,
@@ -201,7 +182,6 @@ import {
   skillLibrary as skills,
   type SkillItem,
 } from '../lib/api'
-import { slugify } from '../lib/skill-file'
 const route = useRoute(),
   router = useRouter()
 const queryValue = (key: string, fallback: string) =>
@@ -214,12 +194,8 @@ const loading = ref(true),
   view = ref(queryValue('view', 'grid'))
 const sortTabs = [
   { id: 'popular', label: '热门推荐', icon: Flame },
-  { id: 'new', label: '最新发布', icon: Clock3 },
+  { id: 'new', label: '最近更新', icon: Clock3 },
 ]
-const categoryIcon = (id?: string) =>
-  ({ coding: Code2, writing: PenTool, ui: Palette, productivity: Zap, data: ChartNoAxesCombined })[
-    id || ''
-  ] || Blocks
 const shortcutLabel = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'
 const isMine = (item: SkillItem) => item.ownerHandle === currentUser.value?.username
 const inCategory = (item: SkillItem, id: string) =>
@@ -238,15 +214,20 @@ const matchesQuery = ({ skill, ownerHandle }: SkillItem, query: string) =>
   ].some((text) => text?.toLowerCase().includes(query))
 // Only offer choices that lead somewhere.
 const suggestions = computed(() =>
-  ['编程', '写作', '设计', '数据分析']
+  ['会议纪要', 'Excel', '代码审查', '产品文档', '编程', '写作', '设计', '数据分析']
     .map((word) => t(word))
-    .filter((word) => skills.value.some((item) => matchesQuery(item, word.toLowerCase()))),
+    .filter((word) => skills.value.some((item) => matchesQuery(item, word.toLowerCase())))
+    .slice(0, 4),
 )
+const matchingSkills = computed(() => {
+  const query = searchQuery.value.trim().toLowerCase()
+  return query ? skills.value.filter((item) => matchesQuery(item, query)) : skills.value
+})
 const filterChips = computed(() => {
   const chips = [
     ...categories,
     ...(currentUser.value ? [{ id: 'mine', label: '我的技能' }] : []),
-  ].map((chip) => ({ ...chip, count: skills.value.filter((item) => inCategory(item, chip.id)).length }))
+  ].map((chip) => ({ ...chip, count: matchingSkills.value.filter((item) => inCategory(item, chip.id)).length }))
   return chips.filter((chip) => chip.id === 'all' || chip.count || chip.id === category.value)
 })
 async function fetchSkills() {
@@ -255,16 +236,15 @@ async function fetchSkills() {
   try {
     const data = await api<{ page: SkillItem[] }>('query', 'skills:listPublicPageV4')
     skills.value = data.page || []
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : '请检查网络后重试'
+  } catch {
+    error.value = '请检查网络后重试'
   } finally {
     loading.value = false
   }
 }
 const filteredSkills = computed(() => {
-  const query = searchQuery.value.trim().toLowerCase()
-  return skills.value
-    .filter((item) => inCategory(item, category.value) && (!query || matchesQuery(item, query)))
+  return matchingSkills.value
+    .filter((item) => inCategory(item, category.value))
     .sort((a, b) => {
       if (sort.value === 'popular')
         return (
@@ -277,6 +257,7 @@ const filteredSkills = computed(() => {
     })
 })
 function suggestSearch(word: string) {
+  category.value = 'all'
   searchQuery.value = word
   browse()
 }

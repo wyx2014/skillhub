@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { AlertTriangle, Check, Copy, Download, Image as ImageIcon, Inbox, RefreshCw, Search, X, ZoomIn } from 'lucide-vue-next'
+import AdminFilterActions from '../../components/AdminFilterActions.vue'
+import AdminPager from '../../components/AdminPager.vue'
+import AdminPopover from '../../components/AdminPopover.vue'
 import { apiUrl } from '../../lib/api-url'
 import { logout, token } from '../../lib/auth'
 import { locale, t } from '../../lib/i18n'
@@ -203,7 +206,7 @@ onBeforeUnmount(() => { listRequest?.abort(); detailRequest?.abort(); revokeImag
     </header>
 
     <div class="adm-card">
-      <form class="adm-toolbar feedback-toolbar" @submit.prevent="filter">
+      <form class="adm-toolbar" @submit.prevent="filter">
         <label class="adm-search">
           <Search :size="15" />
           <input v-model="search" type="search" maxlength="200" :placeholder="t('搜索描述、提交人或工单 ID')" :aria-label="t('搜索描述、提交人或工单 ID')" />
@@ -220,15 +223,12 @@ onBeforeUnmount(() => { listRequest?.abort(); detailRequest?.abort(); revokeImag
             <option value="linux">Linux</option>
           </select>
           <input v-model="versionFilter" type="text" class="adm-input feedback-version-input" maxlength="64" :placeholder="t('版本筛选，如 0.2.3')" :aria-label="t('版本筛选，如 0.2.3')" />
-          <label class="feedback-toggle-chip" :class="{ active: hasLogsOnly }">
-            <input v-model="hasLogsOnly" type="checkbox" @change="filter" /><span>{{ t('仅看含日志') }}</span>
-          </label>
-          <label class="feedback-toggle-chip danger" :class="{ active: hasErrorsOnly }">
-            <input v-model="hasErrorsOnly" type="checkbox" @change="filter" /><span>{{ t('仅看含报错') }}</span>
-          </label>
+          <AdminPopover filters :count="Number(hasLogsOnly) + Number(hasErrorsOnly)">
+            <label><input v-model="hasLogsOnly" type="checkbox" @change="filter" />{{ t('仅看含日志') }}</label>
+            <label><input v-model="hasErrorsOnly" type="checkbox" @change="filter" />{{ t('仅看含报错') }}</label>
+          </AdminPopover>
         </template>
-        <button class="adm-btn adm-btn-primary" type="submit">{{ t('搜索') }}</button>
-        <button v-if="hasActiveFilters" class="adm-btn adm-btn-ghost" type="button" @click="resetListFilters">{{ t('清空筛选') }}</button>
+        <AdminFilterActions :active="!!(hasActiveFilters || search || versionFilter)" @reset="resetListFilters" />
       </form>
 
       <div v-if="loadError" class="adm-card-body">
@@ -251,7 +251,7 @@ onBeforeUnmount(() => { listRequest?.abort(); detailRequest?.abort(); revokeImag
               <th>{{ t('提交人') }}</th>
               <th>{{ t('提交时间') }}</th>
               <th>{{ t('处理状态') }}</th>
-              <th>{{ t('操作') }}</th>
+              <th class="adm-action-cell">{{ t('操作') }}</th>
             </tr>
           </thead>
           <tbody>
@@ -288,7 +288,7 @@ onBeforeUnmount(() => { listRequest?.abort(); detailRequest?.abort(); revokeImag
               <td class="feedback-nowrap">
                 <span class="adm-badge" :class="statusBadgeClass(row.status)"><span class="adm-dot" aria-hidden="true" />{{ t(statuses[row.status]) }}</span>
               </td>
-              <td class="feedback-nowrap"><button class="adm-link-btn" type="button" @click="openEntry(row.id)">{{ t('查看详情') }}</button></td>
+              <td class="adm-action-cell"><button class="adm-link-btn" type="button" @click="openEntry(row.id)">{{ t('查看详情') }}</button></td>
             </tr>
             <tr v-if="!rows.length">
               <td :colspan="isIssueView ? 9 : 7">
@@ -299,11 +299,8 @@ onBeforeUnmount(() => { listRequest?.abort(); detailRequest?.abort(); revokeImag
         </table>
       </div>
 
-      <div v-if="total > 20" class="adm-pager">
-        <span class="adm-pager-meta">{{ page }} / {{ totalPages }} · {{ t('总计') }} {{ total }}</span>
-        <button class="adm-btn adm-btn-sm" type="button" :disabled="page <= 1 || busy" @click="page -= 1; load()">{{ t('上一页') }}</button>
-        <button class="adm-btn adm-btn-sm" type="button" :disabled="page >= totalPages || busy" @click="page += 1; load()">{{ t('下一页') }}</button>
-      </div>
+      <AdminPager v-if="totalPages > 1" :page="page" :total="total" :total-pages="totalPages"
+        :busy="busy" @page="page = $event; load()" />
     </div>
 
     <dialog ref="dialog" class="adm-drawer feedback-drawer" :aria-label="heading" @cancel.prevent="handleDialogCancel" @click.self="closeEntry">
@@ -462,11 +459,7 @@ onBeforeUnmount(() => { listRequest?.abort(); detailRequest?.abort(); revokeImag
 </template>
 
 <style scoped>
-.feedback-toolbar { gap: 8px; }
-.feedback-version-input { width: 150px; }
-.feedback-toggle-chip { display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 11px; border-radius: var(--adm-radius-sm); border: 1px solid var(--adm-border); background: var(--adm-surface); color: var(--adm-ink-2); font-size: 12.5px; cursor: pointer; user-select: none; }
-.feedback-toggle-chip.active { border-color: var(--adm-primary-border); background: var(--adm-primary-soft); color: var(--adm-primary-hover); }
-.feedback-toggle-chip.danger.active { border-color: var(--adm-danger-border); background: var(--adm-danger-bg); color: var(--adm-danger-fg); }
+.feedback-version-input { width: 148px; }
 .feedback-id-chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--adm-border); background: var(--adm-canvas); color: var(--adm-ink-2); cursor: pointer; }
 .feedback-id-chip:hover { border-color: var(--adm-primary-border); color: var(--adm-primary); }
 .feedback-summary { min-width: 200px; max-width: 360px; overflow-wrap: anywhere; line-height: 1.5; }
