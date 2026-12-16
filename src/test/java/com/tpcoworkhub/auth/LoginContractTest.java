@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tpcoworkhub.controller.UsersController;
 import com.tpcoworkhub.entity.Users;
 import com.tpcoworkhub.service.UsersService;
+import org.hamcrest.Matchers;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -18,7 +19,12 @@ import org.springframework.web.bind.annotation.RestController;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneId;
 import java.util.Base64;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -31,8 +37,42 @@ class LoginContractTest {
     private TokenService tokens;
     private UsersService users;
     private UsersController controller;
+    private DesktopHandoffCodeService handoffCodes;
+    private MutableClock handoffClock;
     private MockMvc mvc;
     private Users user;
+
+    private static final class MutableClock extends Clock {
+        private final AtomicLong millis;
+
+        private MutableClock(long initialMillis) {
+            this.millis = new AtomicLong(initialMillis);
+        }
+
+        void advanceMillis(long delta) {
+            millis.addAndGet(delta);
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneId.of("UTC");
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return Instant.ofEpochMilli(millis.get());
+        }
+
+        @Override
+        public long millis() {
+            return millis.get();
+        }
+    }
 
     @RestController
     static class ProtectedController {
@@ -56,13 +96,17 @@ class LoginContractTest {
         user.setId("user-id"); user.setUsername("admin"); user.setPasswordHash("private-password"); user.setRole("admin");
         when(users.login("admin", "private-password")).thenReturn(user);
         when(users.getById("user-id")).thenReturn(user);
+        handoffClock = new MutableClock(1_700_000_000_000L);
+        handoffCodes = new DesktopHandoffCodeService(30_000L, 10_000, handoffClock, new SecureRandom());
         controller = new UsersController();
         ReflectionTestUtils.setField(controller, "usersService", users);
         ReflectionTestUtils.setField(controller, "tokenService", tokens);
+        ReflectionTestUtils.setField(controller, "desktopHandoffCodeService", handoffCodes);
         AuthInterceptor interceptor = new AuthInterceptor();
         ReflectionTestUtils.setField(interceptor, "tokenService", tokens);
         mvc = MockMvcBuilders.standaloneSetup(controller, new ProtectedController())
-                .addMappedInterceptors(new String[]{"/protected"}, interceptor).build();
+                .addMappedInterceptors(new String[]{"/protected", "/tpcoworkapi/users/desktop-handoff-code"}, interceptor)
+                .build();
     }
 
     private JsonNode login() throws Exception {
@@ -129,7 +173,7 @@ class LoginContractTest {
                 .andExpect(jsonPath("$.data.userInfo.role").value("user"))
                 .andExpect(jsonPath("$.data.accessToken").isNotEmpty())
                 .andExpect(jsonPath("$.data.refreshToken").isNotEmpty())
-                .andExpect(jsonPath("$.data.jti").value(org.hamcrest.Matchers.not(data.get("jti").asText())));
+                .andExpect(jsonPath("$.data.jti").value(Matchers.not(data.get("jti").asText())));
     }
 
     @Test
@@ -225,39 +269,146 @@ class LoginContractTest {
     }
 
     @Test
-    void returnsPublicDesktopAuthConfigWithNoStoreAndSanitizesValues() throws Exception {
+    void removedLegacyDesktopAuthConfigEndpointReturnsNotFound() throws Exception {
         mvc.perform(get("/tpcoworkapi/users/desktop-auth-config"))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void desktopHandoffCodeRequiresValidAuthenticatedUserAndRejectsRefreshOrDeletedUser() throws Exception {
+        JsonNode session = login();
+        String accessToken = session.get("accessToken").asText();
+        String refreshToken = session.get("refreshToken").asText();
+
+        mvc.perform(post("/tpcoworkapi/users/desktop-handoff-code"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
+                .andExpect(jsonPath("$.code").value(401));
+
+        mvc.perform(post("/tpcoworkapi/users/desktop-handoff-code")
+                        .header("Authorization", "Bearer invalid-token"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
+                .andExpect(jsonPath("$.code").value(401));
+
+        mvc.perform(post("/tpcoworkapi/users/desktop-handoff-code")
+                        .header("Authorization", "Bearer " + refreshToken))
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
+                .andExpect(jsonPath("$.code").value(401));
+
+        when(users.getById("user-id")).thenReturn(null);
+        mvc.perform(post("/tpcoworkapi/users/desktop-handoff-code")
+                        .header("Authorization", "Bearer " + accessToken))
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
+                .andExpect(jsonPath("$.code").value(401));
+    }
+
+    @Test
+    void desktopHandoffCodeIssuesAndExchangesOriginalAccessTokenOnceWithNoStore() throws Exception {
+        JsonNode session = login();
+        String accessToken = session.get("accessToken").asText();
+
+        MvcResult issueResult = mvc.perform(post("/tpcoworkapi/users/desktop-handoff-code")
+                        .header("Authorization", "Bearer " + accessToken))
                 .andExpect(status().isOk())
-                .andExpect(header().string("Cache-Control", org.hamcrest.Matchers.containsString("no-store")))
+                .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
                 .andExpect(jsonPath("$.code").value(200))
-                .andExpect(jsonPath("$.data.desktopSsoUrl").value(""));
+                .andExpect(jsonPath("$.data.expiresIn").value(30))
+                .andReturn();
 
-        ReflectionTestUtils.setField(controller, "desktopSsoUrl", "  https://login.test.cntaiping.com/portal?app=cowork  ");
-        mvc.perform(get("/tpcoworkapi/users/desktop-auth-config"))
+        JsonNode issueBody = mapper.readTree(issueResult.getResponse().getContentAsString());
+        String code = issueBody.at("/data/code").asText();
+        assertEquals(43, code.length());
+        assertTrue(DesktopHandoffCodeService.isValidCodeFormat(code));
+
+        // Desktop Host calls exchange WITHOUT Authorization header.
+        mvc.perform(post("/tpcoworkapi/users/desktop-handoff-exchange")
+                        .contentType("application/json")
+                        .content(mapper.createObjectNode().put("code", code).toString()))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.desktopSsoUrl").value("https://login.test.cntaiping.com/portal?app=cowork"));
+                .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.accessToken").value(accessToken));
 
-        ReflectionTestUtils.setField(controller, "desktopSsoUrl", "http://127.0.0.1:8088/sso");
-        mvc.perform(get("/tpcoworkapi/users/desktop-auth-config"))
+        // Replay of the same code must fail with 401.
+        mvc.perform(post("/tpcoworkapi/users/desktop-handoff-exchange")
+                        .contentType("application/json")
+                        .content(mapper.createObjectNode().put("code", code).toString()))
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
+                .andExpect(jsonPath("$.code").value(401))
+                .andExpect(jsonPath("$.message").value("授权码无效或已过期"))
+                .andExpect(jsonPath("$.data").isEmpty());
+    }
+
+    @Test
+    void desktopHandoffExchangeRejectsExpiredUnknownAndMalformedCodes() throws Exception {
+        JsonNode session = login();
+        String accessToken = session.get("accessToken").asText();
+
+        MvcResult issueResult = mvc.perform(post("/tpcoworkapi/users/desktop-handoff-code")
+                        .header("Authorization", "Bearer " + accessToken))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.desktopSsoUrl").value("http://127.0.0.1:8088/sso"));
+                .andReturn();
+        String expiredCode = mapper.readTree(issueResult.getResponse().getContentAsString()).at("/data/code").asText();
 
-        ReflectionTestUtils.setField(controller, "desktopSsoUrl", "OFF");
-        mvc.perform(get("/tpcoworkapi/users/desktop-auth-config"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.desktopSsoUrl").value("off"));
+        handoffClock.advanceMillis(30_000L);
+        mvc.perform(post("/tpcoworkapi/users/desktop-handoff-exchange")
+                        .contentType("application/json")
+                        .content(mapper.createObjectNode().put("code", expiredCode).toString()))
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
+                .andExpect(jsonPath("$.code").value(401))
+                .andExpect(jsonPath("$.message").value("授权码无效或已过期"));
 
-        ReflectionTestUtils.setField(controller, "desktopSsoUrl", "Local");
-        mvc.perform(get("/tpcoworkapi/users/desktop-auth-config"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.desktopSsoUrl").value("local"));
+        // Missing body
+        mvc.perform(post("/tpcoworkapi/users/desktop-handoff-exchange")
+                        .contentType("application/json"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
+                .andExpect(jsonPath("$.code").value(401));
 
-        for (String invalidOrAuto : new String[]{"auto", "AUTO", "javascript:alert(1)", "data:text/html,x",
-                "ftp://login.test.cntaiping.com", "https://user:pass@login.test.cntaiping.com", "/login", "https://"}) {
-            ReflectionTestUtils.setField(controller, "desktopSsoUrl", invalidOrAuto);
-            mvc.perform(get("/tpcoworkapi/users/desktop-auth-config"))
-                    .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.data.desktopSsoUrl").value(""));
+        // Invalid formats and unknown well-formed code
+        StringBuilder tooLong = new StringBuilder();
+        for (int i = 0; i < 129; i++) {
+            tooLong.append('z');
         }
+        String[] invalidCodes = new String[]{
+                "",
+                "short-code",
+                "bad!char-code-that-is-longer-than-32-chars",
+                " " + expiredCode + " ",
+                tooLong.toString(),
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        };
+        for (String candidate : invalidCodes) {
+            mvc.perform(post("/tpcoworkapi/users/desktop-handoff-exchange")
+                            .contentType("application/json")
+                            .content(mapper.createObjectNode().put("code", candidate).toString()))
+                    .andExpect(status().isUnauthorized())
+                    .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
+                    .andExpect(jsonPath("$.code").value(401))
+                    .andExpect(jsonPath("$.message").value("授权码无效或已过期"));
+        }
+    }
+
+    @Test
+    void desktopHandoffCodeReturnsServiceUnavailableWhenCapacityExceeded() throws Exception {
+        JsonNode session = login();
+        String accessToken = session.get("accessToken").asText();
+        DesktopHandoffCodeService tinyStore = new DesktopHandoffCodeService(30_000L, 1, handoffClock, new SecureRandom());
+        ReflectionTestUtils.setField(controller, "desktopHandoffCodeService", tinyStore);
+
+        mvc.perform(post("/tpcoworkapi/users/desktop-handoff-code")
+                        .header("Authorization", "Bearer " + accessToken))
+                .andExpect(status().isOk());
+
+        mvc.perform(post("/tpcoworkapi/users/desktop-handoff-code")
+                        .header("Authorization", "Bearer " + accessToken))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
+                .andExpect(jsonPath("$.code").value(503));
     }
 }

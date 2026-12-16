@@ -1,28 +1,25 @@
 package com.tpcoworkhub.controller;
 
+import com.tpcoworkhub.auth.AuthInterceptor;
 import com.tpcoworkhub.auth.AuthUser;
-import com.tpcoworkhub.auth.LoginResponse;
+import com.tpcoworkhub.auth.DesktopHandoffCodeService;
 import com.tpcoworkhub.auth.LoginPasswordEncryption;
+import com.tpcoworkhub.auth.LoginResponse;
 import com.tpcoworkhub.auth.TokenService;
 import com.tpcoworkhub.common.Result;
 import com.tpcoworkhub.entity.Users;
 import com.tpcoworkhub.service.UsersService;
 import lombok.Data;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.CacheControl;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
-
-import java.net.URI;
-import java.util.Collections;
-import java.util.Locale;
-import java.util.Map;
 
 @RestController
 @RequestMapping("/tpcoworkapi/users")
@@ -34,53 +31,8 @@ public class UsersController {
     @Autowired
     private TokenService tokenService;
 
-    @Value("${tpcoworkhub.auth.desktop-sso-url:}")
-    private String desktopSsoUrl = "";
-
-    @GetMapping("/desktop-auth-config")
-    public ResponseEntity<Result<Map<String, String>>> desktopAuthConfig() {
-        String resolved = normalizeDesktopSsoUrl(desktopSsoUrl);
-        return ResponseEntity.ok()
-                .cacheControl(CacheControl.noStore())
-                .body(Result.success(Collections.singletonMap("desktopSsoUrl", resolved)));
-    }
-
-    /**
-     * Normalizes optional external desktop SSO portal override.
-     * Blank or "auto" defers to frontend hostname matching; "off" or "local" forces local login;
-     * otherwise only http(s) URLs with a host and without embedded credentials are accepted.
-     */
-    static String normalizeDesktopSsoUrl(String raw) {
-        if (raw == null) {
-            return "";
-        }
-        String value = raw.trim();
-        if (value.isEmpty() || "auto".equalsIgnoreCase(value)) {
-            return "";
-        }
-        if ("off".equalsIgnoreCase(value) || "local".equalsIgnoreCase(value)) {
-            return value.toLowerCase(Locale.ROOT);
-        }
-        for (int i = 0; i < value.length(); i++) {
-            char ch = value.charAt(i);
-            if (ch <= 0x1F || ch == 0x7F) {
-                return "";
-            }
-        }
-        try {
-            URI uri = URI.create(value);
-            String scheme = uri.getScheme();
-            if (scheme == null || (!"https".equalsIgnoreCase(scheme) && !"http".equalsIgnoreCase(scheme))) {
-                return "";
-            }
-            if (uri.getHost() == null || uri.getHost().isEmpty() || uri.getRawUserInfo() != null) {
-                return "";
-            }
-            return value;
-        } catch (IllegalArgumentException e) {
-            return "";
-        }
-    }
+    @Autowired
+    private DesktopHandoffCodeService desktopHandoffCodeService;
 
     @Data
     public static class LoginRequest {
@@ -123,5 +75,126 @@ public class UsersController {
             return Result.error(401, "刷新凭证无效或已过期");
         }
         return Result.success(tokenService.issueSession(user));
+    }
+
+    public static class DesktopHandoffCodeResponse {
+        private final String code;
+        private final long expiresIn;
+
+        public DesktopHandoffCodeResponse(String code, long expiresIn) {
+            this.code = code;
+            this.expiresIn = expiresIn;
+        }
+
+        public String getCode() {
+            return code;
+        }
+
+        public long getExpiresIn() {
+            return expiresIn;
+        }
+
+        @Override
+        public String toString() {
+            return "DesktopHandoffCodeResponse{expiresIn=" + expiresIn + "}";
+        }
+    }
+
+    public static class DesktopHandoffExchangeRequest {
+        private String code;
+
+        public String getCode() {
+            return code;
+        }
+
+        public void setCode(String code) {
+            this.code = code;
+        }
+
+        @Override
+        public String toString() {
+            return "DesktopHandoffExchangeRequest{redacted}";
+        }
+    }
+
+    public static class DesktopHandoffExchangeResponse {
+        private final String accessToken;
+
+        public DesktopHandoffExchangeResponse(String accessToken) {
+            this.accessToken = accessToken;
+        }
+
+        public String getAccessToken() {
+            return accessToken;
+        }
+
+        @Override
+        public String toString() {
+            return "DesktopHandoffExchangeResponse{redacted}";
+        }
+    }
+
+    /**
+     * Issues a short-lived single-use handoff code storing the caller's raw Bearer accessToken verbatim
+     * for desktop protocol login (`dsh://auth?code=...`). Protected by AuthInterceptor and DB user check.
+     */
+    @PostMapping("/desktop-handoff-code")
+    public ResponseEntity<Result<DesktopHandoffCodeResponse>> createDesktopHandoffCode(
+            @RequestAttribute(value = AuthInterceptor.AUTH_USER_ATTR, required = false) AuthUser principal,
+            @RequestHeader(value = "Authorization", required = false) String authorization) {
+        String accessToken = extractBearerToken(authorization);
+        if (accessToken == null) {
+            return noStoreError(HttpStatus.UNAUTHORIZED, "未登录或登录已过期");
+        }
+        AuthUser authenticated = principal != null ? principal : tokenService.verify(accessToken);
+        if (authenticated == null) {
+            return noStoreError(HttpStatus.UNAUTHORIZED, "未登录或登录已过期");
+        }
+        Users dbUser = usersService.getById(authenticated.getId());
+        if (dbUser == null) {
+            return noStoreError(HttpStatus.UNAUTHORIZED, "未登录或登录已过期");
+        }
+        try {
+            DesktopHandoffCodeService.IssuedCode issued = desktopHandoffCodeService.issue(accessToken);
+            return ResponseEntity.ok()
+                    .cacheControl(CacheControl.noStore())
+                    .body(Result.success(new DesktopHandoffCodeResponse(issued.getCode(), issued.getExpiresIn())));
+        } catch (DesktopHandoffCodeService.CapacityExceededException e) {
+            return noStoreError(HttpStatus.SERVICE_UNAVAILABLE, "当前登录请求过多，请稍后重试");
+        }
+    }
+
+    /**
+     * Exchanges a single-use handoff code for the original raw accessToken.
+     * Intentionally excluded from AuthInterceptor because the desktop Host is not signed in yet.
+     */
+    @PostMapping("/desktop-handoff-exchange")
+    public ResponseEntity<Result<DesktopHandoffExchangeResponse>> exchangeDesktopHandoffCode(
+            @RequestBody(required = false) DesktopHandoffExchangeRequest request) {
+        String code = request == null ? null : request.getCode();
+        if (!DesktopHandoffCodeService.isValidCodeFormat(code)) {
+            return noStoreError(HttpStatus.UNAUTHORIZED, "授权码无效或已过期");
+        }
+        String accessToken = desktopHandoffCodeService.exchange(code);
+        if (accessToken == null) {
+            return noStoreError(HttpStatus.UNAUTHORIZED, "授权码无效或已过期");
+        }
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .body(Result.success(new DesktopHandoffExchangeResponse(accessToken)));
+    }
+
+    private static String extractBearerToken(String authorization) {
+        if (authorization == null || !authorization.startsWith("Bearer ")) {
+            return null;
+        }
+        String token = authorization.substring(7);
+        return token.trim().isEmpty() ? null : token;
+    }
+
+    private static <T> ResponseEntity<Result<T>> noStoreError(HttpStatus status, String message) {
+        return ResponseEntity.status(status)
+                .cacheControl(CacheControl.noStore())
+                .body(Result.<T>error(status.value(), message));
     }
 }

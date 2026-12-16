@@ -31,6 +31,7 @@ public class AuthInterceptor implements HandlerInterceptor {
             return true;
         }
         response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+        response.setHeader("Cache-Control", "no-store");
         response.setContentType("application/json;charset=UTF-8");
         response.getWriter().write(MAPPER.writeValueAsString(Result.error(401, "未登录或登录已过期")));
         return false;

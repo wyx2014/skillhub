@@ -26,6 +26,7 @@ public class WebConfig implements WebMvcConfigurer {
                 .addPathPatterns("/tpcoworkapi/skills/**", "/tpcoworkapi/skill-versions/**",
                         "/tpcoworkapi/client-config", "/api/v1/client-config",
                         "/tpcoworkapi/client/heartbeat", "/tpcoworkapi/client/offline",
+                        "/tpcoworkapi/users/desktop-handoff-code",
                         "/tpcoworkapi/admin/model-fallback", "/tpcoworkapi/admin/model-fallback/models",
                         "/tpcoworkapi/model-fallback/status", "/tpcoworkapi/feedback",
                         "/tpcoworkapi/feedback/issues", "/tpcoworkapi/feedback/issues/**",

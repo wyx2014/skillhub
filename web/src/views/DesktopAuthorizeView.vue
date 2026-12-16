@@ -9,8 +9,7 @@
         <p role="status">{{ t('已取消登录，可以关闭此页面。') }}</p>
       </template>
       <template v-else>
-        <p v-if="redirecting" role="status">{{ t('正在前往登录…') }}</p>
-        <p v-else-if="checking" role="status">{{ t('正在检查登录状态…') }}</p>
+        <p v-if="checking" role="status">{{ t('正在检查登录状态…') }}</p>
         <template v-else-if="request && currentUser">
           <p>{{ t('使用以下 TP Cowork 账号登录 TP Cowork：') }}</p>
           <div class="authorize-account">
@@ -24,19 +23,6 @@
           <button type="button" class="authorize-secondary" :disabled="loading" @click="cancel">{{ t('取消') }}</button>
         </template>
         <p v-if="error" role="alert" class="authorize-error">{{ t(error) }}</p>
-        <template v-if="ssoAuthFailed && request && !checking && !redirecting">
-          <button v-if="resolvedSsoUrl" type="button" class="authorize-confirm" :disabled="loading" @click="retrySsoLogin">
-            {{ t('重新前往统一登录') }}
-          </button>
-          <button
-            type="button"
-            :class="resolvedSsoUrl ? 'authorize-secondary' : 'authorize-confirm'"
-            :disabled="loading"
-            @click="goLocalLogin"
-          >
-            {{ t('使用账号密码登录') }}
-          </button>
-        </template>
       </template>
     </section>
   </main>
@@ -47,112 +33,42 @@ import { t } from '../lib/i18n'
 import { onMounted, onBeforeUnmount, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { checkAuth, currentUser, token, logout } from '../lib/auth'
-import {
-  buildDesktopAuthorizeRedirect,
-  clearPendingDesktopAuth,
-  fetchDesktopSsoConfig,
-  isSsoReturnQuery,
-  resolveDesktopAuthRequest,
-  resolveDesktopSsoUrl,
-  savePendingDesktopAuth,
-} from '../lib/desktop-auth'
+import { desktopAuthRequest } from '../lib/desktop-auth'
 
 const route = useRoute()
 const router = useRouter()
-const resolution = resolveDesktopAuthRequest(route.query)
-const request = resolution.status === 'ok' ? resolution.request : null
-const fromSso = isSsoReturnQuery(route.query)
+const request = desktopAuthRequest(route.query)
 const checking = ref(true)
-const redirecting = ref(false)
 const loading = ref(false)
 const error = ref('')
-const ssoAuthFailed = ref(false)
-const resolvedSsoUrl = ref<string | null>(null)
 const result = ref<'signed_in' | 'cancelled' | null>(null)
 const lifetime = new AbortController()
 let verifiedToken: string | null = null
-let cachedConfiguredSsoUrl: string | null | undefined
-
-async function resolveEffectiveSsoUrl(): Promise<string | null> {
-  if (cachedConfiguredSsoUrl === undefined) {
-    cachedConfiguredSsoUrl = await fetchDesktopSsoConfig({ signal: lifetime.signal })
-  }
-  return resolveDesktopSsoUrl(window.location.hostname, cachedConfiguredSsoUrl)
-}
-
-function goLocalLogin() {
-  if (!request) return
-  return router.replace({ name: 'login', query: { redirect: buildDesktopAuthorizeRedirect(request) } })
-}
-
-async function redirectToLogin() {
-  if (!request) return
-  redirecting.value = true
-  error.value = ''
-  ssoAuthFailed.value = false
-  const ssoUrl = await resolveEffectiveSsoUrl()
-  if (lifetime.signal.aborted) return
-  if (ssoUrl) {
-    savePendingDesktopAuth(request)
-    window.location.replace(ssoUrl)
-    return
-  }
-  await goLocalLogin()
-}
-
-function retrySsoLogin() {
-  if (!request || !resolvedSsoUrl.value || loading.value || redirecting.value) return
-  redirecting.value = true
-  error.value = ''
-  ssoAuthFailed.value = false
-  savePendingDesktopAuth(request)
-  window.location.replace(resolvedSsoUrl.value)
-}
+const login = () => router.replace({ name: 'login', query: { redirect: route.fullPath } })
 
 onBeforeUnmount(() => lifetime.abort())
 onMounted(async () => {
   if (!request) {
     checking.value = false
-    error.value = resolution.status === 'expired'
-      ? '登录请求已过期，请从 TP Cowork 重新发起登录。'
-      : '登录请求无效，请从 TP Cowork 重新发起登录。'
+    error.value = '登录请求无效，请从 TP Cowork 重新发起登录。'
     return
   }
   await checkAuth()
   if (lifetime.signal.aborted) return
-  if (!currentUser.value || !token.value) {
-    if (fromSso) {
-      resolvedSsoUrl.value = await resolveEffectiveSsoUrl()
-      if (lifetime.signal.aborted) return
-      ssoAuthFailed.value = true
-      error.value = '统一登录凭证校验失败，请重新登录或联系管理员。'
-      checking.value = false
-      return
-    }
-    await redirectToLogin()
-    return
-  }
+  if (!currentUser.value || !token.value) { await login(); return }
   verifiedToken = token.value
   checking.value = false
 })
 
 async function submit(action: 'confirm' | 'cancel') {
-  if (!request || loading.value || redirecting.value) return
-  let currentToken: string | null = null
-  try {
-    currentToken = localStorage.getItem('tpcoworkhub.token')
-  } catch {
-    currentToken = null
-  }
+  if (!request || loading.value) return
+  const currentToken = localStorage.getItem('tpcoworkhub.token')
   if (action === 'confirm' && (!currentUser.value || !currentToken || currentToken !== verifiedToken)) {
-    await redirectToLogin()
+    await login()
     return
   }
   loading.value = true
   error.value = ''
-  if (action === 'cancel') {
-    clearPendingDesktopAuth()
-  }
   try {
     const response = await fetch(request.callback, {
       method: 'POST', credentials: 'omit', signal: lifetime.signal,
@@ -164,7 +80,6 @@ async function submit(action: 'confirm' | 'cancel') {
     if (!response.ok || typeof body !== 'object' || body === null || !('status' in body) || body.status !== expected) {
       throw new Error('Authorization rejected')
     }
-    clearPendingDesktopAuth()
     result.value = expected
   } catch {
     if (!lifetime.signal.aborted) error.value = '登录未完成，请返回 TP Cowork 重新点击登录，并允许浏览器连接本机应用。'
@@ -176,9 +91,8 @@ async function submit(action: 'confirm' | 'cancel') {
 const confirm = () => submit('confirm')
 const cancel = () => submit('cancel')
 async function useAnotherAccount() {
-  if (loading.value || redirecting.value) return
   logout()
-  await redirectToLogin()
+  await login()
 }
 </script>
 

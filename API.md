@@ -128,13 +128,44 @@ Content-Type: application/json
 
 网站和 tp-coworkdsh 均读取 `accessToken`，客户端同时兼容旧服务的 `token/user` 返回。已有访问凭证继续有效，桌面浏览器授权回传的 `token` 字段装载当前访问凭证。
 
-### 桌面浏览器授权 SSO 配置
+### 桌面协议登录一次性短码（签发与兑换）
+
+测试与生产环境桌面端统一采用「30 秒一次性短码 + `dsh://auth?code=...`」协议登录，短码仅存服务端内存（不建数据库表），默认有效期 30 秒（`TPCOWORKHUB_AUTH_DESKTOP_HANDOFF_TTL_MS`，允许范围 `5000`–`120000` ms），所有响应均携带 `Cache-Control: no-store`。
+
+#### 1. 签发短码（门户 `/sso/cowork-redirect` 调用）
 
 ```text
-GET /tpcoworkapi/users/desktop-auth-config
+POST /tpcoworkapi/users/desktop-handoff-code
+Authorization: Bearer <accessToken>
 ```
 
-公开只读接口，无需登录，响应带 `Cache-Control: no-store`。返回 `{ "code": 200, "message": "success", "data": { "desktopSsoUrl": "" } }`，透出可选配置 `tpcoworkhub.auth.desktop-sso-url`（环境变量 `TPCOWORKHUB_AUTH_DESKTOP_SSO_URL`）：留空或 `auto` 时由前端按域名自动匹配（`isptest.tpasset.com` -> `https://login.test.cntaiping.com`，`isp.tpasset.com` -> `https://login.cntaiping.com`，其他域名回退站内 `/tp-cowork/login`）；`off` / `local` 强制走站内登录；合法 `http(s)` URL 覆写外部统一门户地址（非法协议或含内嵌凭证的配置会被忽略）。详见[桌面浏览器登录](doc/desktop-auth.md)。
+需携带有效访问凭证（与 `AuthInterceptor`、`users:me` 校验方式完全一致，拒绝 `refreshToken`，并实时查库校验账号存在）。测试与生产内网网关下，同域前端页面（`/sso/cowork-redirect`）须按 `web/src/lib/api-url.ts` 与 `deploy/nginx-tpcoworkapi.conf` 的双层前缀规则调用 `POST /tpcoworkapi/tpcoworkapi/users/desktop-handoff-code`。服务端将原始 `accessToken` 原样绑定至 43 位 Base64URL 随机短码并返回：
+
+```json
+{
+  "code": 200,
+  "message": "success",
+  "data": {
+    "code": "<43位base64url>",
+    "expiresIn": 30
+  }
+}
+```
+
+未登录或凭证无效返回 HTTP `401`（`{ "code": 401, "message": "未登录或登录已过期", "data": null }`）；并发活跃短码达到内存上限（默认 `10,000`）时清理过期条目后若仍满，返回 HTTP `503`。
+
+#### 2. 兑换凭证（TP Cowork 桌面 Host 调用）
+
+```text
+POST /tpcoworkapi/users/desktop-handoff-exchange
+Content-Type: application/json
+```
+
+```json
+{ "code": "<43位base64url>" }
+```
+
+该接口在 `AuthInterceptor` 中显式放行，无需 `Authorization` 请求头。服务端校验 `code` 匹配 `^[A-Za-z0-9_-]{32,128}$` 并原子单次消费：有效且未过期时返回 HTTP `200` 及 `{ "code": 200, "message": "success", "data": { "accessToken": "<原始access_token>" } }`；格式非法、不存在、已消费或已过期均返回 HTTP `401` 及 `{ "code": 401, "message": "授权码无效或已过期", "data": null }`。详见[桌面登录说明](doc/desktop-auth.md)。
 
 ## 我的 Skills
 

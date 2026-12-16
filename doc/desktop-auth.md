@@ -1,74 +1,146 @@
-# 桌面浏览器登录
+# 桌面登录（一次性短码协议登录与本地开发回调）
 
-TP Cowork 使用系统默认浏览器打开 `/tp-cowork/desktop/authorize`。浏览器已有 tpcoworkhub 登录态时，用户直接点击“确认登录”；未登录时在测试与生产域名自动跳转内网统一登录门户，在本地开发或显式关闭外部 SSO 时进入 `/tp-cowork/login`，登录完成后返回账号确认。可选择其他账号或取消。认证成功后显示“登录成功，请返回 TP Cowork。”，桌面同步账号名称和技能商店登录态。
+TP Cowork 在测试与生产环境统一采用「30 秒一次性短码 + `dsh://auth?code=...`」自定义协议登录，不再使用 `/tp-cowork/desktop/authorize` 自动跳转或 `localStorage` 待授权暂存；本地开发（`localhost`）继续保留 `/tp-cowork/desktop/authorize` + `/tp-cowork/login` 本机回调流程以便单机调试。
 
-桌面 local、test、production 环境均在各自 Hub 域名后拼接 `/tp-cowork/desktop/authorize`。环境配置只填写协议、域名和端口，不加入网页前缀；桌面 Host 的 API 地址仍为域名下的 `/tpcoworkapi/**`；网站开发调试使用相同路径，生产 Web 构建通过 `/tpcoworkapi/tpcoworkapi/**` 经网关转发。本机回调仍为 `http://127.0.0.1:<临时端口>/callback`。
+## 环境与登录方式对照
 
-授权链接包含 `redirect_uri` 和随机 `state`，不包含账号 token。网站只允许回传至 `http://127.0.0.1:<临时端口>/callback`，拒绝外部地址、URL 凭证、额外路径、查询和 fragment。用户确认后通过 JSON POST 发送 `action: confirm`、`state` 与当前网站 token；取消发送 `action: cancel` 和 `state`。网站仅在桌面回复 `status: signed_in` 后显示登录成功。桌面验证网站 Origin、Host、路径和 state，并由 Host 验证 `users:me` 后保存凭证。
+| 环境 | 登录入口 | 桌面接收方式 | 说明 |
+| --- | --- | --- | --- |
+| 测试环境 | `https://login.test.cntaiping.com` | `dsh://auth?code=<43位base64url>` | 统一门户登录后在同域 `/sso/cowork-redirect` 签发一次性短码并拉起桌面协议 |
+| 生产环境 | `https://login.cntaiping.com` | `dsh://auth?code=<43位base64url>` | 统一门户登录后在同域 `/sso/cowork-redirect` 签发一次性短码并拉起桌面协议 |
+| 本地开发 | `http://localhost:8080/tp-cowork/desktop/authorize` | `http://127.0.0.1:<临时端口>/callback` | 保留站内 `/tp-cowork/login` 账密登录与本机回调确认，仅用于本地调试 |
 
-桌面退出登录保留浏览器的网站登录态；再次登录仍可直接确认。关闭标签页不自动取消桌面的等待，可以从桌面取消或等待超时。请求已过期、桌面关闭或浏览器拒绝连接本机时，页面提示回到 TP Cowork 重新发起登录。
+## 方案：30 秒一次性短码协议登录（测试与生产）
 
-Vue Router 和 Spring `SpaController` 都提供 `/tp-cowork/desktop/authorize`，Spring 同时将 `/tp-cowork/**` 静态资源映射到打包后的 `static/`。部署需包含新的 Web 构建和 SPA 转发配置。网站用户名密码请求仍为 JSON `username/passwordHash`，使用固定 Basic 请求头和 AES-CFB/NoPadding 密文；后端按该请求头解密，旧桌面客户端不带 Basic 的登录方式继续兼容。登录响应采用内网接口的 `accessToken/refreshToken/userInfo` 结构，网站将 `accessToken` 存入 `tpcoworkhub.token`，回调 JSON 的字段仍叫 `token`。网站和 tp-coworkdsh 同时兼容旧服务的 `token/user` 响应。浏览器授权不回传刷新凭证，桌面收到访问凭证后继续通过 `users:me` 验证并保存账号。
+```mermaid
+sequenceDiagram
+    participant D as TP Cowork 桌面 Host
+    participant B as 系统浏览器 / 门户 /sso/cowork-redirect
+    participant S as SkillHub 后端
+    D->>B: 打开统一登录门户（测试 / 生产）
+    B->>B: 完成 SSO 登录并拿到 SkillHub accessToken
+    B->>S: POST /tpcoworkapi/tpcoworkapi/users/desktop-handoff-code (Bearer accessToken)
+    S-->>B: 200 { code: 200, message: "success", data: { code, expiresIn: 30 } }
+    B->>D: 唤起 dsh://auth?code=<43位base64url>
+    D->>S: POST /tpcoworkapi/users/desktop-handoff-exchange { code }（匿名，无 Authorization）
+    S-->>D: 200 { code: 200, message: "success", data: { accessToken } }
+    D->>S: POST /tpcoworkapi/convex/query (users:me) 验证账号并保存凭证
+```
 
-## 内网统一登录门户自动跳转与回跳恢复
+### 安全与内存存储约定
 
-### 外部 SSO 地址解析规则
+短码映射仅保存在 SkillHub 进程内存（`ConcurrentHashMap`，不建数据库表），由 `DesktopHandoffCodeService` 管理：使用 `SecureRandom` 生成 32 字节随机熵并编码为无填充 43 位 Base64URL 字符串；默认有效期 30 秒，可通过 `tpcoworkhub.auth.desktop-handoff-ttl-ms`（环境变量 `TPCOWORKHUB_AUTH_DESKTOP_HANDOFF_TTL_MS`）配置，启动时严格校验范围为 `5000`–`120000` ms。
 
-桌面授权页在未登录或用户点击「使用其他账号」时，先通过公开只读接口 `GET /tpcoworkapi/users/desktop-auth-config`（`Cache-Control: no-store`，无需登录，前端 1.5 秒短超时，失败时无缝降级不阻塞跳转）读取后端可选配置 `tpcoworkhub.auth.desktop-sso-url`（环境变量 `TPCOWORKHUB_AUTH_DESKTOP_SSO_URL`，默认空字符串），再按以下优先级解析跳转地址：
+兑换时通过 `map.remove(code)` 严格原子单次消费，过期、不存在、已消费或格式不匹配 `^[A-Za-z0-9_-]{32,128}$` 的短码均立即拒绝。写入时惰性清理过期条目，并限制最大并发活跃容量为 `10,000` 条（达到上限时先清理过期条目，仍满则返回 HTTP `503`）。服务端日志严禁输出 `code` 或 `accessToken` 明文；所有成功与错误响应均强制携带 `Cache-Control: no-store`。
 
-- 后端配置为 `off` 或 `local`（大小写不敏感）：强制禁用外部 SSO，跳转到站内 `/tp-cowork/login`。
-- 后端配置为合法的 `https://`（或本地调试用的 `http://`）URL（拒绝 `javascript:` 等非 HTTP(S) 协议及 URL 内嵌凭证）：优先跳转到该配置地址。
-- 后端未配置、配置为空字符串或 `auto`（大小写不敏感），或配置接口超时/请求失败：按当前页面 `window.location.hostname` 自动匹配：
-  - `isptest.tpasset.com` -> `https://login.test.cntaiping.com`
-  - `isp.tpasset.com` -> `https://login.cntaiping.com`
-  - 其他域名（如 `localhost`、`127.0.0.1`、私有 IP 等本地开发/调试场景）-> 返回 `null`，继续跳转站内 `/tp-cowork/login?redirect=...`，保留账密登录流程完整可用。
+### 接口 1：签发一次性短码（门户 `/sso/cowork-redirect` 调用）
 
-### 同域 `localStorage` 暂存与恢复约定
+- **后端真实路径**：`POST /tpcoworkapi/users/desktop-handoff-code`
+- **测试 / 生产内网网关前端调用路径**：`POST /tpcoworkapi/tpcoworkapi/users/desktop-handoff-code`（与 `web/src/lib/api-url.ts` 生产构建规则一致；内网 Nginx 按 [deploy/nginx-tpcoworkapi.conf](../deploy/nginx-tpcoworkapi.conf) 剥离外层 `/tpcoworkapi` 前缀后转发至后端 `POST /tpcoworkapi/users/desktop-handoff-code`。本地直连 Spring Boot 或 `VITE_API_GATEWAY_PREFIX=""` 场景则直接调用单层 `POST /tpcoworkapi/users/desktop-handoff-code`。）
+- **鉴权方式**：请求头携带 `Authorization: Bearer <accessToken>`，由 `AuthInterceptor` 使用 `TokenService.verify` 校验（与 `users:me`、`GET /tpcoworkapi/client-config` 完全一致，拒绝 `refreshToken`），并实时查库确认当前账号存在。校验通过后，服务端将请求头中的原始 `accessToken` 原样存入短码映射，不做任何二次签发或改写。
 
-因为统一门户应用列表点击 TP Cowork 图标通常会新开标签页，桌面待授权请求必须保存在同域 `localStorage`（不可使用 `sessionStorage`）：
+成功响应（HTTP `200`，`Cache-Control: no-store`）：
 
-| `localStorage` Key | 用途 | 格式与约束 |
-| --- | --- | --- |
-| `tpcoworkhub.desktop_auth_pending` | 暂存桌面待授权请求 | JSON：`{"redirect_uri":"http://127.0.0.1:<port>/callback","state":"<43位base64url>","createdAt":<epoch_ms>}`；有效期 5 分钟（`300000` ms，与桌面端 `browserAuthTimeoutMs` 一致），超时或格式非法时视为无效并自动清除 |
-| `tpcoworkhub.token` | SkillHub 登录访问凭证 | 纯字符串 `accessToken`（不带 `Bearer ` 前缀），由 `/sso/cowork-redirect` 在换取令牌后写入 |
+```json
+{
+  "code": 200,
+  "message": "success",
+  "data": {
+    "code": "<43位base64url随机短码>",
+    "expiresIn": 30
+  }
+}
+```
 
-`/tp-cowork/desktop/authorize` 解析授权请求时优先校验 URL 查询参数中的 `redirect_uri` 与 `state`；当 URL 未携带这两个参数时（例如从统一门户回跳），自动从 `localStorage['tpcoworkhub.desktop_auth_pending']` 恢复未过期且通过同样严格校验的请求。用户确认登录成功、取消登录或检测到暂存已过期/无效时，页面会立即清理 `tpcoworkhub.desktop_auth_pending`。
+未登录、Token 无效/过期、传入 `refreshToken` 或账号不存在时返回 HTTP `401`（`Cache-Control: no-store`）：
 
-### 防重定向死循环与兜底入口
+```json
+{
+  "code": 401,
+  "message": "未登录或登录已过期",
+  "data": null
+}
+```
 
-从 `/sso/cowork-redirect` 跳回时应携带 `?from=sso`。若回跳后经 `users:me` 校验仍未取得有效登录态，授权页不会再次自动跳转统一门户，而是展示错误提示，并提供「重新前往统一登录」与「使用账号密码登录」两个手动入口，避免死循环。
+### 接口 2：兑换访问凭证（TP Cowork 桌面 Host 调用）
+
+- **桌面调用路径**：`POST <HubOrigin>/tpcoworkapi/users/desktop-handoff-exchange`（沿用与 `GET /tpcoworkapi/client-config` 相同的桌面端单层 API 路径规则；后端在 `AuthInterceptor` 中显式放行，调用时无需 `Authorization` 请求头。）
+- **请求体**：
+
+```json
+{
+  "code": "<43位base64url随机短码>"
+}
+```
+
+校验通过并原子消费成功（HTTP `200`，`Cache-Control: no-store`）：
+
+```json
+{
+  "code": 200,
+  "message": "success",
+  "data": {
+    "accessToken": "<原始access_token>"
+  }
+}
+```
+
+格式非法、短码不存在、已被消费或已过期统一返回 HTTP `401`（`Cache-Control: no-store`）：
+
+```json
+{
+  "code": 401,
+  "message": "授权码无效或已过期",
+  "data": null
+}
+```
+
+桌面 Host 拿到 `data.accessToken` 后，继续调用 `POST /tpcoworkapi/convex/query`（`users:me`）校验账号信息并保存桌面登录凭证，再按既有流程拉取 `GET /tpcoworkapi/client-config`。
 
 ### 门户 `/sso/cowork-redirect` 对接示例
 
-同域前端项目在 `/sso/cowork-redirect` 完成 SSO 令牌换取后，将 `accessToken` 写入 `localStorage['tpcoworkhub.token']`；若检测到存在未过期的 `localStorage['tpcoworkhub.desktop_auth_pending']`，使用 `window.location.replace('/tp-cowork/desktop/authorize?from=sso')`（或在自有参数场景显式携带 `redirect_uri`、`state` 与 `from=sso`）跳回桌面授权页，否则按正常入口进入 `/tp-cowork/`：
+同域门户页面 `/sso/cowork-redirect` 在完成内网 SSO 换取 SkillHub `accessToken` 后，按需保存网页登录态到 `localStorage['tpcoworkhub.token']`；当需要登录 TP Cowork 桌面端时，调用双层网关路径 `POST /tpcoworkapi/tpcoworkapi/users/desktop-handoff-code` 申请一次性短码，并跳转 `dsh://auth?code=...`：
 
 ```ts
 const TOKEN_KEY = 'tpcoworkhub.token'
-const PENDING_KEY = 'tpcoworkhub.desktop_auth_pending'
-const PENDING_TTL_MS = 5 * 60 * 1000
+// 测试 / 生产内网网关下走双层前缀（见 web/src/lib/api-url.ts 与 deploy/nginx-tpcoworkapi.conf）；
+// 本地直连 Spring Boot 时改为 '/tpcoworkapi/users/desktop-handoff-code'。
+const HANDOFF_CODE_URL = '/tpcoworkapi/tpcoworkapi/users/desktop-handoff-code'
 
-function hasFreshDesktopAuthPending(): boolean {
-  try {
-    const raw = localStorage.getItem(PENDING_KEY)
-    if (!raw) return false
-    const parsed = JSON.parse(raw)
-    if (typeof parsed?.createdAt !== 'number' || Date.now() - parsed.createdAt > PENDING_TTL_MS) {
-      localStorage.removeItem(PENDING_KEY)
-      return false
-    }
-    return typeof parsed.redirect_uri === 'string' && typeof parsed.state === 'string'
-  } catch {
-    localStorage.removeItem(PENDING_KEY)
-    return false
-  }
+interface HandoffCodeResult {
+  code: number
+  message: string
+  data: { code: string; expiresIn: number } | null
 }
 
-export function finishCoworkSsoRedirect(accessToken: string) {
+export async function launchDesktopWithHandoffCode(accessToken: string): Promise<string> {
   localStorage.setItem(TOKEN_KEY, accessToken)
-  if (hasFreshDesktopAuthPending()) {
-    window.location.replace('/tp-cowork/desktop/authorize?from=sso')
-    return
+
+  const response = await fetch(HANDOFF_CODE_URL, {
+    method: 'POST',
+    cache: 'no-store',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      Accept: 'application/json',
+    },
+  })
+  const payload = (await response.json()) as HandoffCodeResult
+  if (!response.ok || payload.code !== 200 || !payload.data?.code) {
+    throw new Error(payload.message || '签发桌面登录授权码失败')
   }
-  window.location.replace('/tp-cowork/')
+
+  const deepLink = `dsh://auth?code=${encodeURIComponent(payload.data.code)}`
+  window.location.href = deepLink
+  return deepLink
 }
 ```
+
+建议 `/sso/cowork-redirect` 在自动触发 `dsh://auth?code=...` 的同时，在页面上提供「重新打开 TP Cowork」（点击后重新申请新短码，因为短码 30 秒有效且单次消费）以及「进入网页版 SkillHub（`/tp-cowork/`）」入口，兼容浏览器弹窗拦截或未安装桌面端的场景。
+
+## 本地开发回调登录（`localhost`）
+
+本地开发时，TP Cowork 可打开 `http://localhost:8080/tp-cowork/desktop/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A<port>%2Fcallback&state=<43位base64url>`。浏览器已有 SkillHub 登录态时直接点击「确认登录」；未登录时跳转站内 `/tp-cowork/login`，账密登录成功后回到授权页确认。
+
+授权链接不包含账号 token。网站仅允许回传至 `http://127.0.0.1:<临时端口>/callback`，拒绝外部地址、URL 凭证、控制字符、额外路径、查询和 fragment。用户确认后通过 JSON POST 发送 `action: confirm`、`state` 与当前 `localStorage['tpcoworkhub.token']`；取消发送 `action: cancel` 和 `state`。网站仅在桌面回复 `status: signed_in` 后显示「登录成功，请返回 TP Cowork。」。浏览器授权不回传刷新凭证，桌面收到访问凭证后继续通过 `users:me` 验证并保存账号。
+
+Vue Router 和 Spring `SpaController` 都提供 `/tp-cowork/desktop/authorize`，Spring 同时将 `/tp-cowork/**` 静态资源映射到打包后的 `static/`。网站用户名密码请求仍为 JSON `username/passwordHash`，使用固定 Basic 请求头和 AES-CFB/NoPadding 密文；后端按该请求头解密，旧桌面客户端不带 Basic 的登录方式继续兼容。登录响应采用内网接口的 `accessToken/refreshToken/userInfo` 结构，网站将 `accessToken` 存入 `tpcoworkhub.token`。
