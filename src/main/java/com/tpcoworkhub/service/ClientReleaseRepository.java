@@ -52,6 +52,12 @@ public interface ClientReleaseRepository {
     /** Returns all published releases plus gray releases targeting userId for (platform, arch). */
     List<ReleaseRow> listActiveCandidatesForUser(String platform, String arch, String userId);
 
+    /**
+     * Returns official release versions ({@code published} or {@code archived} with non-null {@code published_at})
+     * for {@code (platform, arch)}, excluding {@code draft}, {@code gray}, and {@code withdrawn}.
+     */
+    List<String> listOfficialVersionsByTarget(String platform, String arch);
+
     void insertRelease(ReleaseRow row);
 
     void updateReleaseNotes(String id, String releaseNotes, long updatedAt);

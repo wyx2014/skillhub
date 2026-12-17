@@ -34,6 +34,7 @@ tpcoworkhub:
     max-file-bytes: ${TPCOWORKHUB_RELEASE_MAX_FILE_BYTES:1073741824}
     chunk-size-bytes: ${TPCOWORKHUB_RELEASE_CHUNK_SIZE_BYTES:5242880}
     max-retained-per-target: ${TPCOWORKHUB_RELEASE_MAX_RETAINED_PER_TARGET:5}
+    force-update-max-lag: ${TPCOWORKHUB_RELEASE_FORCE_UPDATE_MAX_LAG:3}
 
 spring:
   servlet:

@@ -63,10 +63,12 @@ public class ClientReleaseService {
     private static final int DEFAULT_PAGE_SIZE = 20;
     private static final int MAX_PAGE_SIZE = 100;
     private static final int MAX_USER_QUERY_LENGTH = 200;
+    public static final int DEFAULT_FORCE_UPDATE_MAX_LAG = 3;
 
     private final ClientReleaseRepository repository;
     private final ClientReleaseStorageService storage;
     private final int maxRetainedPerTarget;
+    private final int forceUpdateMaxLag;
     private final Clock clock;
     private final ConcurrentHashMap<String, Object> targetLocks = new ConcurrentHashMap<>();
 
@@ -74,8 +76,9 @@ public class ClientReleaseService {
     public ClientReleaseService(
             ClientReleaseRepository repository,
             ClientReleaseStorageService storage,
-            @Value("${tpcoworkhub.releases.max-retained-per-target:5}") int maxRetainedPerTarget) {
-        this(repository, storage, maxRetainedPerTarget, Clock.systemUTC());
+            @Value("${tpcoworkhub.releases.max-retained-per-target:5}") int maxRetainedPerTarget,
+            @Value("${tpcoworkhub.releases.force-update-max-lag:3}") int forceUpdateMaxLag) {
+        this(repository, storage, maxRetainedPerTarget, forceUpdateMaxLag, Clock.systemUTC());
     }
 
     public ClientReleaseService(
@@ -83,12 +86,25 @@ public class ClientReleaseService {
             ClientReleaseStorageService storage,
             int maxRetainedPerTarget,
             Clock clock) {
+        this(repository, storage, maxRetainedPerTarget, DEFAULT_FORCE_UPDATE_MAX_LAG, clock);
+    }
+
+    public ClientReleaseService(
+            ClientReleaseRepository repository,
+            ClientReleaseStorageService storage,
+            int maxRetainedPerTarget,
+            int forceUpdateMaxLag,
+            Clock clock) {
         if (maxRetainedPerTarget <= 0) {
             throw new IllegalArgumentException("max-retained-per-target must be positive");
+        }
+        if (forceUpdateMaxLag <= 0) {
+            throw new IllegalArgumentException("force-update-max-lag must be positive");
         }
         this.repository = repository;
         this.storage = storage;
         this.maxRetainedPerTarget = maxRetainedPerTarget;
+        this.forceUpdateMaxLag = forceUpdateMaxLag;
         this.clock = clock == null ? Clock.systemUTC() : clock;
     }
 
@@ -370,19 +386,66 @@ public class ClientReleaseService {
             }
         }
         if (best == null) {
-            return new ClientReleaseCheckResponse(false, null);
+            return new ClientReleaseCheckResponse(false, null, false, 0);
         }
-        return new ClientReleaseCheckResponse(true, new ClientReleaseInfo(
-                best.getId(),
-                best.getVersion(),
-                best.getPlatform(),
-                best.getArch(),
-                best.getFileName(),
-                best.getFileSize(),
-                best.getSha256(),
-                best.getReleaseNotes() == null ? "" : best.getReleaseNotes(),
-                best.getPublishedAt(),
-                STATUS_GRAY.equals(best.getStatus())));
+        boolean isGray = STATUS_GRAY.equals(best.getStatus());
+        int versionsBehind = calculateVersionsBehind(
+                normalizedPlatform, normalizedArch, normalizedVersion, best, isGray);
+        boolean forceUpdate = !isGray && versionsBehind > forceUpdateMaxLag;
+        return new ClientReleaseCheckResponse(
+                true,
+                new ClientReleaseInfo(
+                        best.getId(),
+                        best.getVersion(),
+                        best.getPlatform(),
+                        best.getArch(),
+                        best.getFileName(),
+                        best.getFileSize(),
+                        best.getSha256(),
+                        best.getReleaseNotes() == null ? "" : best.getReleaseNotes(),
+                        best.getPublishedAt(),
+                        isGray),
+                forceUpdate,
+                versionsBehind);
+    }
+
+    /**
+     * Computes official release lag by taking the max of:
+     * 1) deduplicated official ({@code published}/{@code archived} with non-null {@code published_at}) versions newer
+     * than {@code normalizedCurrentVersion}, and
+     * 2) SemVer coordinate lag fallback against the selected official version (or highest official release ahead when
+     * the selected release is a gray rollout).
+     */
+    private int calculateVersionsBehind(
+            String platform,
+            String arch,
+            String normalizedCurrentVersion,
+            ReleaseRow selected,
+            boolean isGray) {
+        List<String> officialVersions = repository.listOfficialVersionsByTarget(platform, arch);
+        Set<String> distinctOfficialAhead = new HashSet<>();
+        String highestOfficialAhead = null;
+        if (officialVersions != null) {
+            for (String version : officialVersions) {
+                if (!ClientReleaseSemver.isValid(version)) {
+                    continue;
+                }
+                if (ClientReleaseSemver.compare(version, normalizedCurrentVersion) <= 0) {
+                    continue;
+                }
+                distinctOfficialAhead.add(ClientReleaseSemver.canonicalPrecedence(version));
+                if (highestOfficialAhead == null
+                        || ClientReleaseSemver.compare(version, highestOfficialAhead) > 0) {
+                    highestOfficialAhead = version;
+                }
+            }
+        }
+        int publishedCountBehind = distinctOfficialAhead.size();
+        String semverReference = isGray ? highestOfficialAhead : selected.getVersion();
+        int semverLag = semverReference == null
+                ? 0
+                : ClientReleaseSemver.estimateVersionLag(normalizedCurrentVersion, semverReference);
+        return Math.max(publishedCountBehind, semverLag);
     }
 
     public DownloadTarget resolveDownloadForUser(String releaseId, String userId) throws IOException {
@@ -407,6 +470,8 @@ public class ClientReleaseService {
     /**
      * Retains at most {@code maxRetainedPerTarget} releases per (platform, arch) ordered by created_at DESC.
      * Active releases (published / gray) and {@code protectedReleaseId} are never auto-deleted.
+     * Among inactive releases, {@code draft} and {@code withdrawn} are pruned before older {@code archived}
+     * official releases so official release history stays intact for version-lag calculation.
      */
     private void pruneExcessReleases(String platform, String arch, String protectedReleaseId) {
         List<ReleaseRow> all = repository.listByTargetOrderedByCreatedDesc(platform, arch);
@@ -415,13 +480,32 @@ public class ClientReleaseService {
             return;
         }
         List<String> pathsToDelete = new ArrayList<>();
+        int deleted = pruneInactivePass(all, protectedReleaseId, false, excess, pathsToDelete);
+        if (deleted < excess) {
+            pruneInactivePass(all, protectedReleaseId, true, excess - deleted, pathsToDelete);
+        }
+        for (String storagePath : pathsToDelete) {
+            storage.deletePackageQuietly(storagePath);
+        }
+    }
+
+    private int pruneInactivePass(
+            List<ReleaseRow> orderedDesc,
+            String protectedReleaseId,
+            boolean archivedPass,
+            int limit,
+            List<String> pathsToDelete) {
         int deleted = 0;
-        for (int i = all.size() - 1; i >= 0 && deleted < excess; i--) {
-            ReleaseRow candidate = all.get(i);
+        for (int i = orderedDesc.size() - 1; i >= 0 && deleted < limit; i--) {
+            ReleaseRow candidate = orderedDesc.get(i);
             if (isActiveStatus(candidate.getStatus())) {
                 continue;
             }
             if (protectedReleaseId != null && protectedReleaseId.equals(candidate.getId())) {
+                continue;
+            }
+            boolean isArchived = STATUS_ARCHIVED.equals(candidate.getStatus());
+            if (isArchived != archivedPass) {
                 continue;
             }
             repository.deleteGrayUsersByReleaseId(candidate.getId());
@@ -430,9 +514,7 @@ public class ClientReleaseService {
                 deleted++;
             }
         }
-        for (String storagePath : pathsToDelete) {
-            storage.deletePackageQuietly(storagePath);
-        }
+        return deleted;
     }
 
     private List<String> validateAndNormalizeGrayUsers(List<String> rawIds) {

@@ -12,6 +12,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -39,7 +40,11 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -246,7 +251,7 @@ class ClientReleaseContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("published"));
 
-        // Alice (in gray list) sees rc.100 (higher than published rc.84) with isGray=true.
+        // Alice (in gray list) sees rc.100 (higher than published rc.84) with isGray=true and forceUpdate=false.
         mvc.perform(get("/tpcoworkapi/client-releases/check")
                         .header("Authorization", aliceAuth)
                         .param("platform", "windows")
@@ -256,6 +261,8 @@ class ClientReleaseContractTest {
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data.hasUpdate").value(true))
+                .andExpect(jsonPath("$.data.forceUpdate").value(false))
+                .andExpect(jsonPath("$.data.versionsBehind").value(1))
                 .andExpect(jsonPath("$.data.release.id").value(rc100))
                 .andExpect(jsonPath("$.data.release.version").value("0.1.0-rc.100"))
                 .andExpect(jsonPath("$.data.release.isGray").value(true))
@@ -269,6 +276,8 @@ class ClientReleaseContractTest {
                         .param("currentVersion", "0.1.0-rc.99"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.hasUpdate").value(true))
+                .andExpect(jsonPath("$.data.forceUpdate").value(false))
+                .andExpect(jsonPath("$.data.versionsBehind").value(0))
                 .andExpect(jsonPath("$.data.release.version").value("0.1.0-rc.100"));
 
         // Bob (not in gray list) sees published rc.84 with isGray=false.
@@ -279,6 +288,8 @@ class ClientReleaseContractTest {
                         .param("currentVersion", "0.1.0-rc.83"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.hasUpdate").value(true))
+                .andExpect(jsonPath("$.data.forceUpdate").value(false))
+                .andExpect(jsonPath("$.data.versionsBehind").value(1))
                 .andExpect(jsonPath("$.data.release.id").value(rc84))
                 .andExpect(jsonPath("$.data.release.isGray").value(false));
 
@@ -290,6 +301,8 @@ class ClientReleaseContractTest {
                         .param("currentVersion", "0.1.0-rc.84"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.hasUpdate").value(false))
+                .andExpect(jsonPath("$.data.forceUpdate").value(false))
+                .andExpect(jsonPath("$.data.versionsBehind").value(0))
                 .andExpect(jsonPath("$.data.release").value(Matchers.nullValue()));
 
         // Dynamically add Bob to rc.100 gray users via PUT while status is gray.
@@ -415,8 +428,9 @@ class ClientReleaseContractTest {
                         .header("Authorization", adminAuth))
                 .andExpect(status().isConflict());
 
-        // Publishing v6 as all archives v1; if we upload v7 (draft) then v1 (now archived oldest) gets pruned!
+        // Publishing v6 as all archives v1; uploading v7 (draft) must prune oldest draft (v4) before archived v1!
         Path v1Disk = storage.resolveSafePath(repo.findById(v1).getStoragePath());
+        Path v4Disk = storage.resolveSafePath(repo.findById(v4).getStoragePath());
         mvc.perform(post("/tpcoworkapi/admin/client-releases/" + v6 + "/publish")
                         .header("Authorization", adminAuth)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -426,11 +440,358 @@ class ClientReleaseContractTest {
 
         clock.advanceMillis(1000);
         String v7 = uploadDraft("windows", "x64", "v7.exe", "0.1.0-rc.7", "v7", "content-v7");
-        assertNull(repo.findById(v1), "Previously archived oldest v1 must now be pruned");
-        assertFalse(Files.exists(v1Disk), "Archived v1 disk file must be deleted on prune");
+        assertNull(repo.findById(v4), "Oldest draft v4 must be pruned before archived official release v1");
+        assertFalse(Files.exists(v4Disk), "Pruned draft v4 disk file must be deleted");
+        assertNotNull(repo.findById(v1), "Archived official v1 must remain while draft rows exist");
+        assertTrue(Files.isRegularFile(v1Disk));
         assertNotNull(repo.findById(v2), "Gray v2 remains protected");
+        assertNotNull(repo.findById(v5));
         assertNotNull(repo.findById(v6), "Published v6 remains protected");
         assertNotNull(repo.findById(v7));
+
+        // Once remaining drafts (v5, v7) are published/archived so no draft/withdrawn remain, oldest archived v1 is pruned.
+        mvc.perform(post("/tpcoworkapi/admin/client-releases/" + v5 + "/publish")
+                        .header("Authorization", adminAuth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"mode\":\"all\"}"))
+                .andExpect(status().isOk());
+        mvc.perform(post("/tpcoworkapi/admin/client-releases/" + v7 + "/publish")
+                        .header("Authorization", adminAuth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"mode\":\"all\"}"))
+                .andExpect(status().isOk());
+
+        clock.advanceMillis(1000);
+        String v8 = uploadDraft("windows", "x64", "v8.exe", "0.1.0-rc.8", "v8", "content-v8");
+        assertNull(repo.findById(v1), "Oldest archived v1 must be pruned once no other draft/withdrawn remain");
+        assertFalse(Files.exists(v1Disk), "Pruned archived v1 disk file must be deleted");
+        assertNotNull(repo.findById(v2), "Gray v2 remains protected");
+        assertNotNull(repo.findById(v7), "Published v7 remains protected");
+        assertNotNull(repo.findById(v8));
+    }
+
+    @Test
+    void triggersForceUpdateWhenLaggingMoreThanThreeOfficialReleases() throws Exception {
+        String bobAuth = bearer(bob);
+
+        publishOfficial("windows", "x64", "0.1.0-rc.82");
+        publishOfficial("windows", "x64", "0.1.0-rc.83");
+        publishOfficial("windows", "x64", "0.1.0-rc.84");
+        String rc85 = publishOfficial("windows", "x64", "0.1.0-rc.85");
+
+        // Lagging 1, 2, 3 official versions -> forceUpdate=false
+        for (int behind = 1; behind <= 3; behind++) {
+            String currentVersion = "0.1.0-rc." + (85 - behind);
+            mvc.perform(get("/tpcoworkapi/client-releases/check")
+                            .header("Authorization", bobAuth)
+                            .param("platform", "windows")
+                            .param("arch", "x64")
+                            .param("currentVersion", currentVersion))
+                    .andExpect(status().isOk())
+                    .andExpect(header().string("Cache-Control", "no-store"))
+                    .andExpect(jsonPath("$.data.hasUpdate").value(true))
+                    .andExpect(jsonPath("$.data.forceUpdate").value(false))
+                    .andExpect(jsonPath("$.data.versionsBehind").value(behind))
+                    .andExpect(jsonPath("$.data.release.id").value(rc85));
+        }
+
+        // Lagging 4 official versions (rc.81 vs rc.82..rc.85) -> forceUpdate=true, versionsBehind=4
+        mvc.perform(get("/tpcoworkapi/client-releases/check")
+                        .header("Authorization", bobAuth)
+                        .param("platform", "windows")
+                        .param("arch", "x64")
+                        .param("currentVersion", "0.1.0-rc.81"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.hasUpdate").value(true))
+                .andExpect(jsonPath("$.data.forceUpdate").value(true))
+                .andExpect(jsonPath("$.data.versionsBehind").value(4))
+                .andExpect(jsonPath("$.data.release.id").value(rc85));
+
+        // Up to date -> hasUpdate=false, forceUpdate=false, versionsBehind=0
+        mvc.perform(get("/tpcoworkapi/client-releases/check")
+                        .header("Authorization", bobAuth)
+                        .param("platform", "windows")
+                        .param("arch", "x64")
+                        .param("currentVersion", "0.1.0-rc.85"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.hasUpdate").value(false))
+                .andExpect(jsonPath("$.data.forceUpdate").value(false))
+                .andExpect(jsonPath("$.data.versionsBehind").value(0))
+                .andExpect(jsonPath("$.data.release").value(Matchers.nullValue()));
+    }
+
+    @Test
+    void usesSemverFallbackWhenSingleOfficialReleaseExistsWithoutFalsePositiveOnMinorJump() throws Exception {
+        String bobAuth = bearer(bob);
+
+        // Only one official release 0.1.0-rc.85 in database
+        publishOfficial("windows", "x64", "0.1.0-rc.85");
+
+        // Client on rc.80 -> SemVer fallback computes versionsBehind=5 -> forceUpdate=true
+        mvc.perform(get("/tpcoworkapi/client-releases/check")
+                        .header("Authorization", bobAuth)
+                        .param("platform", "windows")
+                        .param("arch", "x64")
+                        .param("currentVersion", "0.1.0-rc.80"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.hasUpdate").value(true))
+                .andExpect(jsonPath("$.data.versionsBehind").value(5))
+                .andExpect(jsonPath("$.data.forceUpdate").value(true));
+
+        // Client on rc.82 -> SemVer fallback computes versionsBehind=3 -> forceUpdate=false
+        mvc.perform(get("/tpcoworkapi/client-releases/check")
+                        .header("Authorization", bobAuth)
+                        .param("platform", "windows")
+                        .param("arch", "x64")
+                        .param("currentVersion", "0.1.0-rc.82"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.hasUpdate").value(true))
+                .andExpect(jsonPath("$.data.versionsBehind").value(3))
+                .andExpect(jsonPath("$.data.forceUpdate").value(false));
+
+        // Single official release on linux/x64 crossing 1 minor version (0.1.9 -> 0.2.0) -> versionsBehind=1, forceUpdate=false
+        publishOfficial("linux", "x64", "0.2.0");
+        mvc.perform(get("/tpcoworkapi/client-releases/check")
+                        .header("Authorization", bobAuth)
+                        .param("platform", "linux")
+                        .param("arch", "x64")
+                        .param("currentVersion", "0.1.9"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.hasUpdate").value(true))
+                .andExpect(jsonPath("$.data.versionsBehind").value(1))
+                .andExpect(jsonPath("$.data.forceUpdate").value(false));
+    }
+
+    @Test
+    void excludesDraftWithdrawnAndGrayFromForceUpdateLagCalculation() throws Exception {
+        String adminAuth = bearer(admin);
+        String aliceAuth = bearer(alice);
+        String bobAuth = bearer(bob);
+
+        // Publish only 2 official versions across a non-numeric prerelease->stable jump:
+        // 0.1.0-alpha.1 (archived) and 0.1.0 (published), with 3 draft/withdrawn releases in between.
+        publishOfficial("windows", "x64", "0.1.0-alpha.1");
+        clock.advanceMillis(1000);
+        uploadDraft("windows", "x64", "beta1.exe", "0.1.0-beta.1", "draft", "d1");
+        clock.advanceMillis(1000);
+        String withdrawnBeta2 = uploadDraft("windows", "x64", "beta2.exe", "0.1.0-beta.2", "withdrawn", "w1");
+        mvc.perform(post("/tpcoworkapi/admin/client-releases/" + withdrawnBeta2 + "/publish")
+                        .header("Authorization", adminAuth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"mode\":\"all\"}"))
+                .andExpect(status().isOk());
+        mvc.perform(post("/tpcoworkapi/admin/client-releases/" + withdrawnBeta2 + "/withdraw")
+                        .header("Authorization", adminAuth))
+                .andExpect(status().isOk());
+        clock.advanceMillis(1000);
+        uploadDraft("windows", "x64", "rc1.exe", "0.1.0-rc.1", "draft", "d2");
+        clock.advanceMillis(1000);
+        String stable = publishOfficial("windows", "x64", "0.1.0");
+
+        // Also create a higher withdrawn release and a higher gray release for Alice.
+        clock.advanceMillis(1000);
+        String withdrawnHigher = uploadDraft("windows", "x64", "p1.exe", "0.1.1", "withdrawn", "w2");
+        mvc.perform(post("/tpcoworkapi/admin/client-releases/" + withdrawnHigher + "/publish")
+                        .header("Authorization", adminAuth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"mode\":\"gray\",\"grayUserIds\":[\"u-alice\"]}"))
+                .andExpect(status().isOk());
+        mvc.perform(post("/tpcoworkapi/admin/client-releases/" + withdrawnHigher + "/withdraw")
+                        .header("Authorization", adminAuth))
+                .andExpect(status().isOk());
+
+        clock.advanceMillis(1000);
+        String grayHigher = uploadDraft("windows", "x64", "gray.exe", "0.1.5", "gray", "g1");
+        mvc.perform(post("/tpcoworkapi/admin/client-releases/" + grayHigher + "/publish")
+                        .header("Authorization", adminAuth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"mode\":\"gray\",\"grayUserIds\":[\"u-alice\"]}"))
+                .andExpect(status().isOk());
+
+        // Bob gets official 0.1.0: only 2 official releases > 0.1.0-alpha.0 (alpha.1 + 0.1.0); draft/withdrawn/gray excluded!
+        mvc.perform(get("/tpcoworkapi/client-releases/check")
+                        .header("Authorization", bobAuth)
+                        .param("platform", "windows")
+                        .param("arch", "x64")
+                        .param("currentVersion", "0.1.0-alpha.0"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.hasUpdate").value(true))
+                .andExpect(jsonPath("$.data.release.id").value(stable))
+                .andExpect(jsonPath("$.data.release.isGray").value(false))
+                .andExpect(jsonPath("$.data.versionsBehind").value(2))
+                .andExpect(jsonPath("$.data.forceUpdate").value(false));
+
+        // Even when lagging 5 official versions on linux/x64, a gray hit must NEVER trigger forceUpdate.
+        publishOfficial("linux", "x64", "0.1.0-rc.85");
+        clock.advanceMillis(1000);
+        String linuxGray = uploadDraft("linux", "x64", "cowork-0.1.0-rc.90.deb", "0.1.0-rc.90", "gray", "lg");
+        mvc.perform(post("/tpcoworkapi/admin/client-releases/" + linuxGray + "/publish")
+                        .header("Authorization", adminAuth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"mode\":\"gray\",\"grayUserIds\":[\"u-alice\"]}"))
+                .andExpect(status().isOk());
+
+        mvc.perform(get("/tpcoworkapi/client-releases/check")
+                        .header("Authorization", aliceAuth)
+                        .param("platform", "linux")
+                        .param("arch", "x64")
+                        .param("currentVersion", "0.1.0-rc.80"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.hasUpdate").value(true))
+                .andExpect(jsonPath("$.data.release.id").value(linuxGray))
+                .andExpect(jsonPath("$.data.release.isGray").value(true))
+                .andExpect(jsonPath("$.data.versionsBehind").value(5))
+                .andExpect(jsonPath("$.data.forceUpdate").value(false));
+
+        // Non-gray user Bob on the exact same old version DOES get forceUpdate=true against official rc.85.
+        mvc.perform(get("/tpcoworkapi/client-releases/check")
+                        .header("Authorization", bobAuth)
+                        .param("platform", "linux")
+                        .param("arch", "x64")
+                        .param("currentVersion", "0.1.0-rc.80"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.hasUpdate").value(true))
+                .andExpect(jsonPath("$.data.release.version").value("0.1.0-rc.85"))
+                .andExpect(jsonPath("$.data.release.isGray").value(false))
+                .andExpect(jsonPath("$.data.versionsBehind").value(5))
+                .andExpect(jsonPath("$.data.forceUpdate").value(true));
+
+        // On linux/arm64, keep 1 published + 2 drafts + 2 withdrawn simultaneously in DB (5 total, none pruned).
+        String armOfficial = publishOfficial("linux", "arm64", "0.1.0");
+        clock.advanceMillis(1000);
+        uploadDraft("linux", "arm64", "d1.deb", "0.1.1-draft.1", "d1", "d1");
+        clock.advanceMillis(1000);
+        uploadDraft("linux", "arm64", "d2.deb", "0.1.1-draft.2", "d2", "d2");
+        clock.advanceMillis(1000);
+        String armWd1 = uploadDraft("linux", "arm64", "w1.deb", "0.1.1-wd.1", "w1", "w1");
+        mvc.perform(post("/tpcoworkapi/admin/client-releases/" + armWd1 + "/publish")
+                        .header("Authorization", adminAuth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"mode\":\"gray\",\"grayUserIds\":[\"u-alice\"]}"))
+                .andExpect(status().isOk());
+        mvc.perform(post("/tpcoworkapi/admin/client-releases/" + armWd1 + "/withdraw")
+                        .header("Authorization", adminAuth))
+                .andExpect(status().isOk());
+        clock.advanceMillis(1000);
+        String armWd2 = uploadDraft("linux", "arm64", "w2.deb", "0.1.1-wd.2", "w2", "w2");
+        mvc.perform(post("/tpcoworkapi/admin/client-releases/" + armWd2 + "/publish")
+                        .header("Authorization", adminAuth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"mode\":\"gray\",\"grayUserIds\":[\"u-alice\"]}"))
+                .andExpect(status().isOk());
+        mvc.perform(post("/tpcoworkapi/admin/client-releases/" + armWd2 + "/withdraw")
+                        .header("Authorization", adminAuth))
+                .andExpect(status().isOk());
+
+        assertEquals(5, repo.listByTargetOrderedByCreatedDesc("linux", "arm64").size());
+        mvc.perform(get("/tpcoworkapi/client-releases/check")
+                        .header("Authorization", bobAuth)
+                        .param("platform", "linux")
+                        .param("arch", "arm64")
+                        .param("currentVersion", "0.1.0-alpha.0"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.hasUpdate").value(true))
+                .andExpect(jsonPath("$.data.release.id").value(armOfficial))
+                .andExpect(jsonPath("$.data.versionsBehind").value(1))
+                .andExpect(jsonPath("$.data.forceUpdate").value(false));
+    }
+
+    @Test
+    void prunesDraftAndWithdrawnBeforeOldestArchivedRelease() throws Exception {
+        String adminAuth = bearer(admin);
+
+        // Two official archived releases (a1, a2) + one published (p3) + one withdrawn (w4) + one draft (d5) = 5 total.
+        String a1 = publishOfficial("windows", "x64", "0.1.0-rc.1");
+        String a2 = publishOfficial("windows", "x64", "0.1.0-rc.2");
+        String p3 = publishOfficial("windows", "x64", "0.1.0-rc.3");
+
+        clock.advanceMillis(1000);
+        String w4 = uploadDraft("windows", "x64", "w4.exe", "0.1.0-rc.4", "w4", "content-w4");
+        mvc.perform(post("/tpcoworkapi/admin/client-releases/" + w4 + "/publish")
+                        .header("Authorization", adminAuth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"mode\":\"gray\",\"grayUserIds\":[\"u-alice\"]}"))
+                .andExpect(status().isOk());
+        mvc.perform(post("/tpcoworkapi/admin/client-releases/" + w4 + "/withdraw")
+                        .header("Authorization", adminAuth))
+                .andExpect(status().isOk());
+        Path w4Disk = storage.resolveSafePath(repo.findById(w4).getStoragePath());
+
+        clock.advanceMillis(1000);
+        String d5 = uploadDraft("windows", "x64", "d5.exe", "0.1.0-rc.5", "d5", "content-d5");
+        Path d5Disk = storage.resolveSafePath(repo.findById(d5).getStoragePath());
+        Path a1Disk = storage.resolveSafePath(repo.findById(a1).getStoragePath());
+
+        // Uploading 6th release (d6) must prune w4 (oldest draft/withdrawn), preserving older archived a1 & a2!
+        clock.advanceMillis(1000);
+        String d6 = uploadDraft("windows", "x64", "d6.exe", "0.1.0-rc.6", "d6", "content-d6");
+        assertNull(repo.findById(w4), "Oldest withdrawn w4 must be pruned before archived a1");
+        assertFalse(Files.exists(w4Disk));
+        assertNotNull(repo.findById(a1));
+        assertNotNull(repo.findById(a2));
+        assertNotNull(repo.findById(p3));
+        assertNotNull(repo.findById(d5));
+        assertNotNull(repo.findById(d6));
+
+        // Uploading 7th release (d7) must prune d5 (next oldest draft), still preserving a1 & a2!
+        clock.advanceMillis(1000);
+        String d7 = uploadDraft("windows", "x64", "d7.exe", "0.1.0-rc.7", "d7", "content-d7");
+        assertNull(repo.findById(d5), "Oldest draft d5 must be pruned before archived a1");
+        assertFalse(Files.exists(d5Disk));
+        assertNotNull(repo.findById(a1));
+        assertNotNull(repo.findById(a2));
+
+        // Publishing d6 and d7 turns all 5 rows into official releases (a1, a2, p3->archived, d6->archived, d7->published).
+        mvc.perform(post("/tpcoworkapi/admin/client-releases/" + d6 + "/publish")
+                        .header("Authorization", adminAuth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"mode\":\"all\"}"))
+                .andExpect(status().isOk());
+        mvc.perform(post("/tpcoworkapi/admin/client-releases/" + d7 + "/publish")
+                        .header("Authorization", adminAuth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"mode\":\"all\"}"))
+                .andExpect(status().isOk());
+
+        // Now uploading 6th release (d8) has no non-protected draft/withdrawn -> must prune oldest archived a1!
+        clock.advanceMillis(1000);
+        String d8 = uploadDraft("windows", "x64", "d8.exe", "0.1.0-rc.8", "d8", "content-d8");
+        assertNull(repo.findById(a1), "Oldest archived a1 must be pruned once no draft/withdrawn remain");
+        assertFalse(Files.exists(a1Disk));
+        assertNotNull(repo.findById(a2));
+        assertNotNull(repo.findById(p3));
+        assertNotNull(repo.findById(d6));
+        assertNotNull(repo.findById(d7));
+        assertNotNull(repo.findById(d8));
+    }
+
+    @Test
+    void validatesForceUpdateMaxLagAndJdbcOfficialQueryContract() throws Exception {
+        assertThrows(IllegalArgumentException.class, () -> new ClientReleaseService(repo, storage, 5, 0, clock));
+        assertThrows(IllegalArgumentException.class, () -> new ClientReleaseService(repo, storage, 5, -2, clock));
+
+        // Verify custom forceUpdateMaxLag=2 triggers forceUpdate at versionsBehind=3 but not at 2.
+        publishOfficial("windows", "x64", "0.1.0-rc.85");
+        ClientReleaseService stricter = new ClientReleaseService(repo, storage, 5, 2, clock);
+        assertFalse(stricter.checkUpdate("windows", "x64", "0.1.0-rc.83", bob.getId()).isForceUpdate());
+        assertEquals(2, stricter.checkUpdate("windows", "x64", "0.1.0-rc.83", bob.getId()).getVersionsBehind());
+        assertTrue(stricter.checkUpdate("windows", "x64", "0.1.0-rc.82", bob.getId()).isForceUpdate());
+        assertEquals(3, stricter.checkUpdate("windows", "x64", "0.1.0-rc.82", bob.getId()).getVersionsBehind());
+
+        JdbcTemplate jdbcMock = mock(JdbcTemplate.class);
+        when(jdbcMock.queryForList(anyString(), eq(String.class), any(), any()))
+                .thenReturn(Collections.singletonList("0.1.0-rc.85"));
+        JdbcClientReleaseRepository jdbcRepo = new JdbcClientReleaseRepository(jdbcMock);
+        List<String> versions = jdbcRepo.listOfficialVersionsByTarget("windows", "x64");
+        assertEquals(Collections.singletonList("0.1.0-rc.85"), versions);
+        verify(jdbcMock).queryForList(
+                eq("SELECT DISTINCT `version` FROM `client_releases` "
+                        + "WHERE `platform` = ? AND `arch` = ? "
+                        + "AND `status` IN ('published', 'archived') "
+                        + "AND `published_at` IS NOT NULL"),
+                eq(String.class),
+                eq("windows"),
+                eq("x64"));
     }
 
     @Test
@@ -545,6 +906,19 @@ class ClientReleaseContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.total").value(1))
                 .andExpect(jsonPath("$.data.items[0].id").value("u-emp-125"));
+    }
+
+    private String publishOfficial(String platform, String arch, String version) throws Exception {
+        clock.advanceMillis(1000);
+        String ext = "windows".equals(platform) ? ".exe" : ".deb";
+        String id = uploadDraft(platform, arch, "cowork-" + version + ext, version, "notes-" + version, "pkg-" + version);
+        mvc.perform(post("/tpcoworkapi/admin/client-releases/" + id + "/publish")
+                        .header("Authorization", bearer(admin))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"mode\":\"all\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("published"));
+        return id;
     }
 
     private String uploadDraft(String platform, String arch, String fileName, String version, String notes, String body)
@@ -703,6 +1077,21 @@ class ClientReleaseContractTest {
                 }
             }
             return result;
+        }
+
+        @Override
+        public List<String> listOfficialVersionsByTarget(String platform, String arch) {
+            Set<String> result = new LinkedHashSet<>();
+            for (ReleaseRow r : releases.values()) {
+                if (!r.getPlatform().equals(platform) || !r.getArch().equals(arch)) {
+                    continue;
+                }
+                if (("published".equals(r.getStatus()) || "archived".equals(r.getStatus()))
+                        && r.getPublishedAt() != null) {
+                    result.add(r.getVersion());
+                }
+            }
+            return new ArrayList<>(result);
         }
 
         @Override
