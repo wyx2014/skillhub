@@ -24,7 +24,7 @@ public class PluginCatalogService {
     private final String baseUrl;
     private final Map<String, Entry> cache = Collections.synchronizedMap(new LinkedHashMap<String, Entry>(128, .75f, true) {
         @Override
-        protected boolean removeEldestEntry(Map.Entry<String, Entry> eldest) {
+        protected boolean removeEldestEntry(Map.Entry<String, PluginCatalogService.Entry> eldest) {
             return size() > 128;
         }
     });
