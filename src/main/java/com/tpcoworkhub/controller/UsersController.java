@@ -14,12 +14,16 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.util.Optional;
 
 @RestController
 @RequestMapping("/tpcoworkapi/users")
@@ -134,6 +138,23 @@ public class UsersController {
         }
     }
 
+    public static class DesktopHandoffStatusResponse {
+        private final String status;
+
+        public DesktopHandoffStatusResponse(String status) {
+            this.status = status;
+        }
+
+        public String getStatus() {
+            return status;
+        }
+
+        @Override
+        public String toString() {
+            return "DesktopHandoffStatusResponse{status=" + status + "}";
+        }
+    }
+
     /**
      * Issues a short-lived single-use handoff code storing the caller's raw Bearer accessToken verbatim
      * for desktop protocol login (`dsh://auth?code=...`). Protected by AuthInterceptor and DB user check.
@@ -155,7 +176,8 @@ public class UsersController {
             return noStoreError(HttpStatus.UNAUTHORIZED, "未登录或登录已过期");
         }
         try {
-            DesktopHandoffCodeService.IssuedCode issued = desktopHandoffCodeService.issue(accessToken);
+            DesktopHandoffCodeService.IssuedCode issued =
+                    desktopHandoffCodeService.issue(dbUser.getId(), accessToken);
             return ResponseEntity.ok()
                     .cacheControl(CacheControl.noStore())
                     .body(Result.success(new DesktopHandoffCodeResponse(issued.getCode(), issued.getExpiresIn())));
@@ -175,13 +197,44 @@ public class UsersController {
         if (!DesktopHandoffCodeService.isValidCodeFormat(code)) {
             return noStoreError(HttpStatus.UNAUTHORIZED, "授权码无效或已过期");
         }
-        String accessToken = desktopHandoffCodeService.exchange(code);
-        if (accessToken == null) {
+        Optional<String> accessToken = desktopHandoffCodeService.exchange(code);
+        if (!accessToken.isPresent()) {
             return noStoreError(HttpStatus.UNAUTHORIZED, "授权码无效或已过期");
         }
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.noStore())
-                .body(Result.success(new DesktopHandoffExchangeResponse(accessToken)));
+                .body(Result.success(new DesktopHandoffExchangeResponse(accessToken.get())));
+    }
+
+    /**
+     * Queries the lifecycle status ("pending", "completed", or "expired") of a handoff code
+     * issued by the currently authenticated user. Always returns HTTP 200 for authenticated users
+     * so portal polling does not trigger global HTTP error interceptors on expired/unknown codes.
+     */
+    @GetMapping("/desktop-handoff-status")
+    public ResponseEntity<Result<DesktopHandoffStatusResponse>> getDesktopHandoffStatus(
+            @RequestAttribute(value = AuthInterceptor.AUTH_USER_ATTR, required = false) AuthUser principal,
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestParam(value = "code", required = false) String code) {
+        AuthUser authenticated = principal;
+        if (authenticated == null) {
+            String accessToken = extractBearerToken(authorization);
+            if (accessToken != null) {
+                authenticated = tokenService.verify(accessToken);
+            }
+        }
+        if (authenticated == null) {
+            return noStoreError(HttpStatus.UNAUTHORIZED, "未登录或登录已过期");
+        }
+        Users dbUser = usersService.getById(authenticated.getId());
+        if (dbUser == null) {
+            return noStoreError(HttpStatus.UNAUTHORIZED, "未登录或登录已过期");
+        }
+        DesktopHandoffCodeService.HandoffStatus status =
+                desktopHandoffCodeService.queryStatus(code, dbUser.getId());
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .body(Result.success(new DesktopHandoffStatusResponse(status.getValue())));
     }
 
     private static String extractBearerToken(String authorization) {

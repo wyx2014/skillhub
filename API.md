@@ -128,9 +128,9 @@ Content-Type: application/json
 
 网站和 tp-coworkdsh 均读取 `accessToken`，客户端同时兼容旧服务的 `token/user` 返回。已有访问凭证继续有效，桌面浏览器授权回传的 `token` 字段装载当前访问凭证。
 
-### 桌面协议登录一次性短码（签发与兑换）
+### 桌面协议登录一次性短码（签发、兑换与状态查询）
 
-测试与生产环境桌面端统一采用「30 秒一次性短码 + `dsh://auth?code=...`」协议登录，短码仅存服务端内存（不建数据库表），默认有效期 30 秒（`TPCOWORKHUB_AUTH_DESKTOP_HANDOFF_TTL_MS`，允许范围 `5000`–`120000` ms），所有响应均携带 `Cache-Control: no-store`。
+测试与生产环境桌面端统一采用「30 秒一次性短码 + `dsh://auth?code=...`」协议登录，短码仅存服务端内存（不建数据库表），默认有效期 30 秒（`TPCOWORKHUB_AUTH_DESKTOP_HANDOFF_TTL_MS`，允许范围 `5000`–`120000` ms），兑换成功后立刻擦除内存中的 `accessToken` 并将 `completed` 状态保留 60 秒供门户轮询感知，所有响应均携带 `Cache-Control: no-store`。
 
 #### 1. 签发短码（门户 `/sso/cowork-redirect` 调用）
 
@@ -139,7 +139,7 @@ POST /tpcoworkapi/users/desktop-handoff-code
 Authorization: Bearer <accessToken>
 ```
 
-需携带有效访问凭证（与 `AuthInterceptor`、`users:me` 校验方式完全一致，拒绝 `refreshToken`，并实时查库校验账号存在）。测试与生产内网网关下，同域前端页面（`/sso/cowork-redirect`）须按 `web/src/lib/api-url.ts` 与 `deploy/nginx-tpcoworkapi.conf` 的双层前缀规则调用 `POST /tpcoworkapi/tpcoworkapi/users/desktop-handoff-code`。服务端将原始 `accessToken` 原样绑定至 43 位 Base64URL 随机短码并返回：
+需携带有效访问凭证（与 `AuthInterceptor`、`users:me` 校验方式完全一致，拒绝 `refreshToken`，并实时查库校验账号存在）。测试与生产内网网关下，同域前端页面（`/sso/cowork-redirect`）须按 `web/src/lib/api-url.ts` 与 `deploy/nginx-tpcoworkapi.conf` 的双层前缀规则调用 `POST /tpcoworkapi/tpcoworkapi/users/desktop-handoff-code`。服务端将签发者 `userId` 与原始 `accessToken` 原样绑定至 43 位 Base64URL 随机短码并返回：
 
 ```json
 {
@@ -152,7 +152,7 @@ Authorization: Bearer <accessToken>
 }
 ```
 
-未登录或凭证无效返回 HTTP `401`（`{ "code": 401, "message": "未登录或登录已过期", "data": null }`）；并发活跃短码达到内存上限（默认 `10,000`）时清理过期条目后若仍满，返回 HTTP `503`。
+未登录或凭证无效返回 HTTP `401`（`{ "code": 401, "message": "未登录或登录已过期", "data": null }`）；并发活跃短码达到内存上限（默认 `10,000`）时先清理已过期与超过 60 秒留存期的条目，若仍满则返回 HTTP `503`。
 
 #### 2. 兑换凭证（TP Cowork 桌面 Host 调用）
 
@@ -165,7 +165,28 @@ Content-Type: application/json
 { "code": "<43位base64url>" }
 ```
 
-该接口在 `AuthInterceptor` 中显式放行，无需 `Authorization` 请求头。服务端校验 `code` 匹配 `^[A-Za-z0-9_-]{32,128}$` 并原子单次消费：有效且未过期时返回 HTTP `200` 及 `{ "code": 200, "message": "success", "data": { "accessToken": "<原始access_token>" } }`；格式非法、不存在、已消费或已过期均返回 HTTP `401` 及 `{ "code": 401, "message": "授权码无效或已过期", "data": null }`。详见[桌面登录说明](doc/desktop-auth.md)。
+该接口在 `AuthInterceptor` 中显式放行，无需 `Authorization` 请求头。服务端校验 `code` 匹配 `^[A-Za-z0-9_-]{32,128}$` 并原子单次消费：仅当处于 `pending` 且未过期时返回 HTTP `200` 及 `{ "code": 200, "message": "success", "data": { "accessToken": "<原始access_token>" } }`，同时立刻将内存中的 `accessToken` 擦除为 `null` 并将状态转为 `completed`（留存 60 秒）；格式非法、不存在、已消费或已过期均返回 HTTP `401` 及 `{ "code": 401, "message": "授权码无效或已过期", "data": null }`。
+
+#### 3. 查询短码兑换状态（门户 `/sso/cowork-redirect` 轮询调用）
+
+```text
+GET /tpcoworkapi/users/desktop-handoff-status?code=<43位base64url>
+Authorization: Bearer <accessToken>
+```
+
+受 `AuthInterceptor` 保护并实时查库校验当前登录账号存在（未登录、无效 Token、`refreshToken` 或账号不存在均返回 HTTP `401` + `Cache-Control: no-store`）。测试与生产内网网关下，同域前端页面（`/sso/cowork-redirect`）须按双层前缀规则调用 `GET /tpcoworkapi/tpcoworkapi/users/desktop-handoff-status?code=...`（本地直连 Spring Boot 使用单层 `GET /tpcoworkapi/users/desktop-handoff-status?code=...`）。已登录请求统一返回 HTTP `200` + `Cache-Control: no-store`：
+
+```json
+{
+  "code": 200,
+  "message": "success",
+  "data": {
+    "status": "pending"
+  }
+}
+```
+
+`data.status` 仅取三个小写值：`pending`（本人签发、尚未兑换且在 30 秒 TTL 内）、`completed`（桌面端已完成兑换且在 60 秒状态留存期内）、`expired`（超时未兑换、超过 60 秒留存期、格式非法、不存在或归属其他用户的短码；统一返回 HTTP `200` 以避免泄露他人短码状态及触发前端全局错误提示）。详见[桌面登录说明](doc/desktop-auth.md)。
 
 ## 我的 Skills
 
