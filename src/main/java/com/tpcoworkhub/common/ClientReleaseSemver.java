@@ -11,6 +11,7 @@ import java.util.regex.Pattern;
 public final class ClientReleaseSemver {
 
     private static final int MAX_LENGTH = 64;
+    private static final BigInteger MAX_INT = BigInteger.valueOf(Integer.MAX_VALUE);
     private static final Pattern SEMVER = Pattern.compile(
             "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)"
                     + "(?:-([0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*))?"
@@ -63,13 +64,71 @@ public final class ClientReleaseSemver {
     }
 
     /**
+     * Strips optional SemVer build metadata ({@code +...}) so versions with identical precedence share one key.
+     */
+    public static String canonicalPrecedence(String version) {
+        validate(version);
+        int plus = version.indexOf('+');
+        return plus >= 0 ? version.substring(0, plus) : version;
+    }
+
+    /**
      * Compares two valid SemVer strings according to SemVer 2.0.0 §11.
      * Build metadata (+...) is ignored for precedence.
      */
     public static int compare(String left, String right) {
-        Parsed a = parse(left);
-        Parsed b = parse(right);
+        return compareParsed(parse(left), parse(right));
+    }
 
+    /**
+     * Estimates how many release steps {@code currentVersion} lags behind {@code latestVersion}
+     * purely from SemVer coordinates as a fallback when full release history is not yet accumulated.
+     * Returns {@code 0} when {@code latestVersion <= currentVersion}, and at least {@code 1} when newer.
+     */
+    public static int estimateVersionLag(String currentVersion, String latestVersion) {
+        Parsed current = parse(currentVersion);
+        Parsed latest = parse(latestVersion);
+        if (compareParsed(latest, current) <= 0) {
+            return 0;
+        }
+
+        if (latest.major.compareTo(current.major) > 0) {
+            return Math.max(1, clampPositiveInt(latest.major.subtract(current.major)));
+        }
+
+        if (latest.minor.compareTo(current.minor) > 0) {
+            return Math.max(1, clampPositiveInt(latest.minor.subtract(current.minor)));
+        }
+
+        if (latest.patch.compareTo(current.patch) > 0) {
+            if (current.prerelease.length == 0 && latest.prerelease.length == 0) {
+                return Math.max(1, clampPositiveInt(latest.patch.subtract(current.patch)));
+            }
+            return 1;
+        }
+
+        // Same major.minor.patch: compare matching numeric pre-release suffix (<prefix>.<digits> or <digits>).
+        if (current.prerelease.length > 0 && current.prerelease.length == latest.prerelease.length) {
+            int lastIdx = current.prerelease.length - 1;
+            boolean samePrefix = true;
+            for (int i = 0; i < lastIdx; i++) {
+                if (!current.prerelease[i].equals(latest.prerelease[i])) {
+                    samePrefix = false;
+                    break;
+                }
+            }
+            if (samePrefix
+                    && DIGITS_ONLY.matcher(current.prerelease[lastIdx]).matches()
+                    && DIGITS_ONLY.matcher(latest.prerelease[lastIdx]).matches()) {
+                BigInteger diff = new BigInteger(latest.prerelease[lastIdx])
+                        .subtract(new BigInteger(current.prerelease[lastIdx]));
+                return Math.max(1, clampPositiveInt(diff));
+            }
+        }
+        return 1;
+    }
+
+    private static int compareParsed(Parsed a, Parsed b) {
         int cmp = a.major.compareTo(b.major);
         if (cmp != 0) {
             return cmp;
@@ -119,6 +178,16 @@ public final class ClientReleaseSemver {
             }
         }
         return Integer.compare(a.prerelease.length, b.prerelease.length);
+    }
+
+    private static int clampPositiveInt(BigInteger value) {
+        if (value.signum() <= 0) {
+            return 0;
+        }
+        if (value.compareTo(MAX_INT) > 0) {
+            return Integer.MAX_VALUE;
+        }
+        return value.intValue();
     }
 
     private static Parsed parse(String version) {

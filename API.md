@@ -502,7 +502,7 @@ Authorization: Bearer <token>
 
 ## 客户端在线更新（Client Releases）
 
-所有客户端在线更新接口均需携带有效 `Authorization: Bearer <token>` 并返回 `Cache-Control: no-store`；管理端接口回库实时校验管理员角色。安装包按 `(platform, arch)` 维度自动保留最近 `TPCOWORKHUB_RELEASE_MAX_RETAINED_PER_TARGET`（默认 5）个版本，自动清理时永不删除处于 `published` 或 `gray` 状态的生效版本。详细内网部署说明见 [客户端在线更新与部署指南](doc/client-releases-update.md)。
+所有客户端在线更新接口均需携带有效 `Authorization: Bearer <token>` 并返回 `Cache-Control: no-store`；管理端接口回库实时校验管理员角色。安装包按 `(platform, arch)` 维度自动保留最近 `TPCOWORKHUB_RELEASE_MAX_RETAINED_PER_TARGET`（默认 5）个版本，自动清理时永不删除处于 `published` 或 `gray` 状态的生效版本，非活跃版本优先清理最旧的 `draft`/`withdrawn` 再清理更老的 `archived` 正式版本，以保证正式发布历史统计准确。当客户端落后正式版本数超过 `TPCOWORKHUB_RELEASE_FORCE_UPDATE_MAX_LAG`（默认 3，即落后 ≥ 4 个正式版本）时，服务端自动返回 `forceUpdate: true`（管理后台不设手动开关）。详细内网部署说明见 [客户端在线更新与部署指南](doc/client-releases-update.md)。
 
 ### 客户端检查更新
 
@@ -513,6 +513,8 @@ Authorization: Bearer <token>
 
 按标准 SemVer 2.0.0（支持 `-rc.N` 预发布号，例如 `0.1.0-rc.100 > 0.1.0-rc.99`、`0.1.0 > 0.1.0-rc.99`）在当前 `(platform, arch)` 下汇总两类候选版本：当前登录用户命中的 `gray` 版本与全员 `published` 版本；在所有高于 `currentVersion` 的候选中取语义版本最高的一条返回。`arch` 缺省默认为 `x64`。
 
+响应同时返回自动判定的 `versionsBehind`（落后正式版本数）与 `forceUpdate`（是否强制更新）：服务端仅统计同 `(platform, arch)` 下 `status IN ('published', 'archived')` 且 `published_at IS NOT NULL` 的去重正式版本数 `publishedCountBehind`（绝不计入 `draft`、`withdrawn`、`gray`），并与 SemVer 版本号跨度兜底估算值 `semverLag`（同 `major.minor.patch` 同前缀数字预发布序号取差值、无预发布补丁版本取 `patch` 差值、跨 `minor`/`major` 仅取对应位差值避免误伤单次版本升级，其余返回 `1`）取最大值 `versionsBehind = max(publishedCountBehind, semverLag)`；当且仅当命中的不是灰度包（`release.isGray == false`）且 `versionsBehind > forceUpdateMaxLag`（默认 `> 3`，由 `TPCOWORKHUB_RELEASE_FORCE_UPDATE_MAX_LAG` 配置）时返回 `forceUpdate: true`，灰度测试包永远返回 `forceUpdate: false`。
+
 有可用更新时返回：
 
 ```json
@@ -521,6 +523,8 @@ Authorization: Bearer <token>
   "message": "success",
   "data": {
     "hasUpdate": true,
+    "forceUpdate": false,
+    "versionsBehind": 2,
     "release": {
       "id": "...",
       "version": "0.1.0-rc.85",
@@ -531,13 +535,13 @@ Authorization: Bearer <token>
       "sha256": "...",
       "releaseNotes": "...",
       "publishedAt": 1765900000000,
-      "isGray": true
+      "isGray": false
     }
   }
 }
 ```
 
-无可用更新时返回 `{ "code": 200, "message": "success", "data": { "hasUpdate": false, "release": null } }`。
+无可用更新时返回 `{ "code": 200, "message": "success", "data": { "hasUpdate": false, "release": null, "forceUpdate": false, "versionsBehind": 0 } }`。
 
 ### 客户端流式下载（支持 Range 断点续传）
 

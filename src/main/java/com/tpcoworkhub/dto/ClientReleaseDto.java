@@ -229,5 +229,7 @@ public final class ClientReleaseDto {
     public static class ClientReleaseCheckResponse {
         private boolean hasUpdate;
         private ClientReleaseInfo release;
+        private boolean forceUpdate;
+        private int versionsBehind;
     }
 }

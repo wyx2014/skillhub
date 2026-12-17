@@ -144,6 +144,16 @@ public class JdbcClientReleaseRepository implements ClientReleaseRepository {
     }
 
     @Override
+    public List<String> listOfficialVersionsByTarget(String platform, String arch) {
+        return jdbc.queryForList(
+                "SELECT DISTINCT `version` FROM `client_releases` "
+                        + "WHERE `platform` = ? AND `arch` = ? "
+                        + "AND `status` IN ('published', 'archived') "
+                        + "AND `published_at` IS NOT NULL",
+                String.class, platform, arch);
+    }
+
+    @Override
     public void insertRelease(ReleaseRow row) {
         jdbc.update(
                 "INSERT INTO `client_releases` (" + RELEASE_COLUMNS + ") "
