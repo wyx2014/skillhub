@@ -327,11 +327,7 @@
             </button>
             <details v-if="selectedVersion" class="install-help">
               <summary>{{ t('如何安装到 TP Cowork？') }} <ChevronDown :size="15" /></summary>
-              <ol>
-                <li>{{ t('在桌面端打开「工具箱」中的「技能」。') }}</li>
-                <li>{{ t('点击「导入技能」，选择「从 ZIP 技能包导入」。') }}</li>
-                <li>{{ t('选择刚下载的 ZIP，核对并确认导入后，在「我的技能」中查看。') }}</li>
-              </ol>
+              <p>{{ t('打开 TP Cowork 桌面端，在「技能商店」中搜索「{name}」即可直接下载安装。', { name: item.skill.displayName }) }}</p>
             </details>
           </div>
         </section>
@@ -1022,14 +1018,11 @@ async function deleteSkill() {
 .install-help[open] summary svg {
   transform: rotate(180deg);
 }
-.install-help ol {
-  list-style: decimal;
-  padding-left: 20px;
+.install-help p {
   margin: 12px 0 2px;
   color: #424e62;
-}
-.install-help li + li {
-  margin-top: 6px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
 }
 .trial-prompt {
   padding: 16px 20px;
