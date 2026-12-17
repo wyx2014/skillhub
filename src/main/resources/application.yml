@@ -29,6 +29,11 @@ tpcoworkhub:
   feedback:
     storage-dir: ${TPCOWORKHUB_FEEDBACK_STORAGE_DIR:./data/feedback-uploads}
     max-storage-bytes: ${TPCOWORKHUB_FEEDBACK_MAX_STORAGE_BYTES:2147483648}
+  releases:
+    storage-dir: ${TPCOWORKHUB_RELEASE_STORAGE_DIR:./data/release-packages}
+    max-file-bytes: ${TPCOWORKHUB_RELEASE_MAX_FILE_BYTES:1073741824}
+    chunk-size-bytes: ${TPCOWORKHUB_RELEASE_CHUNK_SIZE_BYTES:5242880}
+    max-retained-per-target: ${TPCOWORKHUB_RELEASE_MAX_RETAINED_PER_TARGET:5}
 
 spring:
   servlet:

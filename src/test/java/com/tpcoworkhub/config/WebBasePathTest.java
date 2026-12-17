@@ -3,8 +3,11 @@ package com.tpcoworkhub.config;
 import com.tpcoworkhub.auth.AuthInterceptor;
 import com.tpcoworkhub.auth.DesktopHandoffCodeService;
 import com.tpcoworkhub.auth.TokenService;
+import com.tpcoworkhub.controller.ClientReleaseAdminController;
+import com.tpcoworkhub.controller.ClientReleaseController;
 import com.tpcoworkhub.controller.SpaController;
 import com.tpcoworkhub.controller.UsersController;
+import com.tpcoworkhub.service.ClientReleaseService;
 import com.tpcoworkhub.service.UsersService;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.AfterEach;
@@ -43,6 +46,11 @@ class WebBasePathTest {
         DesktopHandoffCodeService desktopHandoffCodeService() {
             return new DesktopHandoffCodeService(30_000L);
         }
+
+        @Bean
+        ClientReleaseService clientReleaseService() {
+            return Mockito.mock(ClientReleaseService.class);
+        }
     }
 
     @BeforeEach
@@ -50,6 +58,7 @@ class WebBasePathTest {
         context = new AnnotationConfigWebApplicationContext();
         context.setServletContext(new MockServletContext());
         context.register(TestConfig.class, WebConfig.class, SpaController.class, UsersController.class,
+                ClientReleaseController.class, ClientReleaseAdminController.class,
                 AuthInterceptor.class, TokenService.class);
         context.refresh();
         mvc = MockMvcBuilders.webAppContextSetup(context).build();
@@ -65,6 +74,7 @@ class WebBasePathTest {
         for (String path : new String[]{"/tp-cowork", "/tp-cowork/", "/tp-cowork/login",
                 "/tp-cowork/desktop/authorize", "/tp-cowork/admin/review", "/tp-cowork/admin/skill-auth",
                 "/tp-cowork/admin/mcp", "/admin/mcp",
+                "/tp-cowork/admin/client-releases", "/admin/client-releases",
                 "/tp-cowork/admin/online-users", "/tp-cowork/skills/publish", "/tp-cowork/author/skills/sample"}) {
             mvc.perform(get(path).queryParam("state", "test-state"))
                     .andExpect(status().isOk()).andExpect(forwardedUrl("/index.html"));
@@ -101,5 +111,16 @@ class WebBasePathTest {
                 .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
                 .andExpect(jsonPath("$.code").value(401))
                 .andExpect(jsonPath("$.message").value("授权码无效或已过期"));
+
+        // Client release check and admin endpoints must require Bearer auth via AuthInterceptor.
+        mvc.perform(get("/tpcoworkapi/client-releases/check")
+                        .queryParam("platform", "windows")
+                        .queryParam("currentVersion", "0.1.0-rc.83"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")));
+
+        mvc.perform(get("/tpcoworkapi/admin/client-releases"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")));
     }
 }

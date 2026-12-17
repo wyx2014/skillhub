@@ -80,6 +80,8 @@ class DatabaseMigrationTest {
         verify(jdbc).execute(contains("CREATE TABLE IF NOT EXISTS `mcp_roles`"));
         verify(jdbc).execute(contains("CREATE TABLE IF NOT EXISTS `mcp_role_servers`"));
         verify(jdbc).execute(contains("CREATE TABLE IF NOT EXISTS `mcp_role_users`"));
+        verify(jdbc).execute(contains("CREATE TABLE IF NOT EXISTS `client_releases`"));
+        verify(jdbc).execute(contains("CREATE TABLE IF NOT EXISTS `client_release_gray_users`"));
         verify(jdbc).update(contains("UPDATE `skills` SET `skill_name` = ?"), eq("self-improvement"), eq("skill-1"));
         verify(jdbc).update(contains("UPDATE `skills` SET `skill_name` = ?"), eq("legacy-skill"), eq("skill-2"));
     }

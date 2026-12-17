@@ -10,6 +10,7 @@ import {
   Languages,
   Lightbulb,
   LogOut,
+  Package,
   Plug,
   Server,
   ShieldCheck,
@@ -43,6 +44,7 @@ const navGroups = [
       { name: 'admin-skill-auth', label: 'Skill 白名单', icon: ShieldCheck },
       { name: 'admin-mcp', label: 'MCP 管理', icon: Plug },
       { name: 'admin-model-fallback', label: '模型兜底', icon: Server },
+      { name: 'admin-client-releases', label: '客户端版本', icon: Package },
     ],
   },
 ]
