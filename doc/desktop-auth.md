@@ -22,16 +22,20 @@ sequenceDiagram
     B->>S: POST /tpcoworkapi/tpcoworkapi/users/desktop-handoff-code (Bearer accessToken)
     S-->>B: 200 { code: 200, message: "success", data: { code, expiresIn: 30 } }
     B->>D: 唤起 dsh://auth?code=<43位base64url>
+    B->>S: 轮询 GET /tpcoworkapi/tpcoworkapi/users/desktop-handoff-status?code=... (Bearer accessToken)
+    S-->>B: 200 { code: 200, message: "success", data: { status: "pending" } }
     D->>S: POST /tpcoworkapi/users/desktop-handoff-exchange { code }（匿名，无 Authorization）
     S-->>D: 200 { code: 200, message: "success", data: { accessToken } }
+    B->>S: 轮询 GET /tpcoworkapi/tpcoworkapi/users/desktop-handoff-status?code=... (Bearer accessToken)
+    S-->>B: 200 { code: 200, message: "success", data: { status: "completed" } }
     D->>S: POST /tpcoworkapi/convex/query (users:me) 验证账号并保存凭证
 ```
 
 ### 安全与内存存储约定
 
-短码映射仅保存在 SkillHub 进程内存（`ConcurrentHashMap`，不建数据库表），由 `DesktopHandoffCodeService` 管理：使用 `SecureRandom` 生成 32 字节随机熵并编码为无填充 43 位 Base64URL 字符串；默认有效期 30 秒，可通过 `tpcoworkhub.auth.desktop-handoff-ttl-ms`（环境变量 `TPCOWORKHUB_AUTH_DESKTOP_HANDOFF_TTL_MS`）配置，启动时严格校验范围为 `5000`–`120000` ms。
+短码映射仅保存在 SkillHub 进程内存（`ConcurrentHashMap`，不建数据库表），由 `DesktopHandoffCodeService` 管理：使用 `SecureRandom` 生成 32 字节随机熵并编码为无填充 43 位 Base64URL 字符串；签发时记录签发者 `userId`、`accessToken`、过期时间（默认 30 秒，可通过 `tpcoworkhub.auth.desktop-handoff-ttl-ms` / 环境变量 `TPCOWORKHUB_AUTH_DESKTOP_HANDOFF_TTL_MS` 配置，启动时严格校验范围为 `5000`–`120000` ms）及初始状态 `PENDING`。
 
-兑换时通过 `map.remove(code)` 严格原子单次消费，过期、不存在、已消费或格式不匹配 `^[A-Za-z0-9_-]{32,128}$` 的短码均立即拒绝。写入时惰性清理过期条目，并限制最大并发活跃容量为 `10,000` 条（达到上限时先清理过期条目，仍满则返回 HTTP `503`）。服务端日志严禁输出 `code` 或 `accessToken` 明文；所有成功与错误响应均强制携带 `Cache-Control: no-store`。
+兑换时通过 `entries.computeIfPresent(code, ...)` 严格原子单次消费：仅当处于 `PENDING` 且未过期时返回原始 `accessToken`，并立刻将内存中的 `accessToken` 擦除为 `null`、将状态转为 `COMPLETED` 保留 `60,000` ms（60 秒）供门户轮询感知；任何重复兑换、过期、不存在或格式不匹配 `^[A-Za-z0-9_-]{32,128}$` 的短码均立即拒绝。状态查询严格校验当前登录用户与签发者 `userId` 一致，非本人、格式非法、不存在或已超时的短码一律返回 `expired` 不泄露他人状态。写入与查询时惰性清理过期 `PENDING` 条目及超过 60 秒留存期的 `COMPLETED` 条目，并限制最大并发活跃容量为 `10,000` 条（达到上限时先执行清理，仍满则返回 HTTP `503`）。服务端日志及对象 `toString()` 严禁输出 `code` 或 `accessToken` 明文；所有成功与错误响应均强制携带 `Cache-Control: no-store`。
 
 ### 接口 1：签发一次性短码（门户 `/sso/cowork-redirect` 调用）
 
@@ -97,15 +101,40 @@ sequenceDiagram
 
 桌面 Host 拿到 `data.accessToken` 后，继续调用 `POST /tpcoworkapi/convex/query`（`users:me`）校验账号信息并保存桌面登录凭证，再按既有流程拉取 `GET /tpcoworkapi/client-config`。
 
+### 接口 3：查询短码兑换状态（门户 `/sso/cowork-redirect` 轮询调用）
+
+- **后端真实路径**：`GET /tpcoworkapi/users/desktop-handoff-status?code=<43位base64url>`
+- **测试 / 生产内网网关前端调用路径**：`GET /tpcoworkapi/tpcoworkapi/users/desktop-handoff-status?code=...`（与 `web/src/lib/api-url.ts` 生产构建规则一致；内网 Nginx 按 [deploy/nginx-tpcoworkapi.conf](../deploy/nginx-tpcoworkapi.conf) 剥离外层 `/tpcoworkapi` 前缀后转发至后端 `GET /tpcoworkapi/users/desktop-handoff-status?code=...`。本地直连 Spring Boot 或 `VITE_API_GATEWAY_PREFIX=""` 场景则直接调用单层 `GET /tpcoworkapi/users/desktop-handoff-status?code=...`。）
+- **鉴权方式**：与 `POST /tpcoworkapi/users/desktop-handoff-code` 完全一致，受 `AuthInterceptor` 保护，要求携带有效 `Authorization: Bearer <accessToken>`（拒绝 `refreshToken`）并实时查库确认当前账号存在；未登录、Token 无效或账号不存在时返回 HTTP `401`（`Cache-Control: no-store`）。
+
+已登录请求统一返回 HTTP `200`（`Cache-Control: no-store`），即使短码已过期、不存在、格式非法或归属其他用户也返回 HTTP `200` + `status: "expired"`，既防止探测他人短码状态，也避免门户前端 axios 拦截器误弹全局错误提示：
+
+```json
+{
+  "code": 200,
+  "message": "success",
+  "data": {
+    "status": "pending"
+  }
+}
+```
+
+| `data.status` | 含义 | 门户页面建议行为 |
+| --- | --- | --- |
+| `"pending"` | 当前用户签发的短码尚未兑换且在 30 秒 TTL 内 | 保持加载态并继续短暂轮询 |
+| `"completed"` | 桌面端已成功兑换该短码（在兑换后 60 秒留存期内可查询，原 `accessToken` 已从内存擦除） | 立即结束加载态，展示「已完成桌面登录」 |
+| `"expired"` | 超过 30 秒 TTL 未兑换、超过 60 秒状态留存期、缺少/格式非法、不存在或归属其他用户 | 停止轮询，提示用户点击「重新打开 TP Cowork」重新签发短码 |
+
 ### 门户 `/sso/cowork-redirect` 对接示例
 
-同域门户页面 `/sso/cowork-redirect` 在完成内网 SSO 换取 SkillHub `accessToken` 后，按需保存网页登录态到 `localStorage['tpcoworkhub.token']`；当需要登录 TP Cowork 桌面端时，调用双层网关路径 `POST /tpcoworkapi/tpcoworkapi/users/desktop-handoff-code` 申请一次性短码，并跳转 `dsh://auth?code=...`：
+同域门户页面 `/sso/cowork-redirect` 在完成内网 SSO 换取 SkillHub `accessToken` 后，按需保存网页登录态到 `localStorage['tpcoworkhub.token']`；当需要登录 TP Cowork 桌面端时，调用双层网关路径 `POST /tpcoworkapi/tpcoworkapi/users/desktop-handoff-code` 申请一次性短码，跳转 `dsh://auth?code=...`，并轮询 `GET /tpcoworkapi/tpcoworkapi/users/desktop-handoff-status?code=...` 感知桌面端完成登录：
 
 ```ts
 const TOKEN_KEY = 'tpcoworkhub.token'
 // 测试 / 生产内网网关下走双层前缀（见 web/src/lib/api-url.ts 与 deploy/nginx-tpcoworkapi.conf）；
-// 本地直连 Spring Boot 时改为 '/tpcoworkapi/users/desktop-handoff-code'。
+// 本地直连 Spring Boot 时改为 '/tpcoworkapi/users/desktop-handoff-code' 与 '/tpcoworkapi/users/desktop-handoff-status'。
 const HANDOFF_CODE_URL = '/tpcoworkapi/tpcoworkapi/users/desktop-handoff-code'
+const HANDOFF_STATUS_URL = '/tpcoworkapi/tpcoworkapi/users/desktop-handoff-status'
 
 interface HandoffCodeResult {
   code: number
@@ -113,7 +142,13 @@ interface HandoffCodeResult {
   data: { code: string; expiresIn: number } | null
 }
 
-export async function launchDesktopWithHandoffCode(accessToken: string): Promise<string> {
+interface HandoffStatusResult {
+  code: number
+  message: string
+  data: { status: 'pending' | 'completed' | 'expired' } | null
+}
+
+export async function launchDesktopWithHandoffCode(accessToken: string): Promise<{ code: string; deepLink: string }> {
   localStorage.setItem(TOKEN_KEY, accessToken)
 
   const response = await fetch(HANDOFF_CODE_URL, {
@@ -131,7 +166,26 @@ export async function launchDesktopWithHandoffCode(accessToken: string): Promise
 
   const deepLink = `dsh://auth?code=${encodeURIComponent(payload.data.code)}`
   window.location.href = deepLink
-  return deepLink
+  return { code: payload.data.code, deepLink }
+}
+
+export async function queryDesktopHandoffStatus(
+  accessToken: string,
+  code: string,
+): Promise<'pending' | 'completed' | 'expired'> {
+  const response = await fetch(`${HANDOFF_STATUS_URL}?code=${encodeURIComponent(code)}`, {
+    method: 'GET',
+    cache: 'no-store',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      Accept: 'application/json',
+    },
+  })
+  const payload = (await response.json()) as HandoffStatusResult
+  if (!response.ok || payload.code !== 200 || !payload.data?.status) {
+    throw new Error(payload.message || '查询桌面登录状态失败')
+  }
+  return payload.data.status
 }
 ```
 

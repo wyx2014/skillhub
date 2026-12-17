@@ -105,7 +105,11 @@ class LoginContractTest {
         AuthInterceptor interceptor = new AuthInterceptor();
         ReflectionTestUtils.setField(interceptor, "tokenService", tokens);
         mvc = MockMvcBuilders.standaloneSetup(controller, new ProtectedController())
-                .addMappedInterceptors(new String[]{"/protected", "/tpcoworkapi/users/desktop-handoff-code"}, interceptor)
+                .addMappedInterceptors(new String[]{
+                        "/protected",
+                        "/tpcoworkapi/users/desktop-handoff-code",
+                        "/tpcoworkapi/users/desktop-handoff-status"
+                }, interceptor)
                 .build();
     }
 
@@ -410,5 +414,175 @@ class LoginContractTest {
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
                 .andExpect(jsonPath("$.code").value(503));
+    }
+
+    @Test
+    void desktopHandoffStatusRequiresValidAuthenticatedUserAndRejectsRefreshOrDeletedUser() throws Exception {
+        JsonNode session = login();
+        String accessToken = session.get("accessToken").asText();
+        String refreshToken = session.get("refreshToken").asText();
+        String dummyCode = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+        mvc.perform(get("/tpcoworkapi/users/desktop-handoff-status").queryParam("code", dummyCode))
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
+                .andExpect(jsonPath("$.code").value(401));
+
+        mvc.perform(get("/tpcoworkapi/users/desktop-handoff-status")
+                        .queryParam("code", dummyCode)
+                        .header("Authorization", "Bearer invalid-token"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
+                .andExpect(jsonPath("$.code").value(401));
+
+        mvc.perform(get("/tpcoworkapi/users/desktop-handoff-status")
+                        .queryParam("code", dummyCode)
+                        .header("Authorization", "Bearer " + refreshToken))
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
+                .andExpect(jsonPath("$.code").value(401));
+
+        when(users.getById("user-id")).thenReturn(null);
+        mvc.perform(get("/tpcoworkapi/users/desktop-handoff-status")
+                        .queryParam("code", dummyCode)
+                        .header("Authorization", "Bearer " + accessToken))
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
+                .andExpect(jsonPath("$.code").value(401));
+    }
+
+    @Test
+    void desktopHandoffStatusTracksLifecycleWithOwnerIsolationAndWipesTokenOnExchange() throws Exception {
+        JsonNode session = login();
+        String accessToken = session.get("accessToken").asText();
+
+        Users otherUser = new Users();
+        otherUser.setId("other-user-id");
+        otherUser.setUsername("bob");
+        otherUser.setRole("user");
+        when(users.getById("other-user-id")).thenReturn(otherUser);
+        String otherAccessToken = tokens.issueSession(otherUser).getAccessToken();
+
+        MvcResult issueResult = mvc.perform(post("/tpcoworkapi/users/desktop-handoff-code")
+                        .header("Authorization", "Bearer " + accessToken))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
+                .andReturn();
+        String code = mapper.readTree(issueResult.getResponse().getContentAsString()).at("/data/code").asText();
+
+        // Owner queries right after issue -> pending.
+        mvc.perform(get("/tpcoworkapi/users/desktop-handoff-status")
+                        .queryParam("code", code)
+                        .header("Authorization", "Bearer " + accessToken))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.message").value("success"))
+                .andExpect(jsonPath("$.data.status").value("pending"));
+
+        // Different user querying same code -> HTTP 200 expired (no leakage).
+        mvc.perform(get("/tpcoworkapi/users/desktop-handoff-status")
+                        .queryParam("code", code)
+                        .header("Authorization", "Bearer " + otherAccessToken))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value("expired"));
+
+        // Desktop exchanges once -> token returned, stored accessToken erased immediately.
+        mvc.perform(post("/tpcoworkapi/users/desktop-handoff-exchange")
+                        .contentType("application/json")
+                        .content(mapper.createObjectNode().put("code", code).toString()))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.accessToken").value(accessToken));
+        assertFalse(handoffCodes.hasStoredAccessToken(code));
+
+        // Second exchange must still return 401.
+        mvc.perform(post("/tpcoworkapi/users/desktop-handoff-exchange")
+                        .contentType("application/json")
+                        .content(mapper.createObjectNode().put("code", code).toString()))
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
+                .andExpect(jsonPath("$.code").value(401));
+
+        // Owner sees completed; other user still sees expired.
+        mvc.perform(get("/tpcoworkapi/users/desktop-handoff-status")
+                        .queryParam("code", code)
+                        .header("Authorization", "Bearer " + accessToken))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value("completed"));
+
+        mvc.perform(get("/tpcoworkapi/users/desktop-handoff-status")
+                        .queryParam("code", code)
+                        .header("Authorization", "Bearer " + otherAccessToken))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value("expired"));
+
+        // Still completed right before 60s retention boundary; expired at 60s.
+        handoffClock.advanceMillis(59_999L);
+        mvc.perform(get("/tpcoworkapi/users/desktop-handoff-status")
+                        .queryParam("code", code)
+                        .header("Authorization", "Bearer " + accessToken))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value("completed"));
+
+        handoffClock.advanceMillis(1L);
+        mvc.perform(get("/tpcoworkapi/users/desktop-handoff-status")
+                        .queryParam("code", code)
+                        .header("Authorization", "Bearer " + accessToken))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value("expired"));
+    }
+
+    @Test
+    void desktopHandoffStatusReturnsHttp200ExpiredForTtlTimeoutMissingAndMalformedCodes() throws Exception {
+        JsonNode session = login();
+        String accessToken = session.get("accessToken").asText();
+
+        MvcResult issueResult = mvc.perform(post("/tpcoworkapi/users/desktop-handoff-code")
+                        .header("Authorization", "Bearer " + accessToken))
+                .andExpect(status().isOk())
+                .andReturn();
+        String code = mapper.readTree(issueResult.getResponse().getContentAsString()).at("/data/code").asText();
+
+        // Advance past 30s TTL without exchanging -> HTTP 200 expired.
+        handoffClock.advanceMillis(30_000L);
+        mvc.perform(get("/tpcoworkapi/users/desktop-handoff-status")
+                        .queryParam("code", code)
+                        .header("Authorization", "Bearer " + accessToken))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value("expired"));
+
+        // Missing query parameter -> HTTP 200 expired.
+        mvc.perform(get("/tpcoworkapi/users/desktop-handoff-status")
+                        .header("Authorization", "Bearer " + accessToken))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value("expired"));
+
+        // Empty, malformed, and unknown well-formed codes -> HTTP 200 expired.
+        for (String candidate : new String[]{"", "short", "bad!char-code-that-is-longer-than-32-chars",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}) {
+            mvc.perform(get("/tpcoworkapi/users/desktop-handoff-status")
+                            .queryParam("code", candidate)
+                            .header("Authorization", "Bearer " + accessToken))
+                    .andExpect(status().isOk())
+                    .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.data.status").value("expired"));
+        }
     }
 }

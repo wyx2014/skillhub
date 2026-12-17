@@ -96,8 +96,15 @@ class WebBasePathTest {
         mvc.perform(get("/tpcoworkapi/users/desktop-auth-config"))
                 .andExpect(status().isNotFound());
 
-        // Issue endpoint is protected by AuthInterceptor.
+        // Issue and status endpoints are protected by AuthInterceptor.
         mvc.perform(post("/tpcoworkapi/users/desktop-handoff-code"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
+                .andExpect(jsonPath("$.code").value(401))
+                .andExpect(jsonPath("$.message").value("未登录或登录已过期"));
+
+        mvc.perform(get("/tpcoworkapi/users/desktop-handoff-status")
+                        .queryParam("code", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"))
                 .andExpect(status().isUnauthorized())
                 .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")))
                 .andExpect(jsonPath("$.code").value(401))
