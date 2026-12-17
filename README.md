@@ -67,6 +67,7 @@ docker compose logs --tail=100 app
 - 启动时自动补齐版本表、企业白名单配置表（`skill_auth_policy`）、反馈诊断表（`feedback` 扩展列与 `feedback_attachments`）并扩展简介字段；不会清空技能或历史版本。
 - 企业 Skill 内网白名单可通过管理后台「Skill 白名单」（`/admin/skill-auth`）维护，也可通过 `TPCOWORKHUB_SKILL_AUTH_TARGETS_JSON` 在首次建库时初始化默认规则，并通过 `TPCOWORKHUB_SKILL_AUTH_INSECURE_HOSTS` 配置允许 `http` 协议的内网测试主机（默认 `isptest.tpasset.com`）。
 - 反馈诊断包与截图默认落盘到 `TPCOWORKHUB_FEEDBACK_STORAGE_DIR`（本地默认 `./data/feedback-uploads`，Docker Compose 持久化挂载 `/data/feedback-uploads`），总磁盘配额由 `TPCOWORKHUB_FEEDBACK_MAX_STORAGE_BYTES` 控制（默认 2 GiB）；Nginx 需将 `client_max_body_size` 配置为 `25m` 以支持最大 10 MiB 诊断包与最多 5 张截图上传。
+- 客户端在线更新安装包默认落盘到 `TPCOWORKHUB_RELEASE_STORAGE_DIR`（本地默认 `./data/release-packages`，Docker Compose 持久化挂载独立卷 `release-packages:/data/release-packages`），后台按 5 MB 分片上传并在每个 `(platform, arch)` 下自动保留最近 5 个版本（生效版本受保护）；详细接口与内网 Nginx 流式下载配置见 [API.md](API.md) 和 [客户端在线更新说明](doc/client-releases-update.md)。
 - 已有技能如有版本记录可直接查看。只有旧式单条记录、没有文件快照的技能需由作者发布一次文件版本；页面不会虚构历史版本。
 
 ## 生产部署

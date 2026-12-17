@@ -479,6 +479,70 @@ Authorization: Bearer <token>
 | GET / PUT | `/tpcoworkapi/admin/mcp/roles/{id}/users` | 兼容接口：读取或原子替换角色关联的员工 `usernames` |
 | GET | `/tpcoworkapi/admin/mcp/users?q=&limit=100` | 兼容接口：按 `username` / `display_name` / `department` 检索员工目录与当前 MCP 角色 |
 
+## 客户端在线更新（Client Releases）
+
+所有客户端在线更新接口均需携带有效 `Authorization: Bearer <token>` 并返回 `Cache-Control: no-store`；管理端接口回库实时校验管理员角色。安装包按 `(platform, arch)` 维度自动保留最近 `TPCOWORKHUB_RELEASE_MAX_RETAINED_PER_TARGET`（默认 5）个版本，自动清理时永不删除处于 `published` 或 `gray` 状态的生效版本。详细内网部署说明见 [客户端在线更新与部署指南](doc/client-releases-update.md)。
+
+### 客户端检查更新
+
+```text
+GET /tpcoworkapi/client-releases/check?platform=windows&arch=x64&currentVersion=0.1.0-rc.83
+Authorization: Bearer <token>
+```
+
+按标准 SemVer 2.0.0（支持 `-rc.N` 预发布号，例如 `0.1.0-rc.100 > 0.1.0-rc.99`、`0.1.0 > 0.1.0-rc.99`）在当前 `(platform, arch)` 下汇总两类候选版本：当前登录用户命中的 `gray` 版本与全员 `published` 版本；在所有高于 `currentVersion` 的候选中取语义版本最高的一条返回。`arch` 缺省默认为 `x64`。
+
+有可用更新时返回：
+
+```json
+{
+  "code": 200,
+  "message": "success",
+  "data": {
+    "hasUpdate": true,
+    "release": {
+      "id": "...",
+      "version": "0.1.0-rc.85",
+      "platform": "windows",
+      "arch": "x64",
+      "fileName": "TP-Cowork-Setup-0.1.0-rc.85.exe",
+      "fileSize": 134217728,
+      "sha256": "...",
+      "releaseNotes": "...",
+      "publishedAt": 1765900000000,
+      "isGray": true
+    }
+  }
+}
+```
+
+无可用更新时返回 `{ "code": 200, "message": "success", "data": { "hasUpdate": false, "release": null } }`。
+
+### 客户端流式下载（支持 Range 断点续传）
+
+```text
+GET /tpcoworkapi/client-releases/{id}/download
+Authorization: Bearer <token>
+Range: bytes=0-5242879
+```
+
+仅当目标版本处于 `published`，或处于 `gray` 且当前用户在灰度名单内时允许下载，草稿、已撤回、历史版本或未命中灰度的请求返回 403，版本不存在返回 404。支持标准单段 HTTP `Range` 断点续传（返回 `206 Partial Content`、`Accept-Ranges: bytes`、`Content-Range`、`Content-Length`、`Content-Disposition`；非法或越界范围返回 `416` 及 `Content-Range: bytes */<size>`）。
+
+### 管理员客户端版本接口
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/tpcoworkapi/admin/client-releases/uploads/init` | 初始化 5MB 分片上传；校验 `platform`（`windows`/`linux`/`macos`）、`arch`（`x64`/`arm64`）、文件名与平台扩展名（windows 仅 `.exe`、linux 仅 `.deb`、macos 仅 `.dmg`/`.zip`）及大小上限（默认 1GB），惰性清理超过 24 小时未完成分片目录，返回 `{ uploadId, chunkSize, totalChunks }` |
+| PUT | `/tpcoworkapi/admin/client-releases/uploads/{uploadId}/chunks/{index}` | `application/octet-stream` 流式写入第 `index` 片（单片严格不超过 `chunkSize`），支持单片重试覆盖 |
+| POST | `/tpcoworkapi/admin/client-releases/uploads/{uploadId}/complete` | 请求体 `{ version, releaseNotes?, totalChunks }`；校验 SemVer 与同 `(platform, arch)` 版本唯一性，按序流式合并并计算 `sha256` 与精确 `fileSize`，清理临时分片目录并创建 `draft` 记录，立即触发按 `(platform, arch)` 保留最近 5 个版本裁剪 |
+| GET | `/tpcoworkapi/admin/client-releases?platform=&arch=&page=&size=` | 分页查询客户端版本列表及每条的 `grayUserCount` |
+| GET | `/tpcoworkapi/admin/client-releases/users?q=&page=&pageSize=` | 服务端分页检索用户目录（按姓名/账号/部门搜索，无 100 人上限），供灰度选人弹窗使用 |
+| GET | `/tpcoworkapi/admin/client-releases/{id}` | 查询版本详情与当前灰度用户列表 |
+| PUT | `/tpcoworkapi/admin/client-releases/{id}` | 更新 `releaseNotes` 和/或 `grayUserIds`（处于 `gray` 状态时允许动态增减灰度人员，且至少保留 1 人） |
+| POST | `/tpcoworkapi/admin/client-releases/{id}/publish` | 请求体 `{ "mode": "gray" \| "all", "grayUserIds"?: string[] }`；`gray` 模式至少选 1 人；`all` 模式自动将同 `(platform, arch)` 旧 `published` 版本置为 `archived` 并触发 5 版本裁剪 |
+| POST | `/tpcoworkapi/admin/client-releases/{id}/withdraw` | 撤回当前 `published` 或 `gray` 版本为 `withdrawn`，客户端立即停止收到推送 |
+| DELETE | `/tpcoworkapi/admin/client-releases/{id}` | 删除非生效版本（`draft`/`archived`/`withdrawn`）及其磁盘安装包文件；生效中的 `published`/`gray` 须先撤回才允许删除（否则返回 409） |
+
 ## Web
 
 启动服务后访问：

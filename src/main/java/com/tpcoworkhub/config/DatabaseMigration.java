@@ -220,6 +220,32 @@ public class DatabaseMigration implements CommandLineRunner {
                 "UNIQUE KEY `uk_mcp_role_user` (`role_id`, `username`)," +
                 "KEY `idx_mcp_role_users_username` (`username`)" +
                 ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+        jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS `client_releases` (" +
+                "`id` VARCHAR(64) PRIMARY KEY," +
+                "`platform` VARCHAR(16) NOT NULL," +
+                "`arch` VARCHAR(16) NOT NULL DEFAULT 'x64'," +
+                "`version` VARCHAR(64) NOT NULL," +
+                "`release_notes` TEXT," +
+                "`file_name` VARCHAR(255) NOT NULL," +
+                "`storage_path` VARCHAR(512) NOT NULL," +
+                "`file_size` BIGINT NOT NULL," +
+                "`sha256` CHAR(64) NOT NULL," +
+                "`status` VARCHAR(16) NOT NULL," +
+                "`published_at` BIGINT," +
+                "`created_by` VARCHAR(64)," +
+                "`created_at` BIGINT NOT NULL," +
+                "`updated_at` BIGINT NOT NULL," +
+                "UNIQUE KEY `uk_client_releases_target_version` (`platform`, `arch`, `version`)," +
+                "KEY `idx_client_releases_target_status` (`platform`, `arch`, `status`)," +
+                "KEY `idx_client_releases_target_created` (`platform`, `arch`, `created_at`)" +
+                ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+        jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS `client_release_gray_users` (" +
+                "`release_id` VARCHAR(64) NOT NULL," +
+                "`user_id` VARCHAR(64) NOT NULL," +
+                "`created_at` BIGINT NOT NULL," +
+                "PRIMARY KEY (`release_id`, `user_id`)," +
+                "KEY `idx_client_release_gray_user_id` (`user_id`)" +
+                ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
     }
 
     private void ensureColumn(String table, String column, String definition) {

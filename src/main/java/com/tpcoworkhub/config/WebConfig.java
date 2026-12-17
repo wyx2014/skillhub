@@ -33,7 +33,9 @@ public class WebConfig implements WebMvcConfigurer {
                         "/tpcoworkapi/feedback/feature-requests", "/tpcoworkapi/admin/feedback",
                         "/tpcoworkapi/admin/feedback/**", "/tpcoworkapi/admin/online-users",
                         "/tpcoworkapi/admin/online-users/**", "/tpcoworkapi/admin/skill-auth/**",
-                        "/tpcoworkapi/mcp/**", "/tpcoworkapi/admin/mcp/**");
+                        "/tpcoworkapi/mcp/**", "/tpcoworkapi/admin/mcp/**",
+                        "/tpcoworkapi/client-releases/**",
+                        "/tpcoworkapi/admin/client-releases", "/tpcoworkapi/admin/client-releases/**");
     }
 
     @Override
@@ -42,6 +44,6 @@ public class WebConfig implements WebMvcConfigurer {
                 .allowedOriginPatterns("*")
                 .allowedMethods("GET", "POST", "PUT", "DELETE", "OPTIONS")
                 .allowedHeaders("*")
-                .exposedHeaders("Authorization");
+                .exposedHeaders("Authorization", "Content-Disposition", "Content-Range", "Accept-Ranges", "Content-Length");
     }
 }

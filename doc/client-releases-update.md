@@ -1,0 +1,61 @@
+# TP Cowork 客户端在线更新服务端与内网部署说明
+
+SkillHub 提供 TP Cowork 桌面端安装包托管、灰度验证、全员发布与断点续传下载能力。管理员在管理后台「客户端版本」（`/tp-cowork/admin/client-releases`）上传 `.exe`（Windows）或 `.deb`（麒麟 Linux）安装包后，可先选定内部测试员工做灰度验证，验证通过后再一键全员发布；若发现异常可随时撤回，客户端会立即停止收到推送。
+
+## 存储卷与磁盘容量管理
+
+客户端安装包属于大体积二进制文件（单个最大支持 1 GB），独立落盘在 `TPCOWORKHUB_RELEASE_STORAGE_DIR` 指定的目录中，不写入数据库 BLOB 字段。在生产容器部署中（`docker-compose.prod.yml`），已新增独立持久化卷 `release-packages` 挂载到容器内 `/data/release-packages`，与反馈附件目录（`/data/feedback-uploads`）和数据库卷隔离，避免容器重建时安装包丢失。
+
+为防止长期发版把内网服务器磁盘撑爆，服务端按 `(platform, arch)` 维度（例如 `windows / x64`、`linux / x64`、`linux / arm64`）自动只保留最近 `TPCOWORKHUB_RELEASE_MAX_RETAINED_PER_TARGET`（默认 5）个版本。每次上传完成或执行「全员发布」将旧版本归档后，系统会自动从最旧的非活跃记录（`draft`、`archived`、`withdrawn`）开始删除数据库记录与磁盘文件；当前正在生效的 `published` 与 `gray` 版本受保护，绝不会被自动误删。超过 24 小时未完成合并的临时分片目录（`.uploads/`）会在下次上传初始化时自动惰性清理。
+
+## 为什么不用放大 Nginx 的 25m 上传限制
+
+现网 Nginx 默认配置了 `client_max_body_size 25m`，且 Java 后端容器默认堆内存仅 512 MB（`-Xms256m -Xmx512m`）。后台管理页上传大安装包时采用 **5 MB 固定分片上传**（`TPCOWORKHUB_RELEASE_CHUNK_SIZE_BYTES=5242880`），每一片请求体只有 5 MB，远低于 Nginx 25m 与 Spring Boot 12MB/25MB 限制，同时支持单分片失败重试。所有分片到达后，后端使用 64 KB 固定缓冲区顺序流式合并到目标文件并同步计算 `SHA-256`，整个过程堆内存占用保持在几 MB 以内，不会触发 OOM。
+
+## 内网生产 Nginx 配置要点
+
+安装包上传无需修改全局 `client_max_body_size 25m`。但客户端下载上百 MB 安装包时，如果 Nginx 开启了默认代理缓冲（`proxy_buffering on`）或读超时过短（默认 60 秒），容易导致下载被代理中断或占满 Nginx 临时磁盘。请在承载 Web 与接口转发的 Nginx `server` 块中，将 `deploy/nginx-tpcoworkapi.conf` 中新增的两个 `/client-releases/` 前缀规则放在原有 `/tpcoworkapi/` 规则同级（Nginx 会优先匹配更长的前缀 `^~`）：
+
+```nginx
+location ^~ /tpcoworkapi/tpcoworkapi/client-releases/ {
+    proxy_pass http://127.0.0.1:8080/tpcoworkapi/client-releases/;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;
+    proxy_read_timeout 300s;
+    proxy_send_timeout 300s;
+    client_max_body_size 25m;
+}
+
+location ^~ /tpcoworkapi/client-releases/ {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;
+    proxy_read_timeout 300s;
+    proxy_send_timeout 300s;
+    client_max_body_size 25m;
+}
+```
+
+大白话解释这两项参数：`proxy_buffering off;` 让 Nginx 边从 Java 服务端读数据边直接发给员工电脑，支持断点续传（`Range` 206）且不占代理临时磁盘；`proxy_read_timeout 300s;` 和 `proxy_send_timeout 300s;` 防止内网带宽较慢时下载超过 60 秒被 Nginx 误断连。改完配置后执行 `nginx -t && nginx -s reload` 即可生效。
+
+## 环境变量一览
+
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `TPCOWORKHUB_RELEASE_STORAGE_DIR` | `./data/release-packages`（容器内 `/data/release-packages`） | 安装包与临时分片根目录 |
+| `TPCOWORKHUB_RELEASE_MAX_FILE_BYTES` | `1073741824`（1 GiB） | 单个安装包允许的最大字节数 |
+| `TPCOWORKHUB_RELEASE_CHUNK_SIZE_BYTES` | `5242880`（5 MiB） | 分片上传每片最大字节数 |
+| `TPCOWORKHUB_RELEASE_MAX_RETAINED_PER_TARGET` | `5` | 每个 `(platform, arch)` 自动保留的最近版本数量 |
+
+## 常用发版操作流程
+
+1. 进入管理后台「客户端版本」，点击右上角「发布新版本」，将打包好的 `.exe` 或 `.deb` 文件拖入弹窗，页面会自动识别平台、架构和版本号（支持手动调整），填写发行说明后开始分片上传。
+2. 上传完成后版本默认为「草稿」状态，不会推送给任何员工。点击该行「灰度发布」，通过姓名、账号或部门搜索并分页勾选测试员工，确认开启灰度。
+3. 灰度员工在 TP Cowork 中检查更新时会优先看到更高的灰度版本，其余员工继续看到原全员发布版本。灰度验证期间可随时点击「灰度名单」增减测试人员。
+4. 验证通过后点击「全员发布」，同平台架构下原有的已发布版本会自动转为「历史版本」，新版本立即面向全员推送。若发现线上问题，点击「撤回」即可瞬间停止推送。
