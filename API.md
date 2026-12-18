@@ -502,7 +502,7 @@ Authorization: Bearer <token>
 
 ## 客户端在线更新（Client Releases）
 
-所有客户端在线更新接口均需携带有效 `Authorization: Bearer <token>` 并返回 `Cache-Control: no-store`；管理端接口回库实时校验管理员角色。安装包按 `(platform, arch)` 维度自动保留最近 `TPCOWORKHUB_RELEASE_MAX_RETAINED_PER_TARGET`（默认 5）个版本，自动清理时永不删除处于 `published` 或 `gray` 状态的生效版本，非活跃版本优先清理最旧的 `draft`/`withdrawn` 再清理更老的 `archived` 正式版本，以保证正式发布历史统计准确。当客户端落后正式版本数超过 `TPCOWORKHUB_RELEASE_FORCE_UPDATE_MAX_LAG`（默认 3，即落后 ≥ 4 个正式版本）时，服务端自动返回 `forceUpdate: true`（管理后台不设手动开关）。详细内网部署说明见 [客户端在线更新与部署指南](doc/client-releases-update.md)。
+所有客户端在线更新接口均需携带有效 `Authorization: Bearer <token>` 并返回 `Cache-Control: no-store`；管理端接口回库实时校验管理员角色。安装包按 `(platform, arch)` 维度自动保留最近 `TPCOWORKHUB_RELEASE_MAX_RETAINED_PER_TARGET`（默认 5）个仍有安装包的版本（`status <> 'purged'`），自动清理时永不删除处于 `published` 或 `gray` 状态的生效版本，非活跃版本优先彻底删除最旧的 `draft`/`withdrawn`（删磁盘文件、灰度名单与数据库记录），再清理更老的 `archived` 正式版本（删除其磁盘安装包与灰度名单，并将记录 `status` 置为 `purged` 不再占用 5 个安装包名额，同时保留版本号与 `published_at` 历史元数据供强制更新精准计数）。当客户端落后正式版本数超过 `TPCOWORKHUB_RELEASE_FORCE_UPDATE_MAX_LAG`（默认 3，即落后 ≥ 4 个正式版本）时，服务端自动返回 `forceUpdate: true`（管理后台不设手动开关）。详细内网部署说明见 [客户端在线更新与部署指南](doc/client-releases-update.md)。
 
 ### 客户端检查更新
 
@@ -513,7 +513,7 @@ Authorization: Bearer <token>
 
 按标准 SemVer 2.0.0（支持 `-rc.N` 预发布号，例如 `0.1.0-rc.100 > 0.1.0-rc.99`、`0.1.0 > 0.1.0-rc.99`）在当前 `(platform, arch)` 下汇总两类候选版本：当前登录用户命中的 `gray` 版本与全员 `published` 版本；在所有高于 `currentVersion` 的候选中取语义版本最高的一条返回。`arch` 缺省默认为 `x64`。
 
-响应同时返回自动判定的 `versionsBehind`（落后正式版本数）与 `forceUpdate`（是否强制更新）：服务端仅统计同 `(platform, arch)` 下 `status IN ('published', 'archived')` 且 `published_at IS NOT NULL` 的去重正式版本数 `publishedCountBehind`（绝不计入 `draft`、`withdrawn`、`gray`），并与 SemVer 版本号跨度兜底估算值 `semverLag`（同 `major.minor.patch` 同前缀数字预发布序号取差值、无预发布补丁版本取 `patch` 差值、跨 `minor`/`major` 仅取对应位差值避免误伤单次版本升级，其余返回 `1`）取最大值 `versionsBehind = max(publishedCountBehind, semverLag)`；当且仅当命中的不是灰度包（`release.isGray == false`）且 `versionsBehind > forceUpdateMaxLag`（默认 `> 3`，由 `TPCOWORKHUB_RELEASE_FORCE_UPDATE_MAX_LAG` 配置）时返回 `forceUpdate: true`，灰度测试包永远返回 `forceUpdate: false`。
+响应同时返回自动判定的 `versionsBehind`（落后正式版本数）与 `forceUpdate`（是否强制更新）：服务端仅统计同 `(platform, arch)` 下曾经在 SkillHub 全员正式发布过（`status IN ('published', 'archived', 'purged')` 且 `published_at IS NOT NULL`）的去重版本中 SemVer 严格高于 `currentVersion` 的数量（绝不计入 `draft`、`withdrawn`、`gray` 或未上传的测试跳号，不做版本号差值估算）；当且仅当命中的不是灰度包（`release.isGray == false`）且 `versionsBehind > forceUpdateMaxLag`（默认 `> 3`，由 `TPCOWORKHUB_RELEASE_FORCE_UPDATE_MAX_LAG` 配置）时返回 `forceUpdate: true`，灰度测试包永远返回 `forceUpdate: false`。
 
 有可用更新时返回：
 
@@ -551,7 +551,7 @@ Authorization: Bearer <token>
 Range: bytes=0-5242879
 ```
 
-仅当目标版本处于 `published`，或处于 `gray` 且当前用户在灰度名单内时允许下载，草稿、已撤回、历史版本或未命中灰度的请求返回 403，版本不存在返回 404。支持标准单段 HTTP `Range` 断点续传（返回 `206 Partial Content`、`Accept-Ranges: bytes`、`Content-Range`、`Content-Length`、`Content-Disposition`；非法或越界范围返回 `416` 及 `Content-Range: bytes */<size>`）。
+仅当目标版本处于 `published`，或处于 `gray` 且当前用户在灰度名单内时允许下载；已清理历史包（`purged`）或版本不存在返回 404，草稿、已撤回、历史归档版本或未命中灰度的请求返回 403。支持标准单段 HTTP `Range` 断点续传（返回 `206 Partial Content`、`Accept-Ranges: bytes`、`Content-Range`、`Content-Length`、`Content-Disposition`；非法或越界范围返回 `416` 及 `Content-Range: bytes */<size>`）。
 
 ### 管理员客户端版本接口
 
@@ -560,13 +560,13 @@ Range: bytes=0-5242879
 | POST | `/tpcoworkapi/admin/client-releases/uploads/init` | 初始化 5MB 分片上传；校验 `platform`（`windows`/`linux`/`macos`）、`arch`（`x64`/`arm64`）、文件名与平台扩展名（windows 仅 `.exe`、linux 仅 `.deb`、macos 仅 `.dmg`/`.zip`）及大小上限（默认 1GB），惰性清理超过 24 小时未完成分片目录，返回 `{ uploadId, chunkSize, totalChunks }` |
 | PUT | `/tpcoworkapi/admin/client-releases/uploads/{uploadId}/chunks/{index}` | `application/octet-stream` 流式写入第 `index` 片（单片严格不超过 `chunkSize`），支持单片重试覆盖 |
 | POST | `/tpcoworkapi/admin/client-releases/uploads/{uploadId}/complete` | 请求体 `{ version, releaseNotes?, totalChunks }`；校验 SemVer 与同 `(platform, arch)` 版本唯一性，按序流式合并并计算 `sha256` 与精确 `fileSize`，清理临时分片目录并创建 `draft` 记录，立即触发按 `(platform, arch)` 保留最近 5 个版本裁剪 |
-| GET | `/tpcoworkapi/admin/client-releases?platform=&arch=&page=&size=` | 分页查询客户端版本列表及每条的 `grayUserCount` |
+| GET | `/tpcoworkapi/admin/client-releases?platform=&arch=&page=&size=` | 分页查询客户端版本列表及每条的 `grayUserCount`（默认排除安装包已清理的 `purged` 历史记录，仅展示最近保留的安装包版本） |
 | GET | `/tpcoworkapi/admin/client-releases/users?q=&page=&pageSize=` | 服务端分页检索用户目录（按姓名/账号/部门搜索，无 100 人上限），供灰度选人弹窗使用 |
-| GET | `/tpcoworkapi/admin/client-releases/{id}` | 查询版本详情与当前灰度用户列表 |
-| PUT | `/tpcoworkapi/admin/client-releases/{id}` | 更新 `releaseNotes` 和/或 `grayUserIds`（处于 `gray` 状态时允许动态增减灰度人员，且至少保留 1 人） |
-| POST | `/tpcoworkapi/admin/client-releases/{id}/publish` | 请求体 `{ "mode": "gray" \| "all", "grayUserIds"?: string[] }`；`gray` 模式至少选 1 人；`all` 模式自动将同 `(platform, arch)` 旧 `published` 版本置为 `archived` 并触发 5 版本裁剪 |
-| POST | `/tpcoworkapi/admin/client-releases/{id}/withdraw` | 撤回当前 `published` 或 `gray` 版本为 `withdrawn`，客户端立即停止收到推送 |
-| DELETE | `/tpcoworkapi/admin/client-releases/{id}` | 删除非生效版本（`draft`/`archived`/`withdrawn`）及其磁盘安装包文件；生效中的 `published`/`gray` 须先撤回才允许删除（否则返回 409） |
+| GET | `/tpcoworkapi/admin/client-releases/{id}` | 查询版本详情与当前灰度用户列表（`purged` 历史记录返回 404） |
+| PUT | `/tpcoworkapi/admin/client-releases/{id}` | 更新 `releaseNotes` 和/或 `grayUserIds`（处于 `gray` 状态时允许动态增减灰度人员，且至少保留 1 人；`purged` 历史记录返回 400） |
+| POST | `/tpcoworkapi/admin/client-releases/{id}/publish` | 请求体 `{ "mode": "gray" \| "all", "grayUserIds"?: string[] }`；`gray` 模式至少选 1 人；`all` 模式自动将同 `(platform, arch)` 旧 `published` 版本置为 `archived` 并触发 5 版本裁剪；`purged` 历史记录返回 400 |
+| POST | `/tpcoworkapi/admin/client-releases/{id}/withdraw` | 撤回当前 `published` 或 `gray` 版本为 `withdrawn`，客户端立即停止收到推送；`purged` 历史记录返回 400 |
+| DELETE | `/tpcoworkapi/admin/client-releases/{id}` | 删除非生效版本（`draft`/`archived`/`withdrawn`）及其磁盘安装包文件；生效中的 `published`/`gray` 须先撤回才允许删除（否则返回 409）；`purged` 历史计数记录不可删除（返回 404） |
 
 ## Web
 

@@ -6,13 +6,13 @@ SkillHub 提供 TP Cowork 桌面端安装包托管、灰度验证、全员发布
 
 客户端安装包属于大体积二进制文件（单个最大支持 1 GB），独立落盘在 `TPCOWORKHUB_RELEASE_STORAGE_DIR` 指定的目录中，不写入数据库 BLOB 字段。在生产容器部署中（`docker-compose.prod.yml`），已新增独立持久化卷 `release-packages` 挂载到容器内 `/data/release-packages`，与反馈附件目录（`/data/feedback-uploads`）和数据库卷隔离，避免容器重建时安装包丢失。
 
-为防止长期发版把内网服务器磁盘撑爆，服务端按 `(platform, arch)` 维度（例如 `windows / x64`、`linux / x64`、`linux / arm64`）自动只保留最近 `TPCOWORKHUB_RELEASE_MAX_RETAINED_PER_TARGET`（默认 5）个版本。每次上传完成或执行「全员发布」将旧版本归档后，系统会自动裁剪超出的非活跃记录与磁盘文件：当前正在生效的 `published` 与 `gray` 版本受保护绝不会被误删，非活跃版本中优先清理最旧的 `draft` 和 `withdrawn` 记录，只有在不存余可清理草稿/撤回记录时才清理更老的 `archived` 正式版本，避免草稿或撤回包挤掉近期正式发布历史。超过 24 小时未完成合并的临时分片目录（`.uploads/`）会在下次上传初始化时自动惰性清理。
+为防止长期发版把内网服务器磁盘撑爆，服务端按 `(platform, arch)` 维度（例如 `windows / x64`、`linux / x64`、`linux / arm64`）自动只保留最近 `TPCOWORKHUB_RELEASE_MAX_RETAINED_PER_TARGET`（默认 5）个仍有安装包的版本（`status <> 'purged'`）。每次上传完成或执行「全员发布」将旧版本归档后，系统会自动裁剪超出的非活跃记录与磁盘文件：当前正在生效的 `published` 与 `gray` 版本受保护绝不会被误删；非活跃版本中优先彻底删除最旧的 `draft` 和 `withdrawn`（清理磁盘文件、灰度名单与数据库行）；若仍超出名额需要清理更老的 `archived` 正式版本，则删除其磁盘安装包与灰度名单，并将记录 `status` 更新为 `purged`（不再占 5 个安装包名额且管理后台列表默认隐藏、禁止下载与发布/撤回/编辑/删除），仅保留版本号与 `published_at` 历史元数据供强制更新计数。超过 24 小时未完成合并的临时分片目录（`.uploads/`）会在下次上传初始化时自动惰性清理。
 
 ## 强制更新自动判定（落后超过 3 个正式版本）
 
 客户端检查更新接口 `GET /tpcoworkapi/client-releases/check` 会根据版本差距自动返回 `versionsBehind`（落后正式版本数）与 `forceUpdate`（是否强制更新），管理后台保持极简、无需手工维护强制更新开关。
 
-判定规则基于两维度的较大值 `versionsBehind = max(publishedCountBehind, semverLag)`：维度 1 仅统计同 `(platform, arch)` 下 `status IN ('published', 'archived')` 且 `published_at IS NOT NULL` 的去重正式版本中高于客户端 `currentVersion` 的数量（绝不计入 `draft`、`withdrawn`、`gray`）；维度 2 通过 SemVer 版本号跨度兜底估算（同 `major.minor.patch` 同前缀数字预发布序号如 `0.1.0-rc.80 -> 0.1.0-rc.85` 估算为 `5`，无预发布补丁版本取 `patch` 差值，跨 `minor`/`major` 保守取对应位差值使 `0.1.9 -> 0.2.0` 或 `1.0.0 -> 2.0.0` 仅计为 `1` 不误伤，其余返回 `1`），解决新环境上线初期历史记录不足的问题。当最终命中的是灰度测试包（`release.isGray == true`）或无可用更新时，`forceUpdate` 固定为 `false`；命中正式版且 `versionsBehind > TPCOWORKHUB_RELEASE_FORCE_UPDATE_MAX_LAG`（默认 `3`，即落后 4 个及以上正式版本）时自动返回 `forceUpdate: true`。
+判定规则采用单一精准的正式发布历史计数：仅统计同 `(platform, arch)` 下曾经在 SkillHub 全员正式发布过（`status IN ('published', 'archived', 'purged')` 且 `published_at IS NOT NULL`）的去重版本中 SemVer 严格高于客户端 `currentVersion` 的数量（绝不计入 `draft`、`withdrawn`、`gray`，也不再按 SemVer 版本号差值估算跨度，从而避免内网测试废包跳号导致误判强制更新）。由于被自动清理磁盘的旧正式版本会保留 `purged` 历史元数据，无论清理过多少次老安装包，正式版本差距计数始终保持 100% 精准。当最终命中的是灰度测试包（`release.isGray == true`）或无可用更新时，`forceUpdate` 固定为 `false`；命中正式版且 `versionsBehind > TPCOWORKHUB_RELEASE_FORCE_UPDATE_MAX_LAG`（默认 `3`，即落后 4 个及以上正式版本）时自动返回 `forceUpdate: true`。
 
 ## 为什么不用放大 Nginx 的 25m 上传限制
 

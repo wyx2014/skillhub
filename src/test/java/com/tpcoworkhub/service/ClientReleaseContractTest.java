@@ -449,7 +449,7 @@ class ClientReleaseContractTest {
         assertNotNull(repo.findById(v6), "Published v6 remains protected");
         assertNotNull(repo.findById(v7));
 
-        // Once remaining drafts (v5, v7) are published/archived so no draft/withdrawn remain, oldest archived v1 is pruned.
+        // Once remaining drafts (v5, v7) are published/archived so no draft/withdrawn remain, oldest archived v1 is purged.
         mvc.perform(post("/tpcoworkapi/admin/client-releases/" + v5 + "/publish")
                         .header("Authorization", adminAuth)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -463,56 +463,62 @@ class ClientReleaseContractTest {
 
         clock.advanceMillis(1000);
         String v8 = uploadDraft("windows", "x64", "v8.exe", "0.1.0-rc.8", "v8", "content-v8");
-        assertNull(repo.findById(v1), "Oldest archived v1 must be pruned once no other draft/withdrawn remain");
-        assertFalse(Files.exists(v1Disk), "Pruned archived v1 disk file must be deleted");
+        ClientReleaseRepository.ReleaseRow purgedV1 = repo.findById(v1);
+        assertNotNull(purgedV1, "Purged official v1 metadata row must remain for version-lag history");
+        assertEquals("purged", purgedV1.getStatus());
+        assertNotNull(purgedV1.getPublishedAt());
+        assertFalse(Files.exists(v1Disk), "Purged archived v1 disk file must be deleted");
+        assertEquals(5, repo.listRetainedByTargetOrderedByCreatedDesc("windows", "x64").size());
+        assertEquals(5L, repo.countReleases("windows", "x64"));
         assertNotNull(repo.findById(v2), "Gray v2 remains protected");
         assertNotNull(repo.findById(v7), "Published v7 remains protected");
         assertNotNull(repo.findById(v8));
     }
 
     @Test
-    void triggersForceUpdateWhenLaggingMoreThanThreeOfficialReleases() throws Exception {
+    void triggersForceUpdateWhenLaggingMoreThanThreeNonConsecutiveOfficialReleases() throws Exception {
         String bobAuth = bearer(bob);
 
-        publishOfficial("windows", "x64", "0.1.0-rc.82");
-        publishOfficial("windows", "x64", "0.1.0-rc.83");
+        publishOfficial("windows", "x64", "0.1.0-rc.81");
         publishOfficial("windows", "x64", "0.1.0-rc.84");
-        String rc85 = publishOfficial("windows", "x64", "0.1.0-rc.85");
+        publishOfficial("windows", "x64", "0.1.0-rc.87");
+        String rc90 = publishOfficial("windows", "x64", "0.1.0-rc.90");
 
         // Lagging 1, 2, 3 official versions -> forceUpdate=false
-        for (int behind = 1; behind <= 3; behind++) {
-            String currentVersion = "0.1.0-rc." + (85 - behind);
+        String[] behindVersions = new String[]{"0.1.0-rc.87", "0.1.0-rc.84", "0.1.0-rc.81"};
+        for (int idx = 0; idx < behindVersions.length; idx++) {
+            int expectedBehind = idx + 1;
             mvc.perform(get("/tpcoworkapi/client-releases/check")
                             .header("Authorization", bobAuth)
                             .param("platform", "windows")
                             .param("arch", "x64")
-                            .param("currentVersion", currentVersion))
+                            .param("currentVersion", behindVersions[idx]))
                     .andExpect(status().isOk())
                     .andExpect(header().string("Cache-Control", "no-store"))
                     .andExpect(jsonPath("$.data.hasUpdate").value(true))
                     .andExpect(jsonPath("$.data.forceUpdate").value(false))
-                    .andExpect(jsonPath("$.data.versionsBehind").value(behind))
-                    .andExpect(jsonPath("$.data.release.id").value(rc85));
+                    .andExpect(jsonPath("$.data.versionsBehind").value(expectedBehind))
+                    .andExpect(jsonPath("$.data.release.id").value(rc90));
         }
 
-        // Lagging 4 official versions (rc.81 vs rc.82..rc.85) -> forceUpdate=true, versionsBehind=4
+        // Lagging 4 non-consecutive official versions (rc.81, rc.84, rc.87, rc.90) -> forceUpdate=true, versionsBehind=4
         mvc.perform(get("/tpcoworkapi/client-releases/check")
                         .header("Authorization", bobAuth)
                         .param("platform", "windows")
                         .param("arch", "x64")
-                        .param("currentVersion", "0.1.0-rc.81"))
+                        .param("currentVersion", "0.1.0-rc.80"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.hasUpdate").value(true))
                 .andExpect(jsonPath("$.data.forceUpdate").value(true))
                 .andExpect(jsonPath("$.data.versionsBehind").value(4))
-                .andExpect(jsonPath("$.data.release.id").value(rc85));
+                .andExpect(jsonPath("$.data.release.id").value(rc90));
 
         // Up to date -> hasUpdate=false, forceUpdate=false, versionsBehind=0
         mvc.perform(get("/tpcoworkapi/client-releases/check")
                         .header("Authorization", bobAuth)
                         .param("platform", "windows")
                         .param("arch", "x64")
-                        .param("currentVersion", "0.1.0-rc.85"))
+                        .param("currentVersion", "0.1.0-rc.90"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.hasUpdate").value(false))
                 .andExpect(jsonPath("$.data.forceUpdate").value(false))
@@ -521,13 +527,15 @@ class ClientReleaseContractTest {
     }
 
     @Test
-    void usesSemverFallbackWhenSingleOfficialReleaseExistsWithoutFalsePositiveOnMinorJump() throws Exception {
+    void doesNotFalseTriggerForceUpdateWhenBuildNumbersSkip() throws Exception {
+        String adminAuth = bearer(admin);
         String bobAuth = bearer(bob);
 
-        // Only one official release 0.1.0-rc.85 in database
+        // Only 0.1.0-rc.80 and 0.1.0-rc.85 were officially published (rc.81..rc.84 were internal skipped builds).
+        publishOfficial("windows", "x64", "0.1.0-rc.80");
         publishOfficial("windows", "x64", "0.1.0-rc.85");
 
-        // Client on rc.80 -> SemVer fallback computes versionsBehind=5 -> forceUpdate=true
+        // Even with +5 numeric jump in pre-release suffix, only 1 official release exists ahead of rc.80!
         mvc.perform(get("/tpcoworkapi/client-releases/check")
                         .header("Authorization", bobAuth)
                         .param("platform", "windows")
@@ -535,27 +543,47 @@ class ClientReleaseContractTest {
                         .param("currentVersion", "0.1.0-rc.80"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.hasUpdate").value(true))
-                .andExpect(jsonPath("$.data.versionsBehind").value(5))
-                .andExpect(jsonPath("$.data.forceUpdate").value(true));
+                .andExpect(jsonPath("$.data.versionsBehind").value(1))
+                .andExpect(jsonPath("$.data.forceUpdate").value(false));
 
-        // Client on rc.82 -> SemVer fallback computes versionsBehind=3 -> forceUpdate=false
+        // Even if rc.81..rc.84 exist as draft/withdrawn/gray, official count ahead of rc.80 stays 1.
+        clock.advanceMillis(1000);
+        uploadDraft("windows", "x64", "rc81.exe", "0.1.0-rc.81", "draft", "d81");
+        clock.advanceMillis(1000);
+        String rc82 = uploadDraft("windows", "x64", "rc82.exe", "0.1.0-rc.82", "withdrawn", "w82");
+        mvc.perform(post("/tpcoworkapi/admin/client-releases/" + rc82 + "/publish")
+                        .header("Authorization", adminAuth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"mode\":\"gray\",\"grayUserIds\":[\"u-alice\"]}"))
+                .andExpect(status().isOk());
+        mvc.perform(post("/tpcoworkapi/admin/client-releases/" + rc82 + "/withdraw")
+                        .header("Authorization", adminAuth))
+                .andExpect(status().isOk());
+        clock.advanceMillis(1000);
+        String rc83 = uploadDraft("windows", "x64", "rc83.exe", "0.1.0-rc.83", "gray", "g83");
+        mvc.perform(post("/tpcoworkapi/admin/client-releases/" + rc83 + "/publish")
+                        .header("Authorization", adminAuth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"mode\":\"gray\",\"grayUserIds\":[\"u-alice\"]}"))
+                .andExpect(status().isOk());
+
         mvc.perform(get("/tpcoworkapi/client-releases/check")
                         .header("Authorization", bobAuth)
                         .param("platform", "windows")
                         .param("arch", "x64")
-                        .param("currentVersion", "0.1.0-rc.82"))
+                        .param("currentVersion", "0.1.0-rc.80"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.hasUpdate").value(true))
-                .andExpect(jsonPath("$.data.versionsBehind").value(3))
+                .andExpect(jsonPath("$.data.versionsBehind").value(1))
                 .andExpect(jsonPath("$.data.forceUpdate").value(false));
 
-        // Single official release on linux/x64 crossing 1 minor version (0.1.9 -> 0.2.0) -> versionsBehind=1, forceUpdate=false
-        publishOfficial("linux", "x64", "0.2.0");
+        // Fresh target with only one official release 0.1.0-rc.85 -> client on rc.80 lags 1, no forceUpdate.
+        publishOfficial("linux", "x64", "0.1.0-rc.85");
         mvc.perform(get("/tpcoworkapi/client-releases/check")
                         .header("Authorization", bobAuth)
                         .param("platform", "linux")
                         .param("arch", "x64")
-                        .param("currentVersion", "0.1.9"))
+                        .param("currentVersion", "0.1.0-rc.80"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.hasUpdate").value(true))
                 .andExpect(jsonPath("$.data.versionsBehind").value(1))
@@ -622,6 +650,10 @@ class ClientReleaseContractTest {
                 .andExpect(jsonPath("$.data.forceUpdate").value(false));
 
         // Even when lagging 5 official versions on linux/x64, a gray hit must NEVER trigger forceUpdate.
+        publishOfficial("linux", "x64", "0.1.0-rc.81");
+        publishOfficial("linux", "x64", "0.1.0-rc.82");
+        publishOfficial("linux", "x64", "0.1.0-rc.83");
+        publishOfficial("linux", "x64", "0.1.0-rc.84");
         publishOfficial("linux", "x64", "0.1.0-rc.85");
         clock.advanceMillis(1000);
         String linuxGray = uploadDraft("linux", "x64", "cowork-0.1.0-rc.90.deb", "0.1.0-rc.90", "gray", "lg");
@@ -753,16 +785,115 @@ class ClientReleaseContractTest {
                         .content("{\"mode\":\"all\"}"))
                 .andExpect(status().isOk());
 
-        // Now uploading 6th release (d8) has no non-protected draft/withdrawn -> must prune oldest archived a1!
+        // Now uploading 6th release (d8) has no non-protected draft/withdrawn -> must purge oldest archived a1!
         clock.advanceMillis(1000);
         String d8 = uploadDraft("windows", "x64", "d8.exe", "0.1.0-rc.8", "d8", "content-d8");
-        assertNull(repo.findById(a1), "Oldest archived a1 must be pruned once no draft/withdrawn remain");
+        ClientReleaseRepository.ReleaseRow purgedA1 = repo.findById(a1);
+        assertNotNull(purgedA1, "Purged official a1 metadata must remain in DB");
+        assertEquals("purged", purgedA1.getStatus());
         assertFalse(Files.exists(a1Disk));
         assertNotNull(repo.findById(a2));
         assertNotNull(repo.findById(p3));
         assertNotNull(repo.findById(d6));
         assertNotNull(repo.findById(d7));
         assertNotNull(repo.findById(d8));
+        assertEquals(5, repo.listRetainedByTargetOrderedByCreatedDesc("windows", "x64").size());
+    }
+
+    @Test
+    void preservesAccurateForceUpdateCountAfterFivePackageRetentionPurgesOldArchivedReleases() throws Exception {
+        String adminAuth = bearer(admin);
+        String bobAuth = bearer(bob);
+
+        // Publish 7 consecutive official releases (rc.81..rc.87) -> rc.81 and rc.82 are pruned from disk & transitioned to purged.
+        String rc81 = publishOfficial("windows", "x64", "0.1.0-rc.81");
+        Path rc81Disk = storage.resolveSafePath(repo.findById(rc81).getStoragePath());
+        String rc82 = publishOfficial("windows", "x64", "0.1.0-rc.82");
+        Path rc82Disk = storage.resolveSafePath(repo.findById(rc82).getStoragePath());
+        String rc83 = publishOfficial("windows", "x64", "0.1.0-rc.83");
+        String rc84 = publishOfficial("windows", "x64", "0.1.0-rc.84");
+        String rc85 = publishOfficial("windows", "x64", "0.1.0-rc.85");
+        String rc86 = publishOfficial("windows", "x64", "0.1.0-rc.86");
+        String rc87 = publishOfficial("windows", "x64", "0.1.0-rc.87");
+
+        // Disk & admin list only keep the latest 5 package-bearing versions (rc.83..rc.87).
+        assertFalse(Files.exists(rc81Disk), "Purged rc.81 disk file must be deleted");
+        assertFalse(Files.exists(rc82Disk), "Purged rc.82 disk file must be deleted");
+        assertEquals("purged", repo.findById(rc81).getStatus());
+        assertEquals("purged", repo.findById(rc82).getStatus());
+        assertNotNull(repo.findById(rc81).getPublishedAt());
+        assertNotNull(repo.findById(rc82).getPublishedAt());
+        assertTrue(Files.isRegularFile(storage.resolveSafePath(repo.findById(rc83).getStoragePath())));
+        assertEquals(5, repo.listRetainedByTargetOrderedByCreatedDesc("windows", "x64").size());
+
+        mvc.perform(get("/tpcoworkapi/admin/client-releases")
+                        .header("Authorization", adminAuth)
+                        .param("platform", "windows")
+                        .param("arch", "x64"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(5))
+                .andExpect(jsonPath("$.data.items.length()").value(5))
+                .andExpect(jsonPath("$.data.items[*].version", Matchers.contains(
+                        "0.1.0-rc.87", "0.1.0-rc.86", "0.1.0-rc.85", "0.1.0-rc.84", "0.1.0-rc.83")));
+
+        // Purged releases cannot be downloaded or operated on by admin, nor deleted from official history.
+        mvc.perform(get("/tpcoworkapi/client-releases/" + rc81 + "/download")
+                        .header("Authorization", bobAuth))
+                .andExpect(status().isNotFound());
+        mvc.perform(get("/tpcoworkapi/admin/client-releases/" + rc81)
+                        .header("Authorization", adminAuth))
+                .andExpect(status().isNotFound());
+        mvc.perform(put("/tpcoworkapi/admin/client-releases/" + rc81)
+                        .header("Authorization", adminAuth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"releaseNotes\":\"edited\"}"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(post("/tpcoworkapi/admin/client-releases/" + rc81 + "/publish")
+                        .header("Authorization", adminAuth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"mode\":\"all\"}"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(post("/tpcoworkapi/admin/client-releases/" + rc81 + "/withdraw")
+                        .header("Authorization", adminAuth))
+                .andExpect(status().isBadRequest());
+        mvc.perform(delete("/tpcoworkapi/admin/client-releases/" + rc81)
+                        .header("Authorization", adminAuth))
+                .andExpect(status().isNotFound());
+        assertNotNull(repo.findById(rc81), "Purged release row must remain protected from DELETE");
+
+        // Official lag count remains 100% accurate across purged + archived + published versions!
+        mvc.perform(get("/tpcoworkapi/client-releases/check")
+                        .header("Authorization", bobAuth)
+                        .param("platform", "windows")
+                        .param("arch", "x64")
+                        .param("currentVersion", "0.1.0-rc.80"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.hasUpdate").value(true))
+                .andExpect(jsonPath("$.data.release.id").value(rc87))
+                .andExpect(jsonPath("$.data.versionsBehind").value(7))
+                .andExpect(jsonPath("$.data.forceUpdate").value(true));
+
+        mvc.perform(get("/tpcoworkapi/client-releases/check")
+                        .header("Authorization", bobAuth)
+                        .param("platform", "windows")
+                        .param("arch", "x64")
+                        .param("currentVersion", "0.1.0-rc.82"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.versionsBehind").value(5))
+                .andExpect(jsonPath("$.data.forceUpdate").value(true));
+
+        mvc.perform(get("/tpcoworkapi/client-releases/check")
+                        .header("Authorization", bobAuth)
+                        .param("platform", "windows")
+                        .param("arch", "x64")
+                        .param("currentVersion", "0.1.0-rc.84"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.versionsBehind").value(3))
+                .andExpect(jsonPath("$.data.forceUpdate").value(false));
+
+        assertNotNull(rc84);
+        assertNotNull(rc85);
+        assertNotNull(rc86);
     }
 
     @Test
@@ -771,6 +902,8 @@ class ClientReleaseContractTest {
         assertThrows(IllegalArgumentException.class, () -> new ClientReleaseService(repo, storage, 5, -2, clock));
 
         // Verify custom forceUpdateMaxLag=2 triggers forceUpdate at versionsBehind=3 but not at 2.
+        publishOfficial("windows", "x64", "0.1.0-rc.83");
+        publishOfficial("windows", "x64", "0.1.0-rc.84");
         publishOfficial("windows", "x64", "0.1.0-rc.85");
         ClientReleaseService stricter = new ClientReleaseService(repo, storage, 5, 2, clock);
         assertFalse(stricter.checkUpdate("windows", "x64", "0.1.0-rc.83", bob.getId()).isForceUpdate());
@@ -781,15 +914,23 @@ class ClientReleaseContractTest {
         JdbcTemplate jdbcMock = mock(JdbcTemplate.class);
         when(jdbcMock.queryForList(anyString(), eq(String.class), any(), any()))
                 .thenReturn(Collections.singletonList("0.1.0-rc.85"));
+        when(jdbcMock.queryForObject(anyString(), eq(Long.class), any())).thenReturn(Long.valueOf(5L));
         JdbcClientReleaseRepository jdbcRepo = new JdbcClientReleaseRepository(jdbcMock);
         List<String> versions = jdbcRepo.listOfficialVersionsByTarget("windows", "x64");
         assertEquals(Collections.singletonList("0.1.0-rc.85"), versions);
         verify(jdbcMock).queryForList(
                 eq("SELECT DISTINCT `version` FROM `client_releases` "
                         + "WHERE `platform` = ? AND `arch` = ? "
-                        + "AND `status` IN ('published', 'archived') "
+                        + "AND `status` IN ('published', 'archived', 'purged') "
                         + "AND `published_at` IS NOT NULL"),
                 eq(String.class),
+                eq("windows"),
+                eq("x64"));
+
+        assertEquals(5L, jdbcRepo.countReleases("windows", "x64"));
+        verify(jdbcMock).queryForObject(
+                eq("SELECT COUNT(*) FROM `client_releases` WHERE `status` <> 'purged' AND `platform` = ? AND `arch` = ?"),
+                eq(Long.class),
                 eq("windows"),
                 eq("x64"));
     }
@@ -1046,12 +1187,12 @@ class ClientReleaseContractTest {
 
         @Override
         public long countReleases(String platform, String arch) {
-            return filterReleases(platform, arch).size();
+            return filterReleases(platform, arch, false).size();
         }
 
         @Override
         public List<ReleaseRow> listReleasesPage(String platform, String arch, int limit, int offset) {
-            List<ReleaseRow> all = filterReleases(platform, arch);
+            List<ReleaseRow> all = filterReleases(platform, arch, false);
             if (offset >= all.size()) {
                 return Collections.emptyList();
             }
@@ -1060,7 +1201,12 @@ class ClientReleaseContractTest {
 
         @Override
         public List<ReleaseRow> listByTargetOrderedByCreatedDesc(String platform, String arch) {
-            return filterReleases(platform, arch);
+            return filterReleases(platform, arch, true);
+        }
+
+        @Override
+        public List<ReleaseRow> listRetainedByTargetOrderedByCreatedDesc(String platform, String arch) {
+            return filterReleases(platform, arch, false);
         }
 
         @Override
@@ -1086,7 +1232,9 @@ class ClientReleaseContractTest {
                 if (!r.getPlatform().equals(platform) || !r.getArch().equals(arch)) {
                     continue;
                 }
-                if (("published".equals(r.getStatus()) || "archived".equals(r.getStatus()))
+                if (("published".equals(r.getStatus())
+                        || "archived".equals(r.getStatus())
+                        || "purged".equals(r.getStatus()))
                         && r.getPublishedAt() != null) {
                     result.add(r.getVersion());
                 }
@@ -1210,9 +1358,12 @@ class ClientReleaseContractTest {
             return out;
         }
 
-        private List<ReleaseRow> filterReleases(String platform, String arch) {
+        private List<ReleaseRow> filterReleases(String platform, String arch, boolean includePurged) {
             List<ReleaseRow> out = new ArrayList<>();
             for (ReleaseRow r : releases.values()) {
+                if (!includePurged && "purged".equals(r.getStatus())) {
+                    continue;
+                }
                 if (platform != null && !platform.isEmpty() && !r.getPlatform().equals(platform)) {
                     continue;
                 }
