@@ -88,7 +88,7 @@ public class JdbcClientReleaseRepository implements ClientReleaseRepository {
 
     @Override
     public long countReleases(String platform, String arch) {
-        StringBuilder sql = new StringBuilder("SELECT COUNT(*) FROM `client_releases` WHERE 1=1");
+        StringBuilder sql = new StringBuilder("SELECT COUNT(*) FROM `client_releases` WHERE `status` <> 'purged'");
         List<Object> params = new ArrayList<>();
         if (platform != null && !platform.isEmpty()) {
             sql.append(" AND `platform` = ?");
@@ -104,7 +104,8 @@ public class JdbcClientReleaseRepository implements ClientReleaseRepository {
 
     @Override
     public List<ReleaseRow> listReleasesPage(String platform, String arch, int limit, int offset) {
-        StringBuilder sql = new StringBuilder("SELECT " + RELEASE_COLUMNS + " FROM `client_releases` WHERE 1=1");
+        StringBuilder sql = new StringBuilder(
+                "SELECT " + RELEASE_COLUMNS + " FROM `client_releases` WHERE `status` <> 'purged'");
         List<Object> params = new ArrayList<>();
         if (platform != null && !platform.isEmpty()) {
             sql.append(" AND `platform` = ?");
@@ -130,6 +131,15 @@ public class JdbcClientReleaseRepository implements ClientReleaseRepository {
     }
 
     @Override
+    public List<ReleaseRow> listRetainedByTargetOrderedByCreatedDesc(String platform, String arch) {
+        return jdbc.query(
+                "SELECT " + RELEASE_COLUMNS
+                        + " FROM `client_releases` WHERE `platform` = ? AND `arch` = ? AND `status` <> 'purged'"
+                        + " ORDER BY `created_at` DESC, `id` DESC",
+                RELEASE_MAPPER, platform, arch);
+    }
+
+    @Override
     public List<ReleaseRow> listActiveCandidatesForUser(String platform, String arch, String userId) {
         return jdbc.query(
                 "SELECT r.`id`, r.`platform`, r.`arch`, r.`version`, r.`release_notes`, r.`file_name`, "
@@ -148,7 +158,7 @@ public class JdbcClientReleaseRepository implements ClientReleaseRepository {
         return jdbc.queryForList(
                 "SELECT DISTINCT `version` FROM `client_releases` "
                         + "WHERE `platform` = ? AND `arch` = ? "
-                        + "AND `status` IN ('published', 'archived') "
+                        + "AND `status` IN ('published', 'archived', 'purged') "
                         + "AND `published_at` IS NOT NULL",
                 String.class, platform, arch);
     }

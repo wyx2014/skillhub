@@ -54,6 +54,7 @@ public class ClientReleaseService {
     public static final String STATUS_GRAY = "gray";
     public static final String STATUS_PUBLISHED = "published";
     public static final String STATUS_ARCHIVED = "archived";
+    public static final String STATUS_PURGED = "purged";
     public static final String STATUS_WITHDRAWN = "withdrawn";
 
     public static final String PUBLISH_MODE_GRAY = "gray";
@@ -236,7 +237,7 @@ public class ClientReleaseService {
     }
 
     public ReleaseAdminDetail getReleaseDetail(String id) {
-        ReleaseRow row = requireRelease(id);
+        ReleaseRow row = requireNonPurgedRelease(id);
         return buildDetail(row, repository.listGrayUsers(id));
     }
 
@@ -246,6 +247,9 @@ public class ClientReleaseService {
             throw new IllegalArgumentException("请提供需要更新的发行说明或灰度用户名单");
         }
         ReleaseRow row = requireRelease(id);
+        if (STATUS_PURGED.equals(row.getStatus())) {
+            throw new IllegalArgumentException("已清理的历史版本不支持编辑");
+        }
         long now = clock.millis();
 
         if (request.getGrayUserIds() != null) {
@@ -278,8 +282,14 @@ public class ClientReleaseService {
         }
 
         ReleaseRow initial = requireRelease(id);
+        if (STATUS_PURGED.equals(initial.getStatus())) {
+            throw new IllegalArgumentException("已清理的历史版本不支持发布");
+        }
         synchronized (lockForTarget(initial.getPlatform(), initial.getArch())) {
             ReleaseRow row = requireRelease(id);
+            if (STATUS_PURGED.equals(row.getStatus())) {
+                throw new IllegalArgumentException("已清理的历史版本不支持发布");
+            }
             Path diskFile = storage.resolveSafePath(row.getStoragePath());
             if (!Files.isRegularFile(diskFile)) {
                 throw new ConflictException("安装包文件缺失，无法发布该版本");
@@ -316,8 +326,14 @@ public class ClientReleaseService {
     @Transactional
     public ReleaseAdminDetail withdrawRelease(String id) {
         ReleaseRow initial = requireRelease(id);
+        if (STATUS_PURGED.equals(initial.getStatus())) {
+            throw new IllegalArgumentException("已清理的历史版本不支持撤回");
+        }
         synchronized (lockForTarget(initial.getPlatform(), initial.getArch())) {
             ReleaseRow row = requireRelease(id);
+            if (STATUS_PURGED.equals(row.getStatus())) {
+                throw new IllegalArgumentException("已清理的历史版本不支持撤回");
+            }
             if (!isActiveStatus(row.getStatus())) {
                 throw new IllegalArgumentException("仅已发布或灰度中的版本可执行撤回");
             }
@@ -331,10 +347,10 @@ public class ClientReleaseService {
 
     @Transactional
     public void deleteRelease(String id) {
-        ReleaseRow initial = requireRelease(id);
+        ReleaseRow initial = requireNonPurgedRelease(id);
         String storagePathToDelete;
         synchronized (lockForTarget(initial.getPlatform(), initial.getArch())) {
-            ReleaseRow row = requireRelease(id);
+            ReleaseRow row = requireNonPurgedRelease(id);
             if (isActiveStatus(row.getStatus())) {
                 throw new ConflictException("生效中的版本不能直接删除，请先撤回");
             }
@@ -389,8 +405,7 @@ public class ClientReleaseService {
             return new ClientReleaseCheckResponse(false, null, false, 0);
         }
         boolean isGray = STATUS_GRAY.equals(best.getStatus());
-        int versionsBehind = calculateVersionsBehind(
-                normalizedPlatform, normalizedArch, normalizedVersion, best, isGray);
+        int versionsBehind = calculateVersionsBehind(normalizedPlatform, normalizedArch, normalizedVersion);
         boolean forceUpdate = !isGray && versionsBehind > forceUpdateMaxLag;
         return new ClientReleaseCheckResponse(
                 true,
@@ -410,46 +425,33 @@ public class ClientReleaseService {
     }
 
     /**
-     * Computes official release lag by taking the max of:
-     * 1) deduplicated official ({@code published}/{@code archived} with non-null {@code published_at}) versions newer
-     * than {@code normalizedCurrentVersion}, and
-     * 2) SemVer coordinate lag fallback against the selected official version (or highest official release ahead when
-     * the selected release is a gray rollout).
+     * Counts deduplicated official releases ({@code published}, {@code archived}, or {@code purged} with non-null
+     * {@code published_at}) for {@code (platform, arch)} whose SemVer precedence is strictly greater than
+     * {@code normalizedCurrentVersion}. Never counts {@code draft}, {@code withdrawn}, or {@code gray}.
      */
-    private int calculateVersionsBehind(
-            String platform,
-            String arch,
-            String normalizedCurrentVersion,
-            ReleaseRow selected,
-            boolean isGray) {
+    private int calculateVersionsBehind(String platform, String arch, String normalizedCurrentVersion) {
         List<String> officialVersions = repository.listOfficialVersionsByTarget(platform, arch);
-        Set<String> distinctOfficialAhead = new HashSet<>();
-        String highestOfficialAhead = null;
-        if (officialVersions != null) {
-            for (String version : officialVersions) {
-                if (!ClientReleaseSemver.isValid(version)) {
-                    continue;
-                }
-                if (ClientReleaseSemver.compare(version, normalizedCurrentVersion) <= 0) {
-                    continue;
-                }
-                distinctOfficialAhead.add(ClientReleaseSemver.canonicalPrecedence(version));
-                if (highestOfficialAhead == null
-                        || ClientReleaseSemver.compare(version, highestOfficialAhead) > 0) {
-                    highestOfficialAhead = version;
-                }
-            }
+        if (officialVersions == null || officialVersions.isEmpty()) {
+            return 0;
         }
-        int publishedCountBehind = distinctOfficialAhead.size();
-        String semverReference = isGray ? highestOfficialAhead : selected.getVersion();
-        int semverLag = semverReference == null
-                ? 0
-                : ClientReleaseSemver.estimateVersionLag(normalizedCurrentVersion, semverReference);
-        return Math.max(publishedCountBehind, semverLag);
+        Set<String> distinctOfficialAhead = new HashSet<>();
+        for (String version : officialVersions) {
+            if (!ClientReleaseSemver.isValid(version)) {
+                continue;
+            }
+            if (ClientReleaseSemver.compare(version, normalizedCurrentVersion) <= 0) {
+                continue;
+            }
+            distinctOfficialAhead.add(ClientReleaseSemver.canonicalPrecedence(version));
+        }
+        return distinctOfficialAhead.size();
     }
 
     public DownloadTarget resolveDownloadForUser(String releaseId, String userId) throws IOException {
         ReleaseRow row = requireRelease(releaseId);
+        if (STATUS_PURGED.equals(row.getStatus())) {
+            throw new NotFoundException("安装包已自动清理");
+        }
         boolean allowed = STATUS_PUBLISHED.equals(row.getStatus())
                 || (STATUS_GRAY.equals(row.getStatus()) && repository.isGrayUser(releaseId, userId));
         if (!allowed) {
@@ -468,21 +470,22 @@ public class ClientReleaseService {
     }
 
     /**
-     * Retains at most {@code maxRetainedPerTarget} releases per (platform, arch) ordered by created_at DESC.
-     * Active releases (published / gray) and {@code protectedReleaseId} are never auto-deleted.
-     * Among inactive releases, {@code draft} and {@code withdrawn} are pruned before older {@code archived}
-     * official releases so official release history stays intact for version-lag calculation.
+     * Retains at most {@code maxRetainedPerTarget} package-bearing releases ({@code status <> 'purged'}) per
+     * (platform, arch) ordered by created_at DESC. Active releases (published / gray) and {@code protectedReleaseId}
+     * are never auto-pruned. Among inactive releases, {@code draft} and {@code withdrawn} are deleted completely
+     * before older {@code archived} official releases; pruned {@code archived} releases have their disk package and
+     * gray list removed while transitioning DB {@code status} to {@code purged} so official history remains accurate.
      */
     private void pruneExcessReleases(String platform, String arch, String protectedReleaseId) {
-        List<ReleaseRow> all = repository.listByTargetOrderedByCreatedDesc(platform, arch);
-        int excess = all.size() - maxRetainedPerTarget;
+        List<ReleaseRow> retained = repository.listRetainedByTargetOrderedByCreatedDesc(platform, arch);
+        int excess = retained.size() - maxRetainedPerTarget;
         if (excess <= 0) {
             return;
         }
         List<String> pathsToDelete = new ArrayList<>();
-        int deleted = pruneInactivePass(all, protectedReleaseId, false, excess, pathsToDelete);
-        if (deleted < excess) {
-            pruneInactivePass(all, protectedReleaseId, true, excess - deleted, pathsToDelete);
+        int handled = pruneInactivePass(retained, protectedReleaseId, false, excess, pathsToDelete);
+        if (handled < excess) {
+            pruneInactivePass(retained, protectedReleaseId, true, excess - handled, pathsToDelete);
         }
         for (String storagePath : pathsToDelete) {
             storage.deletePackageQuietly(storagePath);
@@ -495,26 +498,32 @@ public class ClientReleaseService {
             boolean archivedPass,
             int limit,
             List<String> pathsToDelete) {
-        int deleted = 0;
-        for (int i = orderedDesc.size() - 1; i >= 0 && deleted < limit; i--) {
+        int handled = 0;
+        long now = clock.millis();
+        for (int i = orderedDesc.size() - 1; i >= 0 && handled < limit; i--) {
             ReleaseRow candidate = orderedDesc.get(i);
-            if (isActiveStatus(candidate.getStatus())) {
+            String status = candidate.getStatus();
+            if (isActiveStatus(status) || STATUS_PURGED.equals(status)) {
                 continue;
             }
             if (protectedReleaseId != null && protectedReleaseId.equals(candidate.getId())) {
                 continue;
             }
-            boolean isArchived = STATUS_ARCHIVED.equals(candidate.getStatus());
+            boolean isArchived = STATUS_ARCHIVED.equals(status);
             if (isArchived != archivedPass) {
                 continue;
             }
             repository.deleteGrayUsersByReleaseId(candidate.getId());
-            if (repository.deleteRelease(candidate.getId())) {
+            if (archivedPass) {
+                repository.updateReleaseStatus(candidate.getId(), STATUS_PURGED, candidate.getPublishedAt(), now);
                 pathsToDelete.add(candidate.getStoragePath());
-                deleted++;
+                handled++;
+            } else if (repository.deleteRelease(candidate.getId())) {
+                pathsToDelete.add(candidate.getStoragePath());
+                handled++;
             }
         }
-        return deleted;
+        return handled;
     }
 
     private List<String> validateAndNormalizeGrayUsers(List<String> rawIds) {
@@ -548,6 +557,14 @@ public class ClientReleaseService {
         ReleaseRow row = repository.findById(id.trim());
         if (row == null) {
             throw new NotFoundException("版本不存在");
+        }
+        return row;
+    }
+
+    private ReleaseRow requireNonPurgedRelease(String id) {
+        ReleaseRow row = requireRelease(id);
+        if (STATUS_PURGED.equals(row.getStatus())) {
+            throw new NotFoundException("版本不存在或安装包已清理");
         }
         return row;
     }

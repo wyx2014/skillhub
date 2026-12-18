@@ -43,18 +43,23 @@ public interface ClientReleaseRepository {
 
     ReleaseRow findByTargetAndVersion(String platform, String arch, String version);
 
+    /** Counts releases visible in the admin list (excluding {@code purged} history-only records). */
     long countReleases(String platform, String arch);
 
+    /** Lists releases visible in the admin list (excluding {@code purged} history-only records). */
     List<ReleaseRow> listReleasesPage(String platform, String arch, int limit, int offset);
 
     List<ReleaseRow> listByTargetOrderedByCreatedDesc(String platform, String arch);
+
+    /** Returns releases still occupying package storage ({@code status <> 'purged'}) ordered newest first. */
+    List<ReleaseRow> listRetainedByTargetOrderedByCreatedDesc(String platform, String arch);
 
     /** Returns all published releases plus gray releases targeting userId for (platform, arch). */
     List<ReleaseRow> listActiveCandidatesForUser(String platform, String arch, String userId);
 
     /**
-     * Returns official release versions ({@code published} or {@code archived} with non-null {@code published_at})
-     * for {@code (platform, arch)}, excluding {@code draft}, {@code gray}, and {@code withdrawn}.
+     * Returns official release versions ({@code published}, {@code archived}, or {@code purged} with non-null
+     * {@code published_at}) for {@code (platform, arch)}, excluding {@code draft}, {@code gray}, and {@code withdrawn}.
      */
     List<String> listOfficialVersionsByTarget(String platform, String arch);
 
