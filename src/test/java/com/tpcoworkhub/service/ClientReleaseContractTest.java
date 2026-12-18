@@ -6,6 +6,9 @@ import com.tpcoworkhub.auth.AuthInterceptor;
 import com.tpcoworkhub.auth.TokenService;
 import com.tpcoworkhub.controller.ClientReleaseAdminController;
 import com.tpcoworkhub.controller.ClientReleaseController;
+import com.tpcoworkhub.dto.ClientReleaseDto.ClientReleaseCheckResponse;
+import com.tpcoworkhub.dto.ClientReleaseDto.ReleasePublishRequest;
+import com.tpcoworkhub.dto.ClientReleaseDto.ReleaseUpdateRequest;
 import com.tpcoworkhub.entity.Users;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.BeforeEach;
@@ -44,6 +47,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
@@ -933,6 +938,275 @@ class ClientReleaseContractTest {
                 eq(Long.class),
                 eq("windows"),
                 eq("x64"));
+
+        when(jdbcMock.queryForList(anyString(), eq(String.class), eq("rel-1")))
+                .thenReturn(Collections.singletonList("u-alice"));
+        assertEquals(Collections.singletonList("u-alice"), jdbcRepo.listGrayUserIds("rel-1"));
+        verify(jdbcMock).queryForList(
+                eq("SELECT `user_id` FROM `client_release_gray_users` WHERE `release_id` = ?"),
+                eq(String.class),
+                eq("rel-1"));
+    }
+
+    @Test
+    void heartbeatPhasedRolloutReleasesInFiveBatchesWhileGrayAndCheckStayImmediate() throws Exception {
+        String releaseId = publishOfficial("windows", "x64", "0.1.0-rc.85");
+        long publishedAt = repo.findById(releaseId).getPublishedAt().longValue();
+        assertEquals(clock.millis(), publishedAt);
+
+        // Pick one deterministic user per bucket 0..4.
+        String[] userByBucket = new String[5];
+        for (int i = 0; i < 500; i++) {
+            String candidate = "u-rollout-" + i;
+            int bucket = ClientReleaseService.computeRolloutBucket(releaseId, candidate, 5);
+            if (userByBucket[bucket] == null) {
+                userByBucket[bucket] = candidate;
+            }
+        }
+        for (int b = 0; b < 5; b++) {
+            assertNotNull(userByBucket[b], "Must find a sample user for bucket " + b);
+        }
+
+        // Verify different releaseIds reshuffle at least some users across buckets.
+        String secondReleaseId = "different-release-" + releaseId;
+        boolean anyBucketChanged = false;
+        for (String uid : userByBucket) {
+            if (ClientReleaseService.computeRolloutBucket(releaseId, uid, 5)
+                    != ClientReleaseService.computeRolloutBucket(secondReleaseId, uid, 5)) {
+                anyBucketChanged = true;
+                break;
+            }
+        }
+        assertTrue(anyBucketChanged, "Different release IDs should reshuffle rollout buckets");
+
+        // Gray release for bucket-4 user bypasses batching immediately at T=0m and keeps forceUpdate=false.
+        repo.addUser(new ClientReleaseRepository.UserRow(userByBucket[4], userByBucket[4], "Bucket4", "研发", "user"));
+        String grayId = uploadDraft("windows", "x64", "cowork-0.1.0-rc.90.exe", "0.1.0-rc.90", "gray", "pkg-gray");
+        service.publishRelease(grayId, new ReleasePublishRequest("gray", Collections.singletonList(userByBucket[4])));
+
+        ClientPresenceService.UpdateSignal grayImmediate = service.resolveHeartbeatUpdateSignal(
+                "windows", "x64", "0.1.0-rc.80", userByBucket[4]);
+        assertNotNull(grayImmediate);
+        assertTrue(grayImmediate.isHasUpdate());
+        assertEquals("0.1.0-rc.90", grayImmediate.getVersion());
+        assertTrue(grayImmediate.isGray());
+        assertFalse(grayImmediate.isForceUpdate());
+
+        // Withdraw gray so bucket-4 user evaluates against published release 0.1.0-rc.85.
+        service.withdrawRelease(grayId);
+
+        // /check never waits for rollout batches, even for bucket-4 at T=0m.
+        ClientReleaseCheckResponse checkAtT0 = service.checkUpdate("windows", "x64", "0.1.0-rc.80", userByBucket[4]);
+        assertTrue(checkAtT0.isHasUpdate());
+        assertEquals("0.1.0-rc.85", checkAtT0.getRelease().getVersion());
+
+        // T=0m: only bucket 0 allowed; buckets 1..4 wait; repeated calls for same user remain deterministic.
+        for (int b = 0; b < 5; b++) {
+            ClientPresenceService.UpdateSignal sig = service.resolveHeartbeatUpdateSignal(
+                    "windows", "x64", "0.1.0-rc.80", userByBucket[b]);
+            ClientPresenceService.UpdateSignal sigRepeat = service.resolveHeartbeatUpdateSignal(
+                    "windows", "x64", "v0.1.0-rc.80", userByBucket[b]);
+            assertEquals(sig, sigRepeat);
+            if (b == 0) {
+                assertTrue(sig.isHasUpdate());
+                assertEquals("0.1.0-rc.85", sig.getVersion());
+                assertFalse(sig.isGray());
+            } else {
+                assertFalse(sig.isHasUpdate());
+                assertNull(sig.getVersion());
+                assertFalse(sig.isForceUpdate());
+                assertFalse(sig.isGray());
+            }
+        }
+
+        // Clock rollback safety: elapsed < 0 clamped to 0 so bucket 0 still gets update and bucket 1 waits.
+        ClientReleaseService rollbackService = new ClientReleaseService(
+                repo, storage, 5, 3, 10, 5, 0,
+                Clock.fixed(Instant.ofEpochMilli(publishedAt - 5_000L), ZoneId.of("UTC")));
+        assertTrue(rollbackService.resolveHeartbeatUpdateSignal("windows", "x64", "0.1.0-rc.80", userByBucket[0]).isHasUpdate());
+        assertFalse(rollbackService.resolveHeartbeatUpdateSignal("windows", "x64", "0.1.0-rc.80", userByBucket[1]).isHasUpdate());
+
+        // T=2m-1ms: bucket 1 still waiting; T=2m: buckets 0..1 released.
+        clock.advanceMillis(119_999L);
+        assertFalse(service.resolveHeartbeatUpdateSignal("windows", "x64", "0.1.0-rc.80", userByBucket[1]).isHasUpdate());
+        clock.advanceMillis(1L);
+        assertBatchOpenUpTo(userByBucket, 1);
+
+        // T=4m: buckets 0..2 released.
+        clock.advanceMillis(120_000L);
+        assertBatchOpenUpTo(userByBucket, 2);
+
+        // T=6m: buckets 0..3 released.
+        clock.advanceMillis(120_000L);
+        assertBatchOpenUpTo(userByBucket, 3);
+
+        // T=8m: all 5 batches (0..4) released.
+        clock.advanceMillis(120_000L);
+        assertBatchOpenUpTo(userByBucket, 4);
+
+        // rolloutWindowMinutes=0 disables batching (100% immediate at T=0m), and rolloutBatches <= 1 behaves as 1 batch.
+        ClientReleaseService immediateService = new ClientReleaseService(
+                repo, storage, 5, 3, 0, 5, 30,
+                Clock.fixed(Instant.ofEpochMilli(publishedAt), ZoneId.of("UTC")));
+        assertTrue(immediateService.resolveHeartbeatUpdateSignal("windows", "x64", "0.1.0-rc.80", userByBucket[4]).isHasUpdate());
+
+        ClientReleaseService singleBatchService = new ClientReleaseService(
+                repo, storage, 5, 3, 10, 0, 30,
+                Clock.fixed(Instant.ofEpochMilli(publishedAt), ZoneId.of("UTC")));
+        assertTrue(singleBatchService.resolveHeartbeatUpdateSignal("windows", "x64", "0.1.0-rc.80", userByBucket[4]).isHasUpdate());
+
+        // Missing/invalid client metadata returns null rather than throwing or guessing x64.
+        assertNull(service.resolveHeartbeatUpdateSignal("unknown", "x64", "0.1.0-rc.80", userByBucket[0]));
+        assertNull(service.resolveHeartbeatUpdateSignal("windows", null, "0.1.0-rc.80", userByBucket[0]));
+        assertNull(service.resolveHeartbeatUpdateSignal("windows", "ia32", "0.1.0-rc.80", userByBucket[0]));
+        assertNull(service.resolveHeartbeatUpdateSignal("windows", "x64", null, userByBucket[0]));
+        assertNull(service.resolveHeartbeatUpdateSignal("windows", "x64", "not-semver", userByBucket[0]));
+        assertNull(service.resolveHeartbeatUpdateSignal("windows", "x64", "0.1.0-rc.80", null));
+    }
+
+    @Test
+    void heartbeatUpdateSignalMatchesCheckOfficialOnlyForceUpdateAndWithdrawBehavior() throws Exception {
+        // Use window=0 to observe forceUpdate and withdraw transitions immediately at any timestamp.
+        ClientReleaseService immediate = new ClientReleaseService(repo, storage, 5, 3, 0, 5, 30, clock);
+
+        // Publish 3 official releases with a SemVer jump (rc.81, rc.82, rc.90), plus draft/withdrawn/gray noise.
+        publishOfficial("windows", "x64", "0.1.0-rc.81");
+        publishOfficial("windows", "x64", "0.1.0-rc.82");
+        String draftNoise = uploadDraft("windows", "x64", "rc83.exe", "0.1.0-rc.83", "draft", "pkg");
+        String withdrawnNoise = publishOfficial("windows", "x64", "0.1.0-rc.84");
+        immediate.withdrawRelease(withdrawnNoise);
+        String rc90 = publishOfficial("windows", "x64", "0.1.0-rc.90");
+        String gray95 = uploadDraft("windows", "x64", "rc95.exe", "0.1.0-rc.95", "gray", "pkg");
+        immediate.publishRelease(gray95, new ReleasePublishRequest("gray", Collections.singletonList(alice.getId())));
+
+        // Despite version number jump rc.80 -> rc.90 and noise, only 3 official versions exist (> rc.80), so forceUpdate=false.
+        ClientReleaseCheckResponse bobCheck3 = immediate.checkUpdate("windows", "x64", "0.1.0-rc.80", bob.getId());
+        ClientPresenceService.UpdateSignal bobSignal3 = immediate.resolveHeartbeatUpdateSignal(
+                "windows", "x64", "0.1.0-rc.80", bob.getId());
+        assertFalse(bobCheck3.isForceUpdate());
+        assertEquals(3, bobCheck3.getVersionsBehind());
+        assertEquals(new ClientPresenceService.UpdateSignal(true, "0.1.0-rc.90", false, false), bobSignal3);
+
+        // 4th official release (rc.91) published on immediate -> 4 official ahead -> forceUpdate=true in both /check and heartbeat.
+        String rc91 = uploadDraft("windows", "x64", "rc91.exe", "0.1.0-rc.91", "notes-91", "pkg-91");
+        immediate.publishRelease(rc91, new ReleasePublishRequest("all", null));
+        ClientReleaseCheckResponse bobCheck4 = immediate.checkUpdate("windows", "x64", "0.1.0-rc.80", bob.getId());
+        ClientPresenceService.UpdateSignal bobSignal4 = immediate.resolveHeartbeatUpdateSignal(
+                "windows", "x64", "0.1.0-rc.80", bob.getId());
+        assertTrue(bobCheck4.isForceUpdate());
+        assertEquals(4, bobCheck4.getVersionsBehind());
+        assertEquals(new ClientPresenceService.UpdateSignal(true, "0.1.0-rc.91", true, false), bobSignal4);
+
+        // Alice (in gray rc.95 > rc.91) gets gray with forceUpdate=false.
+        ClientPresenceService.UpdateSignal aliceGray = immediate.resolveHeartbeatUpdateSignal(
+                "windows", "x64", "0.1.0-rc.80", alice.getId());
+        assertEquals(new ClientPresenceService.UpdateSignal(true, "0.1.0-rc.95", false, true), aliceGray);
+
+        // Withdraw rc.91 -> Bob falls back to hasUpdate=false and forceUpdate=false; Alice still gets gray rc.95 (forceUpdate=false).
+        immediate.withdrawRelease(rc91);
+        assertEquals(
+                new ClientPresenceService.UpdateSignal(false, null, false, false),
+                immediate.resolveHeartbeatUpdateSignal("windows", "x64", "0.1.0-rc.80", bob.getId()));
+        assertEquals(
+                new ClientPresenceService.UpdateSignal(true, "0.1.0-rc.95", false, true),
+                immediate.resolveHeartbeatUpdateSignal("windows", "x64", "0.1.0-rc.80", alice.getId()));
+
+        // Withdraw gray rc.95 -> Alice also falls back to hasUpdate=false.
+        immediate.withdrawRelease(gray95);
+        assertEquals(
+                new ClientPresenceService.UpdateSignal(false, null, false, false),
+                immediate.resolveHeartbeatUpdateSignal("windows", "x64", "0.1.0-rc.80", alice.getId()));
+
+        assertNotNull(draftNoise);
+        assertNotNull(rc90);
+    }
+
+    @Test
+    void heartbeatCacheHitsWithinTtlExpiresAfterTtlAndInvalidatesOnMutations() throws Exception {
+        ClientReleaseRepository spiedRepo = spy(repo);
+        ClientReleaseService cached = new ClientReleaseService(spiedRepo, storage, 5, 3, 0, 5, 30, clock);
+
+        String rc85 = uploadDraft("windows", "x64", "rc85.exe", "0.1.0-rc.85", "notes", "pkg-85");
+        String rc86 = uploadDraft("windows", "x64", "rc86.exe", "0.1.0-rc.86", "notes", "pkg-86");
+        cached.publishRelease(rc85, new ReleasePublishRequest("all", null));
+
+        // 1st heartbeat warms cache (1 repo read); next 9 heartbeats within 29s reuse cached snapshot (0 extra DB queries).
+        for (int i = 0; i < 10; i++) {
+            clock.advanceMillis(i == 0 ? 0L : 2_900L);
+            ClientPresenceService.UpdateSignal sig = cached.resolveHeartbeatUpdateSignal(
+                    "windows", "x64", "0.1.0-rc.80", "u-user-" + i);
+            assertEquals("0.1.0-rc.85", sig.getVersion());
+        }
+        verify(spiedRepo, times(1)).listActiveReleasesByTarget("windows", "x64");
+        verify(spiedRepo, times(1)).listOfficialVersionsByTarget("windows", "x64");
+
+        // Advance past 30s TTL -> next call reloads from repository.
+        clock.advanceMillis(4_000L); // total elapsed = 9 * 2900 + 4000 = 30100 ms >= 30000 ms
+        assertEquals("0.1.0-rc.85",
+                cached.resolveHeartbeatUpdateSignal("windows", "x64", "0.1.0-rc.80", bob.getId()).getVersion());
+        verify(spiedRepo, times(2)).listActiveReleasesByTarget("windows", "x64");
+        verify(spiedRepo, times(2)).listOfficialVersionsByTarget("windows", "x64");
+
+        // Active invalidation on gray publish -> Bob still sees rc.85, Alice immediately sees gray rc.86 (no 30s wait).
+        cached.publishRelease(rc86, new ReleasePublishRequest("gray", Collections.singletonList(alice.getId())));
+        assertEquals("0.1.0-rc.86",
+                cached.resolveHeartbeatUpdateSignal("windows", "x64", "0.1.0-rc.80", alice.getId()).getVersion());
+        assertEquals("0.1.0-rc.85",
+                cached.resolveHeartbeatUpdateSignal("windows", "x64", "0.1.0-rc.80", bob.getId()).getVersion());
+        verify(spiedRepo, times(3)).listActiveReleasesByTarget("windows", "x64");
+
+        // Active invalidation on gray user list update -> Bob immediately sees rc.86.
+        cached.updateRelease(rc86, new ReleaseUpdateRequest(null, Arrays.asList(alice.getId(), bob.getId())));
+        assertEquals("0.1.0-rc.86",
+                cached.resolveHeartbeatUpdateSignal("windows", "x64", "0.1.0-rc.80", bob.getId()).getVersion());
+        verify(spiedRepo, times(4)).listActiveReleasesByTarget("windows", "x64");
+
+        // Active invalidation on withdraw -> Bob immediately falls back to published rc.85.
+        cached.withdrawRelease(rc86);
+        assertEquals("0.1.0-rc.85",
+                cached.resolveHeartbeatUpdateSignal("windows", "x64", "0.1.0-rc.80", bob.getId()).getVersion());
+        verify(spiedRepo, times(5)).listActiveReleasesByTarget("windows", "x64");
+
+        // Active invalidation on deleteRelease and completeUpload.
+        cached.deleteRelease(rc86);
+        assertEquals("0.1.0-rc.85",
+                cached.resolveHeartbeatUpdateSignal("windows", "x64", "0.1.0-rc.80", bob.getId()).getVersion());
+        verify(spiedRepo, times(6)).listActiveReleasesByTarget("windows", "x64");
+
+        uploadDraft("windows", "x64", "rc87.exe", "0.1.0-rc.87", "notes", "pkg-87");
+        // Upload via `service` wouldn't invalidate `cached`, so test completeUpload directly on `cached`:
+        String upId = cached.initUpload(
+                new com.tpcoworkhub.dto.ClientReleaseDto.UploadInitRequest("windows", "x64", "rc88.exe", 5L),
+                "admin").getUploadId();
+        cached.uploadChunk(upId, 0, new java.io.ByteArrayInputStream("pkg88".getBytes(StandardCharsets.UTF_8)), 5L);
+        cached.completeUpload(
+                upId,
+                new com.tpcoworkhub.dto.ClientReleaseDto.UploadCompleteRequest("0.1.0-rc.88", "n", 1),
+                "admin");
+        assertEquals("0.1.0-rc.85",
+                cached.resolveHeartbeatUpdateSignal("windows", "x64", "0.1.0-rc.80", bob.getId()).getVersion());
+        verify(spiedRepo, times(7)).listActiveReleasesByTarget("windows", "x64");
+
+        // ttl=0 disables caching completely.
+        ClientReleaseRepository uncachedRepo = spy(repo);
+        ClientReleaseService uncached = new ClientReleaseService(uncachedRepo, storage, 5, 3, 0, 5, 0, clock);
+        uncached.resolveHeartbeatUpdateSignal("windows", "x64", "0.1.0-rc.80", bob.getId());
+        uncached.resolveHeartbeatUpdateSignal("windows", "x64", "0.1.0-rc.80", bob.getId());
+        verify(uncachedRepo, times(2)).listActiveReleasesByTarget("windows", "x64");
+    }
+
+    private void assertBatchOpenUpTo(String[] userByBucket, int maxOpenBucket) {
+        for (int b = 0; b < userByBucket.length; b++) {
+            ClientPresenceService.UpdateSignal sig = service.resolveHeartbeatUpdateSignal(
+                    "windows", "x64", "0.1.0-rc.80", userByBucket[b]);
+            if (b <= maxOpenBucket) {
+                assertTrue(sig.isHasUpdate(), "Bucket " + b + " should be open at maxOpenBucket=" + maxOpenBucket);
+                assertEquals("0.1.0-rc.85", sig.getVersion());
+            } else {
+                assertFalse(sig.isHasUpdate(), "Bucket " + b + " should still wait at maxOpenBucket=" + maxOpenBucket);
+                assertNull(sig.getVersion());
+            }
+        }
     }
 
     @Test
@@ -1160,7 +1434,7 @@ class ClientReleaseContractTest {
         }
     }
 
-    private static final class InMemoryClientReleaseRepository implements ClientReleaseRepository {
+    private static class InMemoryClientReleaseRepository implements ClientReleaseRepository {
         private final Map<String, ReleaseRow> releases = new LinkedHashMap<>();
         private final Map<String, Set<String>> grayUsers = new HashMap<>();
         private final Map<String, UserRow> users = new LinkedHashMap<>();
@@ -1219,6 +1493,20 @@ class ClientReleaseContractTest {
                 if ("published".equals(r.getStatus())) {
                     result.add(copy(r));
                 } else if ("gray".equals(r.getStatus()) && isGrayUser(r.getId(), userId)) {
+                    result.add(copy(r));
+                }
+            }
+            return result;
+        }
+
+        @Override
+        public List<ReleaseRow> listActiveReleasesByTarget(String platform, String arch) {
+            List<ReleaseRow> result = new ArrayList<>();
+            for (ReleaseRow r : releases.values()) {
+                if (!r.getPlatform().equals(platform) || !r.getArch().equals(arch)) {
+                    continue;
+                }
+                if ("published".equals(r.getStatus()) || "gray".equals(r.getStatus())) {
                     result.add(copy(r));
                 }
             }
@@ -1320,6 +1608,12 @@ class ClientReleaseContractTest {
             }
             out.sort(Comparator.comparing(UserRow::getUsername).thenComparing(UserRow::getId));
             return out;
+        }
+
+        @Override
+        public List<String> listGrayUserIds(String releaseId) {
+            Set<String> set = grayUsers.get(releaseId);
+            return set == null || set.isEmpty() ? Collections.emptyList() : new ArrayList<>(set);
         }
 
         @Override

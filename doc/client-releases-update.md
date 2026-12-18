@@ -14,6 +14,14 @@ SkillHub 提供 TP Cowork 桌面端安装包托管、灰度验证、全员发布
 
 判定规则采用单一精准的正式发布历史计数：仅统计同 `(platform, arch)` 下曾经在 SkillHub 全员正式发布过（`status IN ('published', 'archived', 'purged')` 且 `published_at IS NOT NULL`）的去重版本中 SemVer 严格高于客户端 `currentVersion` 的数量（绝不计入 `draft`、`withdrawn`、`gray`，也不再按 SemVer 版本号差值估算跨度，从而避免内网测试废包跳号导致误判强制更新）。由于被自动清理磁盘的旧正式版本会保留 `purged` 历史元数据，无论清理过多少次老安装包，正式版本差距计数始终保持 100% 精准。当最终命中的是灰度测试包（`release.isGray == true`）或无可用更新时，`forceUpdate` 固定为 `false`；命中正式版且 `versionsBehind > TPCOWORKHUB_RELEASE_FORCE_UPDATE_MAX_LAG`（默认 `3`，即落后 4 个及以上正式版本）时自动返回 `forceUpdate: true`。
 
+## 心跳顺风车 `updateSignal` 与 10 分钟平滑分批放行
+
+桌面端无需单独轮询检查更新接口，通过现有 `POST /tpcoworkapi/client/heartbeat` 即可在 1 分钟内感知版本推送。服务端会在心跳响应 `data` 中始终包含 `"updateSignal"` 字段：`{ "hasUpdate": boolean, "version": string | null, "forceUpdate": boolean, "isGray": boolean }`；当客户端未上报合法 `platform`/`arch`/`appVersion`，或更新计算发生任意异常时，服务端记录告警并降级返回 `"updateSignal": null`，保证在线心跳永远返回 HTTP 200。
+
+为避免全员正式版发布瞬间数百台客户端同时触发下载拉垮内网带宽，心跳顺风车对全员正式版（`published`）启用默认 **10 分钟 5 批平滑放行**（每 2 分钟放行 20%，第 0/2/4/6/8 分钟依次覆盖 100% 用户）：服务端使用 SHA-256 对 `releaseId + ":" + userId` 前 4 字节做无符号取模分桶（不同发版重新打散首批评测用户），仅当 `now - publishedAt >= bucket * stepMs` 时在心跳中返回 `hasUpdate: true`，尚未轮到的用户返回 `{ hasUpdate: false, version: null, forceUpdate: false, isGray: false }`。命中灰度名单（`isGray: true`）的用户以及客户端主动调用 `GET /tpcoworkapi/client-releases/check` 接口永远不分批。
+
+为防止高并发心跳压垮数据库，服务端按 `(platform, arch)` 在内存中缓存轻量只读发布快照（包含当前生效 `published` 版本、当前 `gray` 版本及灰度 `userId` 集合、历史正式发布版本号集合），默认缓存 `TPCOWORKHUB_RELEASE_HEARTBEAT_CACHE_TTL_SECONDS=30` 秒（设为 `0` 关闭）；本实例执行创建、修改灰度/说明、发布、撤回、删除操作时会立即失效对应 `(platform, arch)` 缓存，多实例部署下最多 30 秒内最终一致。
+
 ## 为什么不用放大 Nginx 的 25m 上传限制
 
 现网 Nginx 默认配置了 `client_max_body_size 25m`，且 Java 后端容器默认堆内存仅 512 MB（`-Xms256m -Xmx512m`）。后台管理页上传大安装包时采用 **5 MB 固定分片上传**（`TPCOWORKHUB_RELEASE_CHUNK_SIZE_BYTES=5242880`），每一片请求体只有 5 MB，远低于 Nginx 25m 与 Spring Boot 12MB/25MB 限制，同时支持单分片失败重试。所有分片到达后，后端使用 64 KB 固定缓冲区顺序流式合并到目标文件并同步计算 `SHA-256`，整个过程堆内存占用保持在几 MB 以内，不会触发 OOM。
@@ -59,6 +67,9 @@ location ^~ /tpcoworkapi/client-releases/ {
 | `TPCOWORKHUB_RELEASE_CHUNK_SIZE_BYTES` | `5242880`（5 MiB） | 分片上传每片最大字节数 |
 | `TPCOWORKHUB_RELEASE_MAX_RETAINED_PER_TARGET` | `5` | 每个 `(platform, arch)` 自动保留的最近版本数量 |
 | `TPCOWORKHUB_RELEASE_FORCE_UPDATE_MAX_LAG` | `3` | 允许落后的最大正式版本数（正整数；落后数大于该值，即默认 `>= 4` 时自动触发 `forceUpdate: true`） |
+| `TPCOWORKHUB_RELEASE_ROLLOUT_WINDOW_MINUTES` | `10` | 心跳顺风车全员正式版平滑放行总窗口（分钟；设为 `0` 表示关闭分批并立即 100% 放行） |
+| `TPCOWORKHUB_RELEASE_ROLLOUT_BATCHES` | `5` | 心跳顺风车平滑放行批次数（小于 `1` 时按 `1` 处理） |
+| `TPCOWORKHUB_RELEASE_HEARTBEAT_CACHE_TTL_SECONDS` | `30` | 心跳更新信号按 `(platform, arch)` 内存只读快照缓存 TTL（秒；设为 `0` 关闭缓存） |
 
 ## 常用发版操作流程
 

@@ -154,6 +154,15 @@ public class JdbcClientReleaseRepository implements ClientReleaseRepository {
     }
 
     @Override
+    public List<ReleaseRow> listActiveReleasesByTarget(String platform, String arch) {
+        return jdbc.query(
+                "SELECT " + RELEASE_COLUMNS
+                        + " FROM `client_releases` WHERE `platform` = ? AND `arch` = ? "
+                        + "AND `status` IN ('published', 'gray')",
+                RELEASE_MAPPER, platform, arch);
+    }
+
+    @Override
     public List<String> listOfficialVersionsByTarget(String platform, String arch) {
         return jdbc.queryForList(
                 "SELECT DISTINCT `version` FROM `client_releases` "
@@ -254,6 +263,13 @@ public class JdbcClientReleaseRepository implements ClientReleaseRepository {
                         + "WHERE g.`release_id` = ? "
                         + "ORDER BY u.`username` ASC, u.`id` ASC",
                 USER_MAPPER, releaseId);
+    }
+
+    @Override
+    public List<String> listGrayUserIds(String releaseId) {
+        return jdbc.queryForList(
+                "SELECT `user_id` FROM `client_release_gray_users` WHERE `release_id` = ?",
+                String.class, releaseId);
     }
 
     @Override

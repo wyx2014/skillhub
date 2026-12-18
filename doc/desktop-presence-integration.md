@@ -52,10 +52,18 @@ POST /tpcoworkapi/client/heartbeat
   "message": "success",
   "data": {
     "serverTime": 1795596000000,
-    "nextIntervalSec": 60
+    "nextIntervalSec": 60,
+    "updateSignal": {
+      "hasUpdate": false,
+      "version": null,
+      "forceUpdate": false,
+      "isGray": false
+    }
   }
 }
 ```
+
+> 说明：新版服务端始终序列化 `data.updateSignal` 键。客户端缺少合法 `platform` / `arch` / `appVersion` 或服务端更新信号计算异常降级时，`updateSignal` 为 `null`；详细分批放行与更新契约见 [API 文档](../API.md) 与 [客户端在线更新与部署指南](client-releases-update.md)。
 
 ### 2.2 主动下线
 

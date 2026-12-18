@@ -1,10 +1,13 @@
 package com.tpcoworkhub.service;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.tpcoworkhub.auth.AuthUser;
 import com.tpcoworkhub.entity.CoworkClientSession;
 import com.tpcoworkhub.entity.Users;
 import com.tpcoworkhub.mapper.CoworkClientSessionMapper;
+import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.Value;
 import org.slf4j.Logger;
@@ -59,17 +62,34 @@ public class ClientPresenceService {
 
     private final CoworkClientSessionMapper sessionMapper;
     private final UsersService usersService;
+    private final ClientReleaseService releaseService;
     private final Clock clock;
 
-    @Autowired
     public ClientPresenceService(CoworkClientSessionMapper sessionMapper, UsersService usersService) {
-        this(sessionMapper, usersService, Clock.system(BUSINESS_ZONE));
+        this(sessionMapper, usersService, null, Clock.system(BUSINESS_ZONE));
     }
 
     public ClientPresenceService(CoworkClientSessionMapper sessionMapper, UsersService usersService, Clock clock) {
+        this(sessionMapper, usersService, null, clock);
+    }
+
+    @Autowired
+    public ClientPresenceService(
+            CoworkClientSessionMapper sessionMapper,
+            UsersService usersService,
+            @Autowired(required = false) ClientReleaseService releaseService) {
+        this(sessionMapper, usersService, releaseService, Clock.system(BUSINESS_ZONE));
+    }
+
+    public ClientPresenceService(
+            CoworkClientSessionMapper sessionMapper,
+            UsersService usersService,
+            ClientReleaseService releaseService,
+            Clock clock) {
         this.sessionMapper = sessionMapper;
         this.usersService = usersService;
-        this.clock = clock;
+        this.releaseService = releaseService;
+        this.clock = clock == null ? Clock.system(BUSINESS_ZONE) : clock;
     }
 
     @Data
@@ -86,9 +106,31 @@ public class ClientPresenceService {
     }
 
     @Value
+    public static class UpdateSignal {
+        boolean hasUpdate;
+        @JsonInclude(JsonInclude.Include.ALWAYS)
+        String version;
+        boolean forceUpdate;
+        @JsonProperty("isGray")
+        boolean isGray;
+
+        @JsonProperty("isGray")
+        public boolean isGray() {
+            return isGray;
+        }
+    }
+
+    @Value
+    @AllArgsConstructor
     public static class HeartbeatAck {
         long serverTime;
         int nextIntervalSec;
+        @JsonInclude(JsonInclude.Include.ALWAYS)
+        UpdateSignal updateSignal;
+
+        public HeartbeatAck(long serverTime, int nextIntervalSec) {
+            this(serverTime, nextIntervalSec, null);
+        }
     }
 
     @Value
@@ -158,7 +200,18 @@ public class ClientPresenceService {
         upsertOnline(principal.getId(), principal.getUsername(), deviceId, SOURCE_HEARTBEAT,
                 appVersion, platform, arch, clientIp, userAgent, now);
         markLegacyOffline(principal.getId(), now);
-        return new HeartbeatAck(now, HEARTBEAT_INTERVAL_SEC);
+        UpdateSignal updateSignal = null;
+        if (releaseService != null) {
+            try {
+                updateSignal = releaseService.resolveHeartbeatUpdateSignal(
+                        platform, arch, appVersion, principal.getId());
+            } catch (Exception e) {
+                log.warn("Failed to resolve heartbeat update signal for user {}: {}",
+                        principal.getId(), e.getMessage());
+                updateSignal = null;
+            }
+        }
+        return new HeartbeatAck(now, HEARTBEAT_INTERVAL_SEC, updateSignal);
     }
 
     public void markOffline(AuthUser principal, OfflineRequest payload) {

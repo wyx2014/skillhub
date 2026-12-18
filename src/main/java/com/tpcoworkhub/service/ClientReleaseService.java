@@ -14,6 +14,7 @@ import com.tpcoworkhub.dto.ClientReleaseDto.ReleaseUserPageView;
 import com.tpcoworkhub.dto.ClientReleaseDto.UploadCompleteRequest;
 import com.tpcoworkhub.dto.ClientReleaseDto.UploadInitRequest;
 import com.tpcoworkhub.dto.ClientReleaseDto.UploadInitResponse;
+import com.tpcoworkhub.service.ClientPresenceService.UpdateSignal;
 import com.tpcoworkhub.service.ClientReleaseRepository.ReleaseRow;
 import com.tpcoworkhub.service.ClientReleaseRepository.UserRow;
 import com.tpcoworkhub.service.ClientReleaseStorageService.AssembledPackage;
@@ -26,13 +27,19 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -42,6 +49,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Coordinates desktop client release publishing, gray rollout, SemVer update resolution,
@@ -65,21 +73,34 @@ public class ClientReleaseService {
     private static final int MAX_PAGE_SIZE = 100;
     private static final int MAX_USER_QUERY_LENGTH = 200;
     public static final int DEFAULT_FORCE_UPDATE_MAX_LAG = 3;
+    public static final int DEFAULT_ROLLOUT_WINDOW_MINUTES = 10;
+    public static final int DEFAULT_ROLLOUT_BATCHES = 5;
+    public static final int DEFAULT_HEARTBEAT_CACHE_TTL_SECONDS = 30;
 
     private final ClientReleaseRepository repository;
     private final ClientReleaseStorageService storage;
     private final int maxRetainedPerTarget;
     private final int forceUpdateMaxLag;
+    private final int rolloutWindowMinutes;
+    private final int rolloutBatches;
+    private final int heartbeatCacheTtlSeconds;
     private final Clock clock;
     private final ConcurrentHashMap<String, Object> targetLocks = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, CachedTargetSnapshot> targetSnapshotCache = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, AtomicLong> targetCacheGenerations = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Object> targetCacheLoadLocks = new ConcurrentHashMap<>();
 
     @Autowired
     public ClientReleaseService(
             ClientReleaseRepository repository,
             ClientReleaseStorageService storage,
             @Value("${tpcoworkhub.releases.max-retained-per-target:5}") int maxRetainedPerTarget,
-            @Value("${tpcoworkhub.releases.force-update-max-lag:3}") int forceUpdateMaxLag) {
-        this(repository, storage, maxRetainedPerTarget, forceUpdateMaxLag, Clock.systemUTC());
+            @Value("${tpcoworkhub.releases.force-update-max-lag:3}") int forceUpdateMaxLag,
+            @Value("${tpcoworkhub.releases.rollout-window-minutes:10}") int rolloutWindowMinutes,
+            @Value("${tpcoworkhub.releases.rollout-batches:5}") int rolloutBatches,
+            @Value("${tpcoworkhub.releases.heartbeat-cache-ttl-seconds:30}") int heartbeatCacheTtlSeconds) {
+        this(repository, storage, maxRetainedPerTarget, forceUpdateMaxLag,
+                rolloutWindowMinutes, rolloutBatches, heartbeatCacheTtlSeconds, Clock.systemUTC());
     }
 
     public ClientReleaseService(
@@ -87,7 +108,8 @@ public class ClientReleaseService {
             ClientReleaseStorageService storage,
             int maxRetainedPerTarget,
             Clock clock) {
-        this(repository, storage, maxRetainedPerTarget, DEFAULT_FORCE_UPDATE_MAX_LAG, clock);
+        this(repository, storage, maxRetainedPerTarget, DEFAULT_FORCE_UPDATE_MAX_LAG,
+                DEFAULT_ROLLOUT_WINDOW_MINUTES, DEFAULT_ROLLOUT_BATCHES, DEFAULT_HEARTBEAT_CACHE_TTL_SECONDS, clock);
     }
 
     public ClientReleaseService(
@@ -96,16 +118,38 @@ public class ClientReleaseService {
             int maxRetainedPerTarget,
             int forceUpdateMaxLag,
             Clock clock) {
+        this(repository, storage, maxRetainedPerTarget, forceUpdateMaxLag,
+                DEFAULT_ROLLOUT_WINDOW_MINUTES, DEFAULT_ROLLOUT_BATCHES, DEFAULT_HEARTBEAT_CACHE_TTL_SECONDS, clock);
+    }
+
+    public ClientReleaseService(
+            ClientReleaseRepository repository,
+            ClientReleaseStorageService storage,
+            int maxRetainedPerTarget,
+            int forceUpdateMaxLag,
+            int rolloutWindowMinutes,
+            int rolloutBatches,
+            int heartbeatCacheTtlSeconds,
+            Clock clock) {
         if (maxRetainedPerTarget <= 0) {
             throw new IllegalArgumentException("max-retained-per-target must be positive");
         }
         if (forceUpdateMaxLag <= 0) {
             throw new IllegalArgumentException("force-update-max-lag must be positive");
         }
+        if (rolloutWindowMinutes < 0) {
+            throw new IllegalArgumentException("rollout-window-minutes must be non-negative");
+        }
+        if (heartbeatCacheTtlSeconds < 0) {
+            throw new IllegalArgumentException("heartbeat-cache-ttl-seconds must be non-negative");
+        }
         this.repository = repository;
         this.storage = storage;
         this.maxRetainedPerTarget = maxRetainedPerTarget;
         this.forceUpdateMaxLag = forceUpdateMaxLag;
+        this.rolloutWindowMinutes = rolloutWindowMinutes;
+        this.rolloutBatches = Math.max(1, rolloutBatches);
+        this.heartbeatCacheTtlSeconds = heartbeatCacheTtlSeconds;
         this.clock = clock == null ? Clock.systemUTC() : clock;
     }
 
@@ -206,6 +250,7 @@ public class ClientReleaseService {
             }
             storage.deleteUploadSessionQuietly(uploadId);
             pruneExcessReleases(session.getPlatform(), session.getArch(), releaseId);
+            invalidateTargetCache(session.getPlatform(), session.getArch());
             return buildDetail(row, Collections.<UserRow>emptyList());
         }
     }
@@ -268,6 +313,7 @@ public class ClientReleaseService {
         } else {
             repository.updateReleaseNotes(id, row.getReleaseNotes(), now);
         }
+        invalidateTargetCache(row.getPlatform(), row.getArch());
         return buildDetail(row, repository.listGrayUsers(id));
     }
 
@@ -310,6 +356,7 @@ public class ClientReleaseService {
                 row.setStatus(STATUS_GRAY);
                 row.setPublishedAt(Long.valueOf(now));
                 row.setUpdatedAt(now);
+                invalidateTargetCache(row.getPlatform(), row.getArch());
                 return buildDetail(row, repository.listGrayUsers(id));
             }
 
@@ -319,6 +366,7 @@ public class ClientReleaseService {
             row.setPublishedAt(Long.valueOf(now));
             row.setUpdatedAt(now);
             pruneExcessReleases(row.getPlatform(), row.getArch(), id);
+            invalidateTargetCache(row.getPlatform(), row.getArch());
             return buildDetail(row, repository.listGrayUsers(id));
         }
     }
@@ -341,6 +389,7 @@ public class ClientReleaseService {
             repository.updateReleaseStatus(id, STATUS_WITHDRAWN, row.getPublishedAt(), now);
             row.setStatus(STATUS_WITHDRAWN);
             row.setUpdatedAt(now);
+            invalidateTargetCache(row.getPlatform(), row.getArch());
             return buildDetail(row, repository.listGrayUsers(id));
         }
     }
@@ -356,6 +405,7 @@ public class ClientReleaseService {
             }
             repository.deleteGrayUsersByReleaseId(id);
             repository.deleteRelease(id);
+            invalidateTargetCache(row.getPlatform(), row.getArch());
             storagePathToDelete = row.getStoragePath();
         }
         storage.deletePackageQuietly(storagePathToDelete);
@@ -425,12 +475,261 @@ public class ClientReleaseService {
     }
 
     /**
+     * Resolves a lightweight update signal for {@code POST /tpcoworkapi/client/heartbeat} using the per-(platform, arch)
+     * in-memory snapshot cache and smooth phased rollout for official releases. Returns {@code null} when required client
+     * metadata is missing or invalid so heartbeat callers can safely ignore incomplete clients.
+     */
+    public UpdateSignal resolveHeartbeatUpdateSignal(
+            String platform, String arch, String currentVersion, String userId) {
+        String normalizedPlatform = normalizeHeartbeatPlatform(platform);
+        String normalizedArch = normalizeHeartbeatArch(arch);
+        String normalizedVersion = normalizeHeartbeatVersion(currentVersion);
+        if (normalizedPlatform == null || normalizedArch == null || normalizedVersion == null
+                || userId == null || userId.trim().isEmpty()) {
+            return null;
+        }
+        long nowMs = clock.millis();
+        CachedTargetSnapshot snapshot = getOrLoadTargetSnapshot(normalizedPlatform, normalizedArch, nowMs);
+        CachedActiveRelease best = null;
+        for (CachedActiveRelease candidate : snapshot.activeReleases) {
+            if (STATUS_GRAY.equals(candidate.status) && !candidate.grayUserIds.contains(userId)) {
+                continue;
+            }
+            if (ClientReleaseSemver.compare(candidate.version, normalizedVersion) <= 0) {
+                continue;
+            }
+            if (best == null || ClientReleaseSemver.compare(candidate.version, best.version) > 0) {
+                best = candidate;
+            }
+        }
+        if (best == null) {
+            return new UpdateSignal(false, null, false, false);
+        }
+        if (STATUS_GRAY.equals(best.status)) {
+            return new UpdateSignal(true, best.version, false, true);
+        }
+        if (rolloutWindowMinutes > 0 && rolloutBatches > 1 && best.publishedAt != null) {
+            int bucket = computeRolloutBucket(best.id, userId, rolloutBatches);
+            long stepMs = (rolloutWindowMinutes * 60_000L) / rolloutBatches;
+            long elapsedMs = Math.max(0L, nowMs - best.publishedAt.longValue());
+            if (elapsedMs < (long) bucket * stepMs) {
+                return new UpdateSignal(false, null, false, false);
+            }
+        }
+        int versionsBehind = countVersionsBehind(snapshot.officialVersions, normalizedVersion);
+        boolean forceUpdate = versionsBehind > forceUpdateMaxLag;
+        return new UpdateSignal(true, best.version, forceUpdate, false);
+    }
+
+    static int computeRolloutBucket(String releaseId, String userId, int batches) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] hash = digest.digest((releaseId + ":" + userId).getBytes(StandardCharsets.UTF_8));
+            int first4Bytes = ((hash[0] & 0xFF) << 24)
+                    | ((hash[1] & 0xFF) << 16)
+                    | ((hash[2] & 0xFF) << 8)
+                    | (hash[3] & 0xFF);
+            return Integer.remainderUnsigned(first4Bytes, batches);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+    }
+
+    private CachedTargetSnapshot getOrLoadTargetSnapshot(String platform, String arch, long nowMs) {
+        if (heartbeatCacheTtlSeconds <= 0) {
+            return loadTargetSnapshot(platform, arch, nowMs);
+        }
+        String key = targetKey(platform, arch);
+        long ttlMs = heartbeatCacheTtlSeconds * 1000L;
+        CachedTargetSnapshot cached = targetSnapshotCache.get(key);
+        if (isSnapshotFresh(cached, nowMs, ttlMs)) {
+            return cached;
+        }
+        synchronized (lockForCacheLoad(key)) {
+            cached = targetSnapshotCache.get(key);
+            if (isSnapshotFresh(cached, nowMs, ttlMs)) {
+                return cached;
+            }
+            long genBefore = currentCacheGeneration(key);
+            CachedTargetSnapshot fresh = loadTargetSnapshot(platform, arch, nowMs);
+            if (currentCacheGeneration(key) == genBefore) {
+                targetSnapshotCache.put(key, fresh);
+            }
+            return fresh;
+        }
+    }
+
+    private CachedTargetSnapshot loadTargetSnapshot(String platform, String arch, long nowMs) {
+        List<ReleaseRow> activeRows = repository.listActiveReleasesByTarget(platform, arch);
+        List<CachedActiveRelease> active = new ArrayList<>();
+        if (activeRows != null) {
+            for (ReleaseRow row : activeRows) {
+                if (row == null || !ClientReleaseSemver.isValid(row.getVersion())) {
+                    continue;
+                }
+                if (STATUS_GRAY.equals(row.getStatus())) {
+                    List<String> grayIds = repository.listGrayUserIds(row.getId());
+                    Set<String> graySet = grayIds == null || grayIds.isEmpty()
+                            ? Collections.<String>emptySet()
+                            : Collections.unmodifiableSet(new HashSet<>(grayIds));
+                    active.add(new CachedActiveRelease(
+                            row.getId(), row.getVersion(), row.getStatus(), row.getPublishedAt(), graySet));
+                } else if (STATUS_PUBLISHED.equals(row.getStatus())) {
+                    active.add(new CachedActiveRelease(
+                            row.getId(), row.getVersion(), row.getStatus(), row.getPublishedAt(),
+                            Collections.<String>emptySet()));
+                }
+            }
+        }
+        List<String> rawOfficial = repository.listOfficialVersionsByTarget(platform, arch);
+        Set<String> canonicalOfficial = new HashSet<>();
+        if (rawOfficial != null) {
+            for (String version : rawOfficial) {
+                if (ClientReleaseSemver.isValid(version)) {
+                    canonicalOfficial.add(ClientReleaseSemver.canonicalPrecedence(version));
+                }
+            }
+        }
+        return new CachedTargetSnapshot(
+                nowMs,
+                Collections.unmodifiableList(active),
+                Collections.unmodifiableList(new ArrayList<>(canonicalOfficial)));
+    }
+
+    private void invalidateTargetCache(String platform, String arch) {
+        final String key = targetKey(platform, arch);
+        bumpAndEvictTargetCache(key);
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    bumpAndEvictTargetCache(key);
+                }
+            });
+        }
+    }
+
+    private void bumpAndEvictTargetCache(String key) {
+        targetCacheGenerations.computeIfAbsent(key, k -> new AtomicLong()).incrementAndGet();
+        targetSnapshotCache.remove(key);
+    }
+
+    private long currentCacheGeneration(String key) {
+        AtomicLong counter = targetCacheGenerations.get(key);
+        return counter == null ? 0L : counter.get();
+    }
+
+    private Object lockForCacheLoad(String key) {
+        Object existing = targetCacheLoadLocks.get(key);
+        if (existing != null) {
+            return existing;
+        }
+        Object created = new Object();
+        Object raced = targetCacheLoadLocks.putIfAbsent(key, created);
+        return raced != null ? raced : created;
+    }
+
+    private static boolean isSnapshotFresh(CachedTargetSnapshot snapshot, long nowMs, long ttlMs) {
+        if (snapshot == null) {
+            return false;
+        }
+        long ageMs = nowMs - snapshot.loadedAtMs;
+        return ageMs >= 0L && ageMs < ttlMs;
+    }
+
+    private static String targetKey(String platform, String arch) {
+        return platform + ":" + arch;
+    }
+
+    private static String normalizeHeartbeatPlatform(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String lower = raw.trim().toLowerCase(Locale.ROOT);
+        if (ClientReleaseStorageService.PLATFORM_WINDOWS.equals(lower)
+                || ClientReleaseStorageService.PLATFORM_LINUX.equals(lower)
+                || ClientReleaseStorageService.PLATFORM_MACOS.equals(lower)) {
+            return lower;
+        }
+        return null;
+    }
+
+    private static String normalizeHeartbeatArch(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String lower = raw.trim().toLowerCase(Locale.ROOT);
+        if (lower.isEmpty()) {
+            return null;
+        }
+        if ("aarch64".equals(lower)) {
+            return ClientReleaseStorageService.ARCH_ARM64;
+        }
+        if ("x86_64".equals(lower) || "amd64".equals(lower)) {
+            return ClientReleaseStorageService.ARCH_X64;
+        }
+        if (ClientReleaseStorageService.ARCH_X64.equals(lower)
+                || ClientReleaseStorageService.ARCH_ARM64.equals(lower)) {
+            return lower;
+        }
+        return null;
+    }
+
+    private static String normalizeHeartbeatVersion(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        if (trimmed.length() > 1 && (trimmed.charAt(0) == 'v' || trimmed.charAt(0) == 'V')) {
+            trimmed = trimmed.substring(1);
+        }
+        return ClientReleaseSemver.isValid(trimmed) ? trimmed : null;
+    }
+
+    private static final class CachedActiveRelease {
+        final String id;
+        final String version;
+        final String status;
+        final Long publishedAt;
+        final Set<String> grayUserIds;
+
+        CachedActiveRelease(String id, String version, String status, Long publishedAt, Set<String> grayUserIds) {
+            this.id = id;
+            this.version = version;
+            this.status = status;
+            this.publishedAt = publishedAt;
+            this.grayUserIds = grayUserIds;
+        }
+    }
+
+    private static final class CachedTargetSnapshot {
+        final long loadedAtMs;
+        final List<CachedActiveRelease> activeReleases;
+        final List<String> officialVersions;
+
+        CachedTargetSnapshot(
+                long loadedAtMs,
+                List<CachedActiveRelease> activeReleases,
+                List<String> officialVersions) {
+            this.loadedAtMs = loadedAtMs;
+            this.activeReleases = activeReleases;
+            this.officialVersions = officialVersions;
+        }
+    }
+
+    /**
      * Counts deduplicated official releases ({@code published}, {@code archived}, or {@code purged} with non-null
      * {@code published_at}) for {@code (platform, arch)} whose SemVer precedence is strictly greater than
      * {@code normalizedCurrentVersion}. Never counts {@code draft}, {@code withdrawn}, or {@code gray}.
      */
     private int calculateVersionsBehind(String platform, String arch, String normalizedCurrentVersion) {
-        List<String> officialVersions = repository.listOfficialVersionsByTarget(platform, arch);
+        return countVersionsBehind(repository.listOfficialVersionsByTarget(platform, arch), normalizedCurrentVersion);
+    }
+
+    private static int countVersionsBehind(Collection<String> officialVersions, String normalizedCurrentVersion) {
         if (officialVersions == null || officialVersions.isEmpty()) {
             return 0;
         }

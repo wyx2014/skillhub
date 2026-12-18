@@ -42,7 +42,7 @@
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| POST | `/tpcoworkapi/client/heartbeat` | 桌面端心跳上报：`deviceId`（必填，1–128 字符，不可为 `legacy`）、`appVersion`（自动剥离可选前导 `v`）、`platform`（`macos`/`windows`/`linux`）、`arch`（`arm64`/`x64`）。返回 `{ serverTime, nextIntervalSec }` |
+| POST | `/tpcoworkapi/client/heartbeat` | 桌面端心跳上报：`deviceId`（必填，1–128 字符，不可为 `legacy`）、`appVersion`（自动剥离可选前导 `v`）、`platform`（`macos`/`windows`/`linux`）、`arch`（`arm64`/`x64`）。返回 `{ serverTime, nextIntervalSec, updateSignal }`（始终包含 `updateSignal` 键；有更新且允许放行时返回 `{ hasUpdate, version, forceUpdate, isGray }`，无更新或处于正式版分批等待窗口时返回 `{ hasUpdate: false, version: null, forceUpdate: false, isGray: false }`，缺少合法 `platform`/`arch`/`appVersion` 或计算异常降级时返回 `null`） |
 | POST | `/tpcoworkapi/client/offline` | 桌面端退出/关闭/切换账号时上报下线：`deviceId`（必填），立即标记离线并在无其他活跃心跳设备时联动下线残留 `legacy` |
 | GET | `/tpcoworkapi/admin/online-users` | 仅管理员可访问。参数 `search`（用户名/设备 ID/IP）、`platform`、`version`。返回 `serverTime`、`summary`（`onlineUsers`、`onlineDevices`、`todayActiveUsers`、平台与版本分布）及按上线时间稳定排序的在线用户座位列表 `items` |
 
@@ -542,6 +542,13 @@ Authorization: Bearer <token>
 ```
 
 无可用更新时返回 `{ "code": 200, "message": "success", "data": { "hasUpdate": false, "release": null, "forceUpdate": false, "versionsBehind": 0 } }`。
+
+### 心跳顺风车更新信号（`POST /tpcoworkapi/client/heartbeat`）
+
+桌面端每 60 秒上报心跳时，服务端在写入在线状态后顺便计算 `updateSignal` 字段返回（JSON 中始终保留 `"updateSignal"` 键，以便客户端区分旧版服务端与新版服务端降级 `null`）。`updateSignal` 结构为 `{ "hasUpdate": boolean, "version": string | null, "forceUpdate": boolean, "isGray": boolean }`：
+
+- **放行与分批规则**：命中当前用户灰度版（`isGray: true`）时 1 分钟内立即放行且 `forceUpdate` 固定为 `false`；命中全员正式版（`published`）时按 `TPCOWORKHUB_RELEASE_ROLLOUT_WINDOW_MINUTES`（默认 `10` 分钟，`0` 表示关闭分批）与 `TPCOWORKHUB_RELEASE_ROLLOUT_BATCHES`（默认 `5` 批）对 `releaseId + ":" + userId` 做 SHA-256 确定性分桶平滑放行（每 2 分钟放行 20%，10 分钟内 100% 覆盖），处于等待窗口内的用户返回 `{ "hasUpdate": false, "version": null, "forceUpdate": false, "isGray": false }`。手动调用 `GET /tpcoworkapi/client-releases/check` 永远不分批。
+- **强制更新与异常隔离**：心跳中 `forceUpdate` 沿用与 `/check` 完全一致的「仅统计 SkillHub 正式发布版本（`published`/`archived`/`purged` 且 `published_at` 非空）」口径。服务端按 `(platform, arch)` 维护轻量内存快照缓存（TTL 由 `TPCOWORKHUB_RELEASE_HEARTBEAT_CACHE_TTL_SECONDS` 控制，默认 `30` 秒，设为 `0` 关闭），并在本实例发版/改灰度/撤回/增删版本时主动失效缓存。当客户端未上报合法 `platform`/`arch`/`appVersion` 或更新计算抛出异常时，心跳接口仍正常返回 HTTP 200 且 `updateSignal` 为 `null`，绝不拖挂在线状态上报。
 
 ### 客户端流式下载（支持 Range 断点续传）
 

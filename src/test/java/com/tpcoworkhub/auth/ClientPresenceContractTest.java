@@ -12,6 +12,7 @@ import com.tpcoworkhub.entity.Users;
 import com.tpcoworkhub.mapper.CoworkClientSessionMapper;
 import com.tpcoworkhub.service.ClientModelConfiguration;
 import com.tpcoworkhub.service.ClientPresenceService;
+import com.tpcoworkhub.service.ClientReleaseService;
 import com.tpcoworkhub.service.FallbackModelService;
 import com.tpcoworkhub.service.NewApiClientConfigService;
 import com.tpcoworkhub.service.UsersService;
@@ -49,6 +50,8 @@ class ClientPresenceContractTest {
 
     private Map<String, CoworkClientSession> store;
     private AtomicLong nowMs;
+    private CoworkClientSessionMapper mapper;
+    private AuthInterceptor auth;
     private UsersService users;
     private MockMvc mvc;
     private Map<String, Users> userDirectory;
@@ -71,6 +74,7 @@ class ClientPresenceContractTest {
         };
 
         CoworkClientSessionMapper mapper = mockSessionMapper();
+        this.mapper = mapper;
         userDirectory = new LinkedHashMap<>();
         addUser("u-alice", "alice", "user");
         addUser("u-bob", "bob", "user");
@@ -92,6 +96,7 @@ class ClientPresenceContractTest {
 
         AuthInterceptor auth = new AuthInterceptor();
         ReflectionTestUtils.setField(auth, "tokenService", tokens);
+        this.auth = auth;
 
         ClientPresenceService presence = new ClientPresenceService(mapper, users, clock);
         NewApiClientConfigService configs = mock(NewApiClientConfigService.class);
@@ -300,7 +305,8 @@ class ClientPresenceContractTest {
                         .content("{\"deviceId\":\"dev-mac-1\",\"appVersion\":\"0.2.1\",\"platform\":\"darwin\",\"arch\":\"aarch64\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
-                .andExpect(jsonPath("$.data.nextIntervalSec").value(60));
+                .andExpect(jsonPath("$.data.nextIntervalSec").value(60))
+                .andExpect(jsonPath("$.data.updateSignal").value(nullValue()));
 
         // 60s later: continuous heartbeat keeps original onlineSince.
         nowMs.addAndGet(60_000L);
@@ -626,5 +632,97 @@ class ClientPresenceContractTest {
                         .header("Authorization", "Bearer admin-token"))
                 .andExpect(jsonPath("$.data.summary.onlineUsers").value(0))
                 .andExpect(jsonPath("$.data.items", hasSize(0)));
+    }
+
+    @Test
+    void includesUpdateSignalWithExactIsGrayKeyDegradesToNullAndIsolatesReleaseErrors() throws Exception {
+        Clock clock = new Clock() {
+            @Override
+            public ZoneId getZone() { return ZONE; }
+            @Override
+            public Clock withZone(ZoneId zone) { return this; }
+            @Override
+            public Instant instant() { return Instant.ofEpochMilli(nowMs.get()); }
+        };
+        ClientReleaseService releaseService = mock(ClientReleaseService.class);
+        when(releaseService.resolveHeartbeatUpdateSignal("windows", "x64", "0.1.0-rc.80", "u-alice"))
+                .thenReturn(new ClientPresenceService.UpdateSignal(true, "0.1.0-rc.85", true, false));
+        when(releaseService.resolveHeartbeatUpdateSignal("macos", "arm64", "0.1.0-rc.85", "u-alice"))
+                .thenReturn(new ClientPresenceService.UpdateSignal(true, "0.1.0-rc.86", false, true));
+        when(releaseService.resolveHeartbeatUpdateSignal("linux", "x64", "0.1.0-rc.85", "u-bob"))
+                .thenReturn(new ClientPresenceService.UpdateSignal(false, null, false, false));
+        when(releaseService.resolveHeartbeatUpdateSignal("macos", null, "0.1.0-rc.85", "u-bob"))
+                .thenReturn(null);
+        when(releaseService.resolveHeartbeatUpdateSignal("windows", "x64", "0.1.0-rc.85", "u-bob"))
+                .thenThrow(new RuntimeException("simulated release db failure"));
+
+        ClientPresenceService presenceWithRelease = new ClientPresenceService(mapper, users, releaseService, clock);
+        MockMvc releaseMvc = MockMvcBuilders.standaloneSetup(
+                new ClientPresenceController(presenceWithRelease, users),
+                new OnlineUsersAdminController(presenceWithRelease, users)
+        ).addInterceptors(auth).build();
+
+        // Official update signal: hasUpdate=true, forceUpdate=true, isGray=false (and never "gray")
+        releaseMvc.perform(post("/tpcoworkapi/client/heartbeat")
+                        .header("Authorization", "Bearer alice-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"deviceId\":\"dev-win-1\",\"appVersion\":\"v0.1.0-rc.80\",\"platform\":\"win32\",\"arch\":\"x86_64\"}"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.updateSignal.hasUpdate").value(true))
+                .andExpect(jsonPath("$.data.updateSignal.version").value("0.1.0-rc.85"))
+                .andExpect(jsonPath("$.data.updateSignal.forceUpdate").value(true))
+                .andExpect(jsonPath("$.data.updateSignal.isGray").value(false))
+                .andExpect(jsonPath("$.data.updateSignal.gray").doesNotExist());
+
+        // Gray update signal: isGray=true (and never "gray")
+        releaseMvc.perform(post("/tpcoworkapi/client/heartbeat")
+                        .header("Authorization", "Bearer alice-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"deviceId\":\"dev-mac-1\",\"appVersion\":\"0.1.0-rc.85\",\"platform\":\"darwin\",\"arch\":\"aarch64\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.updateSignal.hasUpdate").value(true))
+                .andExpect(jsonPath("$.data.updateSignal.version").value("0.1.0-rc.86"))
+                .andExpect(jsonPath("$.data.updateSignal.forceUpdate").value(false))
+                .andExpect(jsonPath("$.data.updateSignal.isGray").value(true))
+                .andExpect(jsonPath("$.data.updateSignal.gray").doesNotExist());
+
+        // No update / waiting in rollout window: explicit { hasUpdate: false, version: null, forceUpdate: false, isGray: false }
+        releaseMvc.perform(post("/tpcoworkapi/client/heartbeat")
+                        .header("Authorization", "Bearer bob-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"deviceId\":\"dev-lin-1\",\"appVersion\":\"0.1.0-rc.85\",\"platform\":\"linux\",\"arch\":\"x64\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.updateSignal.hasUpdate").value(false))
+                .andExpect(jsonPath("$.data.updateSignal.version").value(nullValue()))
+                .andExpect(jsonPath("$.data.updateSignal.forceUpdate").value(false))
+                .andExpect(jsonPath("$.data.updateSignal.isGray").value(false))
+                .andExpect(jsonPath("$.data.updateSignal.gray").doesNotExist());
+
+        // Missing arch -> "updateSignal": null key explicitly serialized
+        releaseMvc.perform(post("/tpcoworkapi/client/heartbeat")
+                        .header("Authorization", "Bearer bob-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"deviceId\":\"dev-mac-no-arch\",\"appVersion\":\"0.1.0-rc.85\",\"platform\":\"macos\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.updateSignal").value(nullValue()))
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("\"updateSignal\":null")));
+
+        // Exception isolation: release service throws -> heartbeat still returns 200 with updateSignal: null and user stays online
+        releaseMvc.perform(post("/tpcoworkapi/client/heartbeat")
+                        .header("Authorization", "Bearer bob-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"deviceId\":\"dev-win-err\",\"appVersion\":\"0.1.0-rc.85\",\"platform\":\"windows\",\"arch\":\"x64\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.nextIntervalSec").value(60))
+                .andExpect(jsonPath("$.data.updateSignal").value(nullValue()))
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("\"updateSignal\":null")));
+
+        releaseMvc.perform(get("/tpcoworkapi/admin/online-users")
+                        .header("Authorization", "Bearer admin-token"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.summary.onlineUsers").value(2));
     }
 }

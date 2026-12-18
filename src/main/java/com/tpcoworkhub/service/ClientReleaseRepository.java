@@ -57,6 +57,9 @@ public interface ClientReleaseRepository {
     /** Returns all published releases plus gray releases targeting userId for (platform, arch). */
     List<ReleaseRow> listActiveCandidatesForUser(String platform, String arch, String userId);
 
+    /** Returns all active ({@code published} or {@code gray}) releases for {@code (platform, arch)}. */
+    List<ReleaseRow> listActiveReleasesByTarget(String platform, String arch);
+
     /**
      * Returns official release versions ({@code published}, {@code archived}, or {@code purged} with non-null
      * {@code published_at}) for {@code (platform, arch)}, excluding {@code draft}, {@code gray}, and {@code withdrawn}.
@@ -80,6 +83,8 @@ public interface ClientReleaseRepository {
     boolean isGrayUser(String releaseId, String userId);
 
     List<UserRow> listGrayUsers(String releaseId);
+
+    List<String> listGrayUserIds(String releaseId);
 
     void replaceGrayUsers(String releaseId, List<String> userIds, long createdAt);
 

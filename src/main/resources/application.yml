@@ -35,6 +35,9 @@ tpcoworkhub:
     chunk-size-bytes: ${TPCOWORKHUB_RELEASE_CHUNK_SIZE_BYTES:5242880}
     max-retained-per-target: ${TPCOWORKHUB_RELEASE_MAX_RETAINED_PER_TARGET:5}
     force-update-max-lag: ${TPCOWORKHUB_RELEASE_FORCE_UPDATE_MAX_LAG:3}
+    rollout-window-minutes: ${TPCOWORKHUB_RELEASE_ROLLOUT_WINDOW_MINUTES:10}
+    rollout-batches: ${TPCOWORKHUB_RELEASE_ROLLOUT_BATCHES:5}
+    heartbeat-cache-ttl-seconds: ${TPCOWORKHUB_RELEASE_HEARTBEAT_CACHE_TTL_SECONDS:30}
 
 spring:
   servlet:
