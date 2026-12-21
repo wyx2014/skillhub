@@ -102,6 +102,7 @@ public final class McpDto {
         private Map<String, String> query;
         private List<HubTokenBinding> hubTokenBindings;
         private int timeoutSeconds;
+        private List<String> roles = Collections.emptyList();
     }
 
     @Data

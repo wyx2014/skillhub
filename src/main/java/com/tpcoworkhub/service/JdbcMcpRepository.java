@@ -17,6 +17,8 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 
 @Repository
 public class JdbcMcpRepository implements McpRepository {
@@ -125,6 +127,31 @@ public class JdbcMcpRepository implements McpRepository {
         }
     };
 
+    private static final ResultSetExtractor<Map<String, List<String>>> ROLE_NAMES_BY_SERVER_EXTRACTOR =
+            new ResultSetExtractor<Map<String, List<String>>>() {
+                @Override
+                public Map<String, List<String>> extractData(ResultSet rs) throws SQLException, DataAccessException {
+                    Map<String, Set<String>> grouped = new HashMap<>();
+                    while (rs.next()) {
+                        String serverId = rs.getString("server_id");
+                        String roleName = rs.getString("role_name");
+                        if (serverId == null || roleName == null) {
+                            continue;
+                        }
+                        String trimmed = roleName.trim();
+                        if (trimmed.isEmpty()) {
+                            continue;
+                        }
+                        grouped.computeIfAbsent(serverId, k -> new TreeSet<String>()).add(trimmed);
+                    }
+                    Map<String, List<String>> result = new HashMap<>(grouped.size());
+                    for (Map.Entry<String, Set<String>> entry : grouped.entrySet()) {
+                        result.put(entry.getKey(), new ArrayList<>(entry.getValue()));
+                    }
+                    return result;
+                }
+            };
+
     private static final int SQL_BATCH_CHUNK_SIZE = 200;
 
     private final JdbcTemplate jdbc;
@@ -193,6 +220,33 @@ public class JdbcMcpRepository implements McpRepository {
                         + "WHERE s.`enabled` = 1 AND r.`enabled` = 1 AND ru.`username` = ? "
                         + "ORDER BY s.`created_at` ASC, s.`name` ASC",
                 SERVER_MAPPER, username);
+    }
+
+    @Override
+    public Map<String, List<String>> listEnabledRoleNamesByServerId() {
+        Map<String, List<String>> result = jdbc.query(
+                "SELECT DISTINCT rs.`server_id`, r.`name` AS `role_name` "
+                        + "FROM `mcp_role_servers` rs "
+                        + "INNER JOIN `mcp_roles` r ON r.`id` = rs.`role_id` "
+                        + "INNER JOIN `mcp_servers` s ON s.`id` = rs.`server_id` "
+                        + "WHERE s.`enabled` = 1 AND r.`enabled` = 1 "
+                        + "ORDER BY rs.`server_id` ASC, r.`name` ASC",
+                ROLE_NAMES_BY_SERVER_EXTRACTOR);
+        return result == null ? Collections.<String, List<String>>emptyMap() : result;
+    }
+
+    @Override
+    public Map<String, List<String>> listEnabledRoleNamesByServerIdForUsername(String username) {
+        Map<String, List<String>> result = jdbc.query(
+                "SELECT DISTINCT rs.`server_id`, r.`name` AS `role_name` "
+                        + "FROM `mcp_role_servers` rs "
+                        + "INNER JOIN `mcp_roles` r ON r.`id` = rs.`role_id` "
+                        + "INNER JOIN `mcp_role_users` ru ON ru.`role_id` = r.`id` "
+                        + "INNER JOIN `mcp_servers` s ON s.`id` = rs.`server_id` "
+                        + "WHERE s.`enabled` = 1 AND r.`enabled` = 1 AND ru.`username` = ? "
+                        + "ORDER BY rs.`server_id` ASC, r.`name` ASC",
+                ROLE_NAMES_BY_SERVER_EXTRACTOR, username);
+        return result == null ? Collections.<String, List<String>>emptyMap() : result;
     }
 
     @Override

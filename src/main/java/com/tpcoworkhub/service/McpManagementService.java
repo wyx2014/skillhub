@@ -50,6 +50,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -58,6 +59,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -147,13 +149,19 @@ public class McpManagementService {
             throw new IllegalArgumentException("用户信息不能为空");
         }
         SettingsRow settings = loadOrSeedSettings();
-        List<ServerRow> rows = "admin".equalsIgnoreCase(user.getRole())
+        boolean isAdmin = "admin".equalsIgnoreCase(user.getRole());
+        List<ServerRow> rows = isAdmin
                 ? repository.listEnabledServers()
                 : repository.listEnabledServersForUsername(user.getUsername());
+        Map<String, List<String>> rolesByServerId = rows.isEmpty()
+                ? Collections.<String, List<String>>emptyMap()
+                : (isAdmin
+                        ? repository.listEnabledRoleNamesByServerId()
+                        : repository.listEnabledRoleNamesByServerIdForUsername(user.getUsername()));
         List<ClientServerView> servers = new ArrayList<>(rows.size());
         for (ServerRow row : rows) {
             try {
-                servers.add(toClientServerView(row));
+                servers.add(toClientServerView(row, rolesByServerId.get(row.getId())));
             } catch (RuntimeException e) {
                 String cause = e.getCause() == null ? "none" : e.getCause().getClass().getSimpleName();
                 log.warn("Skipping MCP server id={} name={} due to {}: {} (cause={})",
@@ -1249,7 +1257,7 @@ public class McpManagementService {
         );
     }
 
-    private ClientServerView toClientServerView(ServerRow row) {
+    private ClientServerView toClientServerView(ServerRow row, List<String> rawRoles) {
         Map<String, String> headers = decryptSecretMap(row.getEncryptedHeaders());
         Map<String, String> query = decryptSecretMap(row.getEncryptedQuery());
         List<HubTokenBinding> bindings = AUTH_HUB_TOKEN.equals(row.getAuthMode())
@@ -1265,8 +1273,23 @@ public class McpManagementService {
                 headers,
                 query,
                 bindings,
-                row.getTimeoutSeconds()
+                row.getTimeoutSeconds(),
+                normalizeClientRoleNames(rawRoles)
         );
+    }
+
+    private static List<String> normalizeClientRoleNames(List<String> rawRoles) {
+        if (rawRoles == null || rawRoles.isEmpty()) {
+            return Collections.emptyList();
+        }
+        Set<String> sorted = new TreeSet<>(Comparator.naturalOrder());
+        for (String role : rawRoles) {
+            String normalized = trimToEmpty(role).toLowerCase(Locale.ROOT);
+            if (!normalized.isEmpty()) {
+                sorted.add(normalized);
+            }
+        }
+        return sorted.isEmpty() ? Collections.<String>emptyList() : new ArrayList<>(sorted);
     }
 
     private String encodeStringList(List<String> values) {

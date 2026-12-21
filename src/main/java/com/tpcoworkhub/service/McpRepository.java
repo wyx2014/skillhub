@@ -23,6 +23,10 @@ public interface McpRepository {
 
     List<ServerRow> listEnabledServersForUsername(String username);
 
+    Map<String, List<String>> listEnabledRoleNamesByServerId();
+
+    Map<String, List<String>> listEnabledRoleNamesByServerIdForUsername(String username);
+
     ServerRow findServerById(String id);
 
     ServerRow findServerByName(String name);
