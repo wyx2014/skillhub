@@ -10,6 +10,7 @@ import com.tpcoworkhub.auth.TokenService;
 import com.tpcoworkhub.controller.ClientConfigController;
 import com.tpcoworkhub.controller.McpAdminController;
 import com.tpcoworkhub.controller.McpClientController;
+import com.tpcoworkhub.dto.McpDto.ClientServerView;
 import com.tpcoworkhub.dto.McpDto.HubTokenBinding;
 import com.tpcoworkhub.dto.McpDto.MyServersResponse;
 import com.tpcoworkhub.dto.McpDto.ProbeResult;
@@ -21,11 +22,14 @@ import com.tpcoworkhub.entity.Users;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.ResultSetExtractor;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import javax.crypto.AEADBadTagException;
+import java.sql.ResultSet;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -45,6 +49,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -335,9 +340,13 @@ class McpManagementServiceTest {
                 .andExpect(jsonPath("$.data.servers.length()").value(2))
                 .andExpect(jsonPath("$.data.servers[0].name").value("juyuan-mcp"))
                 .andExpect(jsonPath("$.data.servers[0].headers['X-Api-Key']").value("jy-secret-key"))
+                .andExpect(jsonPath("$.data.servers[0].roles.length()").value(1))
+                .andExpect(jsonPath("$.data.servers[0].roles[0]").value("research-team"))
                 .andExpect(jsonPath("$.data.servers[1].name").value("oa-mcp"))
                 .andExpect(jsonPath("$.data.servers[1].headers['X-Tenant']").value("tpasset"))
                 .andExpect(jsonPath("$.data.servers[1].hubTokenBindings[0].key").value("X-Hub-Token"))
+                .andExpect(jsonPath("$.data.servers[1].roles.length()").value(1))
+                .andExpect(jsonPath("$.data.servers[1].roles[0]").value("research-team"))
                 .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString(adminToken))));
 
         // Alice receives enabled servers from her enabled role (s1, s2), excluding disabled s3, and never receives her own token embedded.
@@ -345,6 +354,8 @@ class McpManagementServiceTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.managed").value(true))
                 .andExpect(jsonPath("$.data.servers.length()").value(2))
+                .andExpect(jsonPath("$.data.servers[0].roles[0]").value("research-team"))
+                .andExpect(jsonPath("$.data.servers[1].roles[0]").value("research-team"))
                 .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString(aliceToken))));
 
         // Bob only belongs to a disabled role -> receives 0 servers.
@@ -913,6 +924,195 @@ class McpManagementServiceTest {
         assertEquals(2, service.myServers(admin).getServers().size());
     }
 
+    @Test
+    void deliversSortedDeduplicatedRoleSlugsPerServerForRegularAndAdminUsers() throws Exception {
+        // Servers:
+        // - shared-mcp: linked to finance_suite (enabled), all_staff (enabled), disabled_suite (disabled)
+        // - finance-only-mcp: linked to finance_suite (enabled) only
+        // - orphan-mcp: enabled, not linked to any enabled role (linked only to disabled_suite)
+        // - unbound-mcp: enabled, not linked to any role at all
+        // - disabled-mcp: disabled, linked to finance_suite
+        ServerAdminView shared = service.createServer(
+                serverReq("shared-mcp", "共享服务", "https://shared.example.com/mcp", "none"), "admin");
+        ServerAdminView financeOnly = service.createServer(
+                serverReq("finance-only-mcp", "投研专属服务", "https://finance.example.com/mcp", "none"), "admin");
+        ServerAdminView orphan = service.createServer(
+                serverReq("orphan-mcp", "仅绑停用角色服务", "https://orphan.example.com/mcp", "none"), "admin");
+        ServerAdminView unbound = service.createServer(
+                serverReq("unbound-mcp", "未绑定角色服务", "https://unbound.example.com/mcp", "none"), "admin");
+        ServerUpsertRequest disabledServerReq = serverReq("disabled-mcp", "已停用服务", "https://disabled.example.com/mcp", "none");
+        disabledServerReq.setEnabled(false);
+        ServerAdminView disabledServer = service.createServer(disabledServerReq, "admin");
+
+        // Create roles in reverse alphabetical order to assert natural ascending sorting.
+        RoleUpsertRequest financeReq = new RoleUpsertRequest();
+        financeReq.setName("finance_suite");
+        financeReq.setDisplayName("金融投研工具包");
+        financeReq.setEnabled(true);
+        RoleAdminView financeRole = service.createRole(financeReq, "admin");
+
+        RoleUpsertRequest allStaffReq = new RoleUpsertRequest();
+        allStaffReq.setName("all_staff");
+        allStaffReq.setDisplayName("全员基础工具");
+        allStaffReq.setEnabled(true);
+        RoleAdminView allStaffRole = service.createRole(allStaffReq, "admin");
+
+        RoleUpsertRequest disabledRoleReq = new RoleUpsertRequest();
+        disabledRoleReq.setName("disabled_suite");
+        disabledRoleReq.setDisplayName("停用工具包");
+        disabledRoleReq.setEnabled(false);
+        RoleAdminView disabledRole = service.createRole(disabledRoleReq, "admin");
+
+        service.replaceRoleServers(financeRole.getId(),
+                Arrays.asList(shared.getId(), financeOnly.getId(), disabledServer.getId()), "admin");
+        service.replaceRoleServers(allStaffRole.getId(),
+                Collections.singletonList(shared.getId()), "admin");
+        service.replaceRoleServers(disabledRole.getId(),
+                Arrays.asList(shared.getId(), orphan.getId()), "admin");
+
+        // Alice belongs to finance_suite, all_staff, and disabled_suite.
+        // Bob belongs only to all_staff and disabled_suite (NOT finance_suite).
+        // Admin is NOT assigned to any role in mcp_role_users.
+        service.replaceRoleUsers(financeRole.getId(), Collections.singletonList("alice"), "admin");
+        service.replaceRoleUsers(allStaffRole.getId(), Arrays.asList("alice", "bob"), "admin");
+        service.replaceRoleUsers(disabledRole.getId(), Arrays.asList("alice", "bob"), "admin");
+
+        // 1. Alice (multi-role user): shared-mcp has [all_staff, finance_suite] sorted ascending (disabled_suite excluded);
+        //    finance-only-mcp has [finance_suite]. Single batched role lookup per call (no N+1).
+        repo.resetRoleLookupCounts();
+        String aliceToken = tokens.issue(alice);
+        String aliceJson = mvc.perform(get("/tpcoworkapi/mcp/my-servers").header("Authorization", "Bearer " + aliceToken))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.managed").value(true))
+                .andExpect(jsonPath("$.data.servers.length()").value(2))
+                .andReturn().getResponse().getContentAsString();
+        Map<String, List<String>> aliceRoles = extractServerRolesFromJson(aliceJson);
+        assertEquals(Arrays.asList("all_staff", "finance_suite"), aliceRoles.get("shared-mcp"));
+        assertEquals(Collections.singletonList("finance_suite"), aliceRoles.get("finance-only-mcp"));
+        assertEquals(1, repo.userRoleLookupCalls);
+        assertEquals(0, repo.adminRoleLookupCalls);
+
+        // 2. Bob (single active role): shared-mcp is linked to both finance_suite and all_staff,
+        //    but Bob only has all_staff -> finance_suite must NOT leak and disabled_suite is excluded.
+        repo.resetRoleLookupCounts();
+        String bobToken = tokens.issue(bob);
+        mvc.perform(get("/tpcoworkapi/mcp/my-servers").header("Authorization", "Bearer " + bobToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.servers.length()").value(1))
+                .andExpect(jsonPath("$.data.servers[0].name").value("shared-mcp"))
+                .andExpect(jsonPath("$.data.servers[0].roles.length()").value(1))
+                .andExpect(jsonPath("$.data.servers[0].roles[0]").value("all_staff"));
+        assertEquals(1, repo.userRoleLookupCalls);
+
+        // 3. Admin bypass: receives ALL 4 enabled servers (excluding disabled-mcp) despite zero mcp_role_users rows,
+        //    with all enabled linked roles per server (disabled_suite excluded; orphan/unbound get []).
+        repo.resetRoleLookupCounts();
+        String adminToken = tokens.issue(admin);
+        String adminJson = mvc.perform(get("/tpcoworkapi/mcp/my-servers").header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.servers.length()").value(4))
+                .andReturn().getResponse().getContentAsString();
+        Map<String, List<String>> adminRoles = extractServerRolesFromJson(adminJson);
+        assertEquals(Arrays.asList("all_staff", "finance_suite"), adminRoles.get("shared-mcp"));
+        assertEquals(Collections.singletonList("finance_suite"), adminRoles.get("finance-only-mcp"));
+        assertEquals(Collections.<String>emptyList(), adminRoles.get("orphan-mcp"));
+        assertEquals(Collections.<String>emptyList(), adminRoles.get("unbound-mcp"));
+        assertFalse(adminRoles.containsKey("disabled-mcp"));
+        assertEquals(1, repo.adminRoleLookupCalls);
+        assertEquals(0, repo.userRoleLookupCalls);
+
+        // 4. Disabling finance_suite bumps revision and removes finance_suite from both Alice and Admin responses.
+        String revBeforeDisable = service.getSettings().getRevision();
+        RoleUpsertRequest disableFinanceReq = new RoleUpsertRequest();
+        disableFinanceReq.setName("finance_suite");
+        disableFinanceReq.setDisplayName("金融投研工具包");
+        disableFinanceReq.setEnabled(false);
+        service.updateRole(financeRole.getId(), disableFinanceReq, "admin");
+        assertNotEquals(revBeforeDisable, service.getSettings().getRevision());
+
+        MyServersResponse aliceAfter = service.myServers(alice);
+        assertEquals(1, aliceAfter.getServers().size());
+        assertEquals("shared-mcp", aliceAfter.getServers().get(0).getName());
+        assertEquals(Collections.singletonList("all_staff"), aliceAfter.getServers().get(0).getRoles());
+
+        MyServersResponse adminAfter = service.myServers(admin);
+        Map<String, List<String>> adminRolesByName = new HashMap<>();
+        for (ClientServerView view : adminAfter.getServers()) {
+            assertNotNull(view.getRoles());
+            adminRolesByName.put(view.getName(), view.getRoles());
+        }
+        assertEquals(Collections.singletonList("all_staff"), adminRolesByName.get("shared-mcp"));
+        assertEquals(Collections.<String>emptyList(), adminRolesByName.get("finance-only-mcp"));
+        assertEquals(Collections.<String>emptyList(), adminRolesByName.get("orphan-mcp"));
+        assertEquals(Collections.<String>emptyList(), adminRolesByName.get("unbound-mcp"));
+
+        // 5. User with zero enabled servers skips the role lookup query completely.
+        Users outsider = user("u-outsider", "outsider", "user", "无角色员工", "市场部");
+        repo.resetRoleLookupCounts();
+        MyServersResponse outsiderResp = service.myServers(outsider);
+        assertTrue(outsiderResp.getServers().isEmpty());
+        assertEquals(0, repo.userRoleLookupCalls);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void jdbcRepositoryBatchedRoleQueriesFilterEnabledRowsAndSortNaturally() throws Exception {
+        JdbcTemplate jdbc = mock(JdbcTemplate.class);
+        JdbcMcpRepository jdbcRepo = new JdbcMcpRepository(jdbc);
+
+        final ResultSet adminRs = mock(ResultSet.class);
+        when(adminRs.next()).thenReturn(true, true, true, true, false);
+        when(adminRs.getString("server_id")).thenReturn("s1", "s1", "s1", "s2");
+        when(adminRs.getString("role_name")).thenReturn("finance_suite", "all_staff", "finance_suite", "ops-team");
+        when(jdbc.query(anyString(), any(ResultSetExtractor.class))).thenAnswer(inv -> {
+            String sql = inv.getArgument(0);
+            assertTrue(sql.contains("s.`enabled` = 1"));
+            assertTrue(sql.contains("r.`enabled` = 1"));
+            assertFalse(sql.contains("mcp_role_users"));
+            ResultSetExtractor<Map<String, List<String>>> extractor = inv.getArgument(1);
+            return extractor.extractData(adminRs);
+        });
+
+        Map<String, List<String>> adminRoles = jdbcRepo.listEnabledRoleNamesByServerId();
+        assertEquals(Arrays.asList("all_staff", "finance_suite"), adminRoles.get("s1"));
+        assertEquals(Collections.singletonList("ops-team"), adminRoles.get("s2"));
+
+        final ResultSet userRs = mock(ResultSet.class);
+        when(userRs.next()).thenReturn(true, true, false);
+        when(userRs.getString("server_id")).thenReturn("s1", "s1");
+        when(userRs.getString("role_name")).thenReturn("z_role", "a_role");
+        when(jdbc.query(anyString(), any(ResultSetExtractor.class), eq("alice"))).thenAnswer(inv -> {
+            String sql = inv.getArgument(0);
+            assertTrue(sql.contains("s.`enabled` = 1"));
+            assertTrue(sql.contains("r.`enabled` = 1"));
+            assertTrue(sql.contains("ru.`username` = ?"));
+            ResultSetExtractor<Map<String, List<String>>> extractor = inv.getArgument(1);
+            return extractor.extractData(userRs);
+        });
+
+        Map<String, List<String>> userRoles = jdbcRepo.listEnabledRoleNamesByServerIdForUsername("alice");
+        assertEquals(Arrays.asList("a_role", "z_role"), userRoles.get("s1"));
+    }
+
+    private Map<String, List<String>> extractServerRolesFromJson(String responseBody) throws Exception {
+        JsonNode serversNode = json.readTree(responseBody).path("data").path("servers");
+        assertTrue(serversNode.isArray());
+        Map<String, List<String>> byName = new LinkedHashMap<>();
+        for (JsonNode server : serversNode) {
+            String name = server.path("name").asText();
+            JsonNode rolesNode = server.path("roles");
+            assertTrue(rolesNode.isArray(), "Expected roles array on server " + name);
+            List<String> roles = new ArrayList<>();
+            for (JsonNode role : rolesNode) {
+                roles.add(role.asText());
+            }
+            byName.put(name, roles);
+        }
+        return byName;
+    }
+
     private static byte[] readAll(InputStream in) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buf = new byte[1024];
@@ -939,6 +1139,13 @@ class McpManagementServiceTest {
         private final List<RoleServerRow> roleServers = new ArrayList<>();
         private final List<RoleUserRow> roleUsers = new ArrayList<>();
         private final List<UserRow> users = new ArrayList<>();
+        int adminRoleLookupCalls;
+        int userRoleLookupCalls;
+
+        void resetRoleLookupCounts() {
+            adminRoleLookupCalls = 0;
+            userRoleLookupCalls = 0;
+        }
 
         void addUser(UserRow user) {
             users.add(user);
@@ -1005,6 +1212,54 @@ class McpManagementServiceTest {
                 }
             }
             sortServers(result);
+            return result;
+        }
+
+        @Override
+        public Map<String, List<String>> listEnabledRoleNamesByServerId() {
+            adminRoleLookupCalls++;
+            Map<String, Set<String>> grouped = new HashMap<>();
+            for (RoleServerRow rs : roleServers) {
+                ServerRow server = servers.get(rs.getServerId());
+                RoleRow role = roles.get(rs.getRoleId());
+                if (server != null && server.isEnabled() && role != null && role.isEnabled()) {
+                    grouped.computeIfAbsent(server.getId(), k -> new TreeSet<String>()).add(role.getName());
+                }
+            }
+            Map<String, List<String>> result = new HashMap<>(grouped.size());
+            for (Map.Entry<String, Set<String>> entry : grouped.entrySet()) {
+                result.put(entry.getKey(), new ArrayList<>(entry.getValue()));
+            }
+            return result;
+        }
+
+        @Override
+        public Map<String, List<String>> listEnabledRoleNamesByServerIdForUsername(String username) {
+            userRoleLookupCalls++;
+            Set<String> activeRoleIds = new HashSet<>();
+            for (RoleUserRow ru : roleUsers) {
+                if (username.equals(ru.getUsername())) {
+                    RoleRow role = roles.get(ru.getRoleId());
+                    if (role != null && role.isEnabled()) {
+                        activeRoleIds.add(role.getId());
+                    }
+                }
+            }
+            Map<String, Set<String>> grouped = new HashMap<>();
+            for (RoleServerRow rs : roleServers) {
+                if (!activeRoleIds.contains(rs.getRoleId())) {
+                    continue;
+                }
+                ServerRow server = servers.get(rs.getServerId());
+                RoleRow role = roles.get(rs.getRoleId());
+                if (server != null && server.isEnabled() && role != null && role.isEnabled()) {
+                    grouped.computeIfAbsent(server.getId(), k -> new TreeSet<String>()).add(role.getName());
+                }
+            }
+            Map<String, List<String>> result = new HashMap<>(grouped.size());
+            for (Map.Entry<String, Set<String>> entry : grouped.entrySet()) {
+                result.put(entry.getKey(), new ArrayList<>(entry.getValue()));
+            }
             return result;
         }
 

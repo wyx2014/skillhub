@@ -479,7 +479,33 @@ GET /tpcoworkapi/mcp/my-servers
 Authorization: Bearer <token>
 ```
 
-返回 `{ "managed": true, "revision": "...", "servers": [...] }`：管理员返回所有已启用的 MCP 服务，普通员工返回所属已启用角色关联的已启用 MCP 服务并集（`hub-token` 模式仅下发静态参数与 `hubTokenBindings`，由客户端动态注入登录 Token）。
+返回 `{ "managed": true, "revision": "...", "servers": [...] }`：管理员返回所有已启用的 MCP 服务，普通员工返回所属已启用角色关联的已启用 MCP 服务并集（`hub-token` 模式仅下发静态参数与 `hubTokenBindings`，由客户端动态注入登录 Token）。每条服务对象的 `roles` 为去重且按字典序升序排列的小写角色标识数组（`mcp_roles.name`，永不为 `null`）：普通员工仅包含该服务所绑定且已分配给当前账号的已启用角色（绝不透出停用角色或未分配给该用户的角色）；管理员包含该服务在 `mcp_role_servers` 中绑定的所有已启用角色（未绑定任何已启用角色时返回 `[]`）。
+
+```json
+{
+  "code": 200,
+  "message": "success",
+  "data": {
+    "managed": true,
+    "revision": "1765900000000",
+    "servers": [
+      {
+        "name": "juyuan-ds-mcp",
+        "displayName": "聚源综合数据",
+        "description": "金融数据检索服务",
+        "protocolType": "streamableHttp",
+        "endpoint": "https://mcp.example.com/mcp",
+        "authMode": "fixed",
+        "headers": { "X-Api-Key": "..." },
+        "query": {},
+        "hubTokenBindings": [],
+        "timeoutSeconds": 60,
+        "roles": ["all_staff", "finance_suite"]
+      }
+    ]
+  }
+}
+```
 
 ### 管理员 MCP 管理接口
 
