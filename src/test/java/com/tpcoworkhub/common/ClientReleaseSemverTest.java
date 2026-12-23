@@ -46,4 +46,39 @@ class ClientReleaseSemverTest {
         assertEquals("1.2.3", ClientReleaseSemver.canonicalPrecedence("1.2.3"));
         assertThrows(IllegalArgumentException.class, () -> ClientReleaseSemver.canonicalPrecedence("invalid"));
     }
+
+    @Test
+    void validatesUploadVersionsAgainstPackagingSuffixesWhileKeepingCompareCompatible() {
+        ClientReleaseSemver.validateForUpload("0.1.0-rc.90");
+        ClientReleaseSemver.validateForUpload("1.0.0");
+        ClientReleaseSemver.validateForUpload("0.1.0-beta.1");
+        ClientReleaseSemver.validateForUpload("0.1.0-alpha.2");
+        ClientReleaseSemver.validateForUpload("0.1.0-hotfix.1");
+        ClientReleaseSemver.validateForUpload("0.1.0-rc.90+build.1");
+
+        String[] dirtyVersions = new String[]{
+                "0.1.0-rc.90-win-x64-unsigned",
+                "0.1.0-rc.90-unsigned",
+                "0.1.0-rc.90-SIGNED",
+                "0.1.0-rc.90-x64",
+                "0.1.0-rc.90.win",
+                "0.1.0-rc.90-win32-ia32-portable",
+                "0.1.0-rc.90-mac-arm64",
+                "0.1.0-rc.90-linux-aarch64",
+                "0.1.0-rc.90-kylin-amd64",
+                "0.1.0-rc.90-setup",
+                "0.1.0-rc.90-installer",
+                "0.1.0-rc.90-darwin-osx-x86"
+        };
+        for (String dirty : dirtyVersions) {
+            IllegalArgumentException ex = assertThrows(
+                    IllegalArgumentException.class,
+                    () -> ClientReleaseSemver.validateForUpload(dirty),
+                    "Expected validateForUpload to reject " + dirty);
+            assertTrue(ex.getMessage().contains("unsigned"));
+            // Historical dirty rows remain parseable and comparable.
+            assertTrue(ClientReleaseSemver.isValid(dirty));
+            assertTrue(ClientReleaseSemver.compare(dirty, "0.1.0-rc.90") > 0);
+        }
+    }
 }

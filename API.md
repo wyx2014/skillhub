@@ -592,7 +592,7 @@ Range: bytes=0-5242879
 | --- | --- | --- |
 | POST | `/tpcoworkapi/admin/client-releases/uploads/init` | 初始化 5MB 分片上传；校验 `platform`（`windows`/`linux`/`macos`）、`arch`（`x64`/`arm64`）、文件名与平台扩展名（windows 仅 `.exe`、linux 仅 `.deb`、macos 仅 `.dmg`/`.zip`）及大小上限（默认 1GB），惰性清理超过 24 小时未完成分片目录，返回 `{ uploadId, chunkSize, totalChunks }` |
 | PUT | `/tpcoworkapi/admin/client-releases/uploads/{uploadId}/chunks/{index}` | `application/octet-stream` 流式写入第 `index` 片（单片严格不超过 `chunkSize`），支持单片重试覆盖 |
-| POST | `/tpcoworkapi/admin/client-releases/uploads/{uploadId}/complete` | 请求体 `{ version, releaseNotes?, totalChunks }`；校验 SemVer 与同 `(platform, arch)` 版本唯一性，按序流式合并并计算 `sha256` 与精确 `fileSize`，清理临时分片目录并创建 `draft` 记录，立即触发按 `(platform, arch)` 保留最近 5 个版本裁剪 |
+| POST | `/tpcoworkapi/admin/client-releases/uploads/{uploadId}/complete` | 请求体 `{ version, releaseNotes?, totalChunks }`；校验 SemVer、拒绝预发布段含平台/架构/`unsigned` 等打包后缀及同 `(platform, arch)` 版本唯一性（历史已落库脏版本号仍可查询与撤回），按序流式合并并计算 `sha256` 与精确 `fileSize`，清理临时分片目录并创建 `draft` 记录，立即触发按 `(platform, arch)` 保留最近 5 个版本裁剪 |
 | GET | `/tpcoworkapi/admin/client-releases?platform=&arch=&page=&size=` | 分页查询客户端版本列表及每条的 `grayUserCount`（默认排除安装包已清理的 `purged` 历史记录，仅展示最近保留的安装包版本） |
 | GET | `/tpcoworkapi/admin/client-releases/users?q=&page=&pageSize=` | 服务端分页检索用户目录（按姓名/账号/部门搜索，无 100 人上限），供灰度选人弹窗使用 |
 | GET | `/tpcoworkapi/admin/client-releases/{id}` | 查询版本详情与当前灰度用户列表（`purged` 历史记录返回 404） |

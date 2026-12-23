@@ -214,7 +214,7 @@ public class ClientReleaseService {
         }
         UploadSession session = storage.loadUploadSession(uploadId);
         String version = request.getVersion() == null ? "" : request.getVersion().trim();
-        ClientReleaseSemver.validate(version);
+        ClientReleaseSemver.validateForUpload(version);
         String releaseNotes = normalizeReleaseNotes(request.getReleaseNotes());
 
         synchronized (lockForTarget(session.getPlatform(), session.getArch())) {

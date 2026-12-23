@@ -5,11 +5,14 @@ import { parse } from '@vue/compiler-sfc'
 import { baseParse } from '@vue/compiler-dom'
 import ts from 'typescript'
 import {
+  DIRTY_VERSION_SUFFIX_MESSAGE,
+  INVALID_SEMVER_MESSAGE,
   formatInstallerSize,
   isSupportedExtensionForPlatform,
   isValidClientReleaseSemver,
   parseInstallerFileMeta,
   uploadMissingChunks,
+  validateReleaseVersion,
 } from '../src/lib/client-releases.ts'
 import { englishMessages } from '../src/lib/messages.ts'
 
@@ -48,6 +51,102 @@ test('parses installer filename metadata for Windows, Kylin Linux, and macOS pac
     version: '',
     extension: '.txt',
   })
+
+  assert.deepEqual(parseInstallerFileMeta('tpcowork-0.1.0-rc.90-win-x64-unsigned.exe'), {
+    platform: 'windows',
+    arch: 'x64',
+    version: '0.1.0-rc.90',
+    extension: '.exe',
+  })
+
+  assert.deepEqual(parseInstallerFileMeta('tpcowork-0.1.0-rc.90-linux-arm64-signed.deb'), {
+    platform: 'linux',
+    arch: 'arm64',
+    version: '0.1.0-rc.90',
+    extension: '.deb',
+  })
+
+  assert.deepEqual(parseInstallerFileMeta('tpcowork-0.1.0-rc.90-mac-arm64.dmg'), {
+    platform: 'macos',
+    arch: 'arm64',
+    version: '0.1.0-rc.90',
+    extension: '.dmg',
+  })
+
+  assert.deepEqual(parseInstallerFileMeta('TP Cowork Setup 0.1.0-rc.90.exe'), {
+    platform: 'windows',
+    arch: 'x64',
+    version: '0.1.0-rc.90',
+    extension: '.exe',
+  })
+
+  assert.deepEqual(parseInstallerFileMeta('tpcowork-0.1.0-rc.90-win32-ia32-portable.exe'), {
+    platform: 'windows',
+    arch: 'x64',
+    version: '0.1.0-rc.90',
+    extension: '.exe',
+  })
+
+  assert.deepEqual(parseInstallerFileMeta('tpcowork-1.2.0-unsigned.exe'), {
+    platform: 'windows',
+    arch: 'x64',
+    version: '1.2.0',
+    extension: '.exe',
+  })
+
+  assert.deepEqual(parseInstallerFileMeta('tpcowork-0.1.0-rc.90-WIN-X64-UNSIGNED.exe'), {
+    platform: 'windows',
+    arch: 'x64',
+    version: '0.1.0-rc.90',
+    extension: '.exe',
+  })
+
+  assert.deepEqual(parseInstallerFileMeta('tpcowork-0.1.0-beta.2-ubuntu-amd64-prod.deb'), {
+    platform: 'linux',
+    arch: 'x64',
+    version: '0.1.0-beta.2',
+    extension: '.deb',
+  })
+
+  assert.deepEqual(parseInstallerFileMeta('tpcowork-0.1.0-hotfix.1-darwin-universal-test.dmg'), {
+    platform: 'macos',
+    arch: 'x64',
+    version: '0.1.0-hotfix.1',
+    extension: '.dmg',
+  })
+})
+
+test('validateReleaseVersion rejects invalid SemVer and packaging/platform/arch suffixes', () => {
+  assert.equal(validateReleaseVersion('0.1.0-rc.90'), null)
+  assert.equal(validateReleaseVersion(' 1.0.0 '), null)
+  assert.equal(validateReleaseVersion('0.1.0-beta.1'), null)
+  assert.equal(validateReleaseVersion('0.1.0-alpha.2'), null)
+  assert.equal(validateReleaseVersion('0.1.0-hotfix.3'), null)
+  assert.equal(validateReleaseVersion('0.1.0-rc.90+build.1'), null)
+
+  assert.equal(validateReleaseVersion('v0.1.0-rc.90'), INVALID_SEMVER_MESSAGE)
+  assert.equal(validateReleaseVersion('0.1.0-rc.090'), INVALID_SEMVER_MESSAGE)
+  assert.equal(validateReleaseVersion(''), INVALID_SEMVER_MESSAGE)
+
+  for (const dirty of [
+    '0.1.0-rc.90-win-x64-unsigned',
+    '0.1.0-rc.90-unsigned',
+    '0.1.0-rc.90-SIGNED',
+    '0.1.0-rc.90-x64',
+    '0.1.0-rc.90.win',
+    '0.1.0-rc.90-win32-ia32-portable',
+    '0.1.0-rc.90-mac-arm64',
+    '0.1.0-rc.90-linux-aarch64',
+    '0.1.0-rc.90-kylin-amd64',
+    '0.1.0-rc.90-setup',
+    '0.1.0-rc.90-installer',
+    '0.1.0-rc.90-darwin-osx-x86',
+  ]) {
+    assert.equal(validateReleaseVersion(dirty), DIRTY_VERSION_SUFFIX_MESSAGE, `Expected reject for ${dirty}`)
+  }
+
+  assert.ok(INVALID_SEMVER_MESSAGE in englishMessages)
+  assert.ok(DIRTY_VERSION_SUFFIX_MESSAGE in englishMessages)
 })
 
 test('validates SemVer syntax, platform extensions, and byte formatting', () => {

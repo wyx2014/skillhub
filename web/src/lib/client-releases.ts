@@ -110,22 +110,77 @@ export function isValidClientReleaseSemver(raw: string): boolean {
 }
 
 const KNOWN_TRAILING_TOKENS = new Set([
+  'unsigned',
+  'signed',
+  'portable',
+  'setup',
+  'installer',
+  'win32',
+  'win64',
+  'win',
+  'windows',
+  'ia32',
+  'x86',
   'x64',
   'amd64',
-  'x86',
   'arm64',
   'aarch64',
+  'linux',
+  'kylin',
+  'ubuntu',
+  'debian',
+  'mac',
+  'macos',
+  'darwin',
+  'osx',
+  'universal',
+  'prod',
+  'test',
+])
+
+const DISALLOWED_PRERELEASE_TOKENS = new Set([
+  'unsigned',
+  'signed',
+  'portable',
+  'setup',
+  'installer',
   'win',
+  'win32',
   'win64',
   'windows',
   'linux',
   'kylin',
+  'mac',
   'macos',
   'darwin',
-  'setup',
-  'installer',
-  'universal',
+  'osx',
+  'x64',
+  'amd64',
+  'arm64',
+  'aarch64',
+  'ia32',
+  'x86',
 ])
+
+export const INVALID_SEMVER_MESSAGE = '版本号格式必须符合 SemVer 规范，例如 0.1.0-rc.85 或 1.0.0'
+export const DIRTY_VERSION_SUFFIX_MESSAGE = '版本号不能包含平台、架构或 unsigned 等打包后缀（如 0.1.0-rc.90）'
+
+/** Validates a release version for new uploads, rejecting packaging/platform/arch suffixes in prerelease segments. */
+export function validateReleaseVersion(raw: string): string | null {
+  const version = raw.trim()
+  if (!isValidClientReleaseSemver(version)) {
+    return INVALID_SEMVER_MESSAGE
+  }
+  const match = SEMVER_RE.exec(version)
+  const prerelease = match?.[4]
+  if (prerelease) {
+    const tokens = prerelease.split(/[.-]/)
+    if (tokens.some((token) => DISALLOWED_PRERELEASE_TOKENS.has(token.toLowerCase()))) {
+      return DIRTY_VERSION_SUFFIX_MESSAGE
+    }
+  }
+  return null
+}
 
 /**
  * Infers target platform, architecture, and SemVer candidate from an installer filename
