@@ -1290,6 +1290,75 @@ class ClientReleaseContractTest {
     }
 
     @Test
+    void rejectsDirtyPackagingSuffixOnUploadWhileAllowingLegacyDirtyRecordListingAndWithdraw() throws Exception {
+        String adminAuth = bearer(admin);
+        byte[] payload = "pkg-dirty-test".getBytes(StandardCharsets.UTF_8);
+
+        for (String dirty : new String[]{"0.1.0-rc.90-win-x64-unsigned", "0.1.0-rc.90-unsigned", "0.1.0-rc.90-x64"}) {
+            MvcResult initRes = mvc.perform(post("/tpcoworkapi/admin/client-releases/uploads/init")
+                            .header("Authorization", adminAuth)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"platform\":\"windows\",\"arch\":\"x64\",\"fileName\":\"tpcowork-0.1.0-rc.90-win-x64-unsigned.exe\",\"fileSize\":" + payload.length + "}"))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            String uploadId = json.readTree(initRes.getResponse().getContentAsString()).path("data").path("uploadId").asText();
+            mvc.perform(put("/tpcoworkapi/admin/client-releases/uploads/" + uploadId + "/chunks/0")
+                            .header("Authorization", adminAuth)
+                            .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                            .content(payload))
+                    .andExpect(status().isOk());
+
+            mvc.perform(post("/tpcoworkapi/admin/client-releases/uploads/" + uploadId + "/complete")
+                            .header("Authorization", adminAuth)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"version\":" + json.writeValueAsString(dirty)
+                                    + ",\"releaseNotes\":\"bad\",\"totalChunks\":1}"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.message").value(Matchers.containsString("unsigned")));
+        }
+
+        // Seed a historical dirty row directly in the repository (simulating pre-fix production data).
+        String legacyId = "legacy-dirty-rc90";
+        long now = clock.millis();
+        repo.insertRelease(new ClientReleaseRepository.ReleaseRow(
+                legacyId,
+                "windows",
+                "x64",
+                "0.1.0-rc.90-win-x64-unsigned",
+                "legacy row",
+                "tpcowork-0.1.0-rc.90-win-x64-unsigned.exe",
+                "windows/x64/" + legacyId + "/tpcowork-0.1.0-rc.90-win-x64-unsigned.exe",
+                payload.length,
+                sha256Hex(payload),
+                ClientReleaseService.STATUS_PUBLISHED,
+                Long.valueOf(now),
+                "admin",
+                now,
+                now));
+
+        // Admin list, detail, and withdraw must succeed on the historical dirty row.
+        mvc.perform(get("/tpcoworkapi/admin/client-releases")
+                        .header("Authorization", adminAuth)
+                        .param("platform", "windows")
+                        .param("arch", "x64"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].id").value(legacyId))
+                .andExpect(jsonPath("$.data.items[0].version").value("0.1.0-rc.90-win-x64-unsigned"))
+                .andExpect(jsonPath("$.data.items[0].status").value("published"));
+
+        mvc.perform(get("/tpcoworkapi/admin/client-releases/" + legacyId)
+                        .header("Authorization", adminAuth))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.version").value("0.1.0-rc.90-win-x64-unsigned"));
+
+        mvc.perform(post("/tpcoworkapi/admin/client-releases/" + legacyId + "/withdraw")
+                        .header("Authorization", adminAuth))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("withdrawn"))
+                .andExpect(jsonPath("$.data.version").value("0.1.0-rc.90-win-x64-unsigned"));
+    }
+
+    @Test
     void paginatesAndSearchesUsersBeyond100AndEnforcesAdminRole() throws Exception {
         for (int i = 1; i <= 135; i++) {
             String id = String.format(Locale.ROOT, "u-emp-%03d", i);

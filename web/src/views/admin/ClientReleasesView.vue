@@ -705,12 +705,12 @@ import {
   formatInstallerSize,
   initClientReleaseUpload,
   isSupportedExtensionForPlatform,
-  isValidClientReleaseSemver,
   parseInstallerFileMeta,
   platformDisplayName,
   publishClientRelease,
   updateClientRelease,
   uploadMissingChunks,
+  validateReleaseVersion,
   withdrawClientRelease,
   type ClientArch,
   type ClientPlatform,
@@ -1082,8 +1082,9 @@ async function handleUploadSubmit() {
     modal.error = '安装包扩展名与所选平台不匹配'
     return
   }
-  if (!isValidClientReleaseSemver(modal.version)) {
-    modal.error = '版本号格式必须符合 SemVer 规范，例如 0.1.0-rc.85 或 1.0.0'
+  const versionError = validateReleaseVersion(modal.version)
+  if (versionError) {
+    modal.error = versionError
     return
   }
 

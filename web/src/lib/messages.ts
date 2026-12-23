@@ -1002,6 +1002,7 @@ export const englishMessages = {
   '请先选择需要上传的安装包文件': 'Please select an installer file first.',
   '安装包扩展名与所选平台不匹配': 'Installer file extension does not match the selected platform.',
   '版本号格式必须符合 SemVer 规范，例如 0.1.0-rc.85 或 1.0.0': 'Version must follow SemVer (e.g. 0.1.0-rc.85 or 1.0.0).',
+  '版本号不能包含平台、架构或 unsigned 等打包后缀（如 0.1.0-rc.90）': 'Version cannot include platform, architecture, or packaging suffixes such as unsigned (e.g. 0.1.0-rc.90).',
   '正在初始化上传…': 'Initializing upload…',
   '正在校验并合并安装包…': 'Verifying and assembling package…',
   '版本 {version} 已上传并保存为草稿。': 'Version {version} uploaded and saved as draft.',
