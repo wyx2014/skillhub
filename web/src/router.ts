@@ -59,6 +59,7 @@ const router = createRouter({
           meta: { requiresAuth: true, requiresAdmin: true },
         },
         { path: 'model-fallback', name: 'admin-model-fallback', component: () => import('./views/ModelFallbackView.vue') },
+        { path: 'web-search', name: 'admin-web-search', component: () => import('./views/WebSearchView.vue') },
         { path: 'client-releases', name: 'admin-client-releases', component: () => import('./views/admin/ClientReleasesView.vue') },
       ],
     },

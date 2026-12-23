@@ -246,6 +246,23 @@ public class DatabaseMigration implements CommandLineRunner {
                 "PRIMARY KEY (`release_id`, `user_id`)," +
                 "KEY `idx_client_release_gray_user_id` (`user_id`)" +
                 ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+        jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS `web_search_settings` (" +
+                "`id` TINYINT PRIMARY KEY," +
+                "`enabled` INT NOT NULL DEFAULT 0," +
+                "`primary_provider` VARCHAR(32) NOT NULL DEFAULT 'bocha'," +
+                "`bocha_base_url` VARCHAR(2048) NOT NULL DEFAULT 'https://api.bocha.cn/v1/web-search'," +
+                "`bocha_api_key_encrypted` TEXT NULL," +
+                "`qianfan_base_url` VARCHAR(2048) NOT NULL DEFAULT 'https://qianfan.baidubce.com/v2/ai_search/web_search'," +
+                "`qianfan_api_key_encrypted` TEXT NULL," +
+                "`revision` INT NOT NULL DEFAULT 0," +
+                "`updated_at` VARCHAR(64) NULL," +
+                "`updated_by` VARCHAR(128) NULL" +
+                ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+        jdbcTemplate.update("INSERT IGNORE INTO `web_search_settings` " +
+                "(`id`, `enabled`, `primary_provider`, `bocha_base_url`, `bocha_api_key_encrypted`, " +
+                "`qianfan_base_url`, `qianfan_api_key_encrypted`, `revision`, `updated_at`, `updated_by`) " +
+                "VALUES (1, 0, 'bocha', 'https://api.bocha.cn/v1/web-search', NULL, " +
+                "'https://qianfan.baidubce.com/v2/ai_search/web_search', NULL, 0, NULL, NULL)");
     }
 
     private void ensureColumn(String table, String column, String definition) {

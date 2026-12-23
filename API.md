@@ -601,6 +601,55 @@ Range: bytes=0-5242879
 | POST | `/tpcoworkapi/admin/client-releases/{id}/withdraw` | 撤回当前 `published` 或 `gray` 版本为 `withdrawn`，客户端立即停止收到推送；`purged` 历史记录返回 400 |
 | DELETE | `/tpcoworkapi/admin/client-releases/{id}` | 删除非生效版本（`draft`/`archived`/`withdrawn`）及其磁盘安装包文件；生效中的 `published`/`gray` 须先撤回才允许删除（否则返回 409）；`purged` 历史计数记录不可删除（返回 404） |
 
+## 网页搜索统一代理
+
+SkillHub 在服务端统一托管博查（Bocha）与百度千帆（Qianfan）的接口地址和加密 API Key（单行表 `web_search_settings`，使用由 `TPCOWORKHUB_AUTH_SECRET` 派生的 AES-128-GCM 密钥加密，管理员保存后即时生效）。客户端仅调用统一代理接口，服务端永不向客户端返回服务商名称、上游地址、API Key 或原始错误正文。所有响应均带 `Cache-Control: no-store`。
+
+### 客户端代理搜索
+
+```text
+POST /tpcoworkapi/web-search
+Authorization: Bearer <accessToken>
+Content-Type: application/json
+```
+
+请求体：`{ "query": "搜索关键词", "maxResults": 8 }`（`query` 必填非空且 trim 后不超过 500 字符；`maxResults` 可选，默认 `8`，安全钳制在 `[1, 20]`）。仅接受有效访问凭证并实时查库校验账号存在，拒绝 `refreshToken`。
+
+成功响应（HTTP `200`）：
+
+```json
+{
+  "sources": [
+    { "url": "https://example.com", "title": "...", "snippet": "...", "publishedAt": "..." }
+  ],
+  "truncated": false
+}
+```
+
+仅保留合法 `http://` / `https://` 链接并按 URL 去重；当有效结果超过 `maxResults` 时截取前 `maxResults` 条并将 `truncated` 置为 `true`。服务端按 `[primaryProvider, backupProvider]` 顺序尝试已配置密钥且地址有效的渠道，主渠道超时、网络异常、非 2xx、业务错误码或响应解析失败时自动无缝切换至备用渠道；传输强制禁用重定向（防 SSRF）并限制响应体不超过 2 MiB。
+
+脱敏错误响应结构固定为 `{ "code": "...", "message": "..." }`：
+
+| HTTP | `code` | 场景 |
+| --- | --- | --- |
+| `401` | `UNAUTHORIZED` | 未登录、Token 失效、传入 `refreshToken` 或账号已删除 |
+| `400` | `INVALID_REQUEST` | 请求体无效、`query` 为空或超过 500 字符 |
+| `429` | `RATE_LIMITED` | 触发单用户每分钟频控或全局并发上限 |
+| `503` | `WEB_SEARCH_DISABLED` | 总开关关闭，或博查与千帆均未配置可用密钥 |
+| `502` / `504` | `UPSTREAM_FAILED` / `UPSTREAM_TIMEOUT` | 所有可用搜索通道均失败（全部超时返回 `504`） |
+
+运行时护栏与可选内网出口 HTTP 代理通过环境变量配置：`TPCOWORKHUB_WEB_SEARCH_CONNECT_TIMEOUT_MS`（默认 `3000`）、`TPCOWORKHUB_WEB_SEARCH_READ_TIMEOUT_MS`（默认 `6000`）、`TPCOWORKHUB_WEB_SEARCH_MAX_CONCURRENCY`（默认 `24`）、`TPCOWORKHUB_WEB_SEARCH_RATE_LIMIT_PER_MINUTE`（默认 `20`）、`TPCOWORKHUB_WEB_SEARCH_PROXY_URL`（可选，例如 `http://proxy.corp.local:8080`）。
+
+### 管理端配置与连通性测试
+
+所有接口均需管理员 `Bearer <accessToken>` 并实时查库校验 `admin` 角色：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/tpcoworkapi/admin/web-search` | 返回 `{ enabled, primaryProvider, bocha: { baseUrl, hasApiKey }, qianfan: { baseUrl, hasApiKey } }`（永不返回明文/密文 Key 或内部版本号） |
+| PUT | `/tpcoworkapi/admin/web-search` | 更新 `{ enabled, primaryProvider, bocha: { baseUrl, apiKey?, clearApiKey? }, qianfan: { baseUrl, apiKey?, clearApiKey? } }`；允许公司内网 RFC1918 反向代理地址；`apiKey` 留空且 `clearApiKey` 不为 `true` 时保留原有加密密钥，`clearApiKey: true` 时清空密钥，保存后立刻生效 |
+| POST | `/tpcoworkapi/admin/web-search/test` | 传入 `{ provider: "bocha" \| "qianfan", baseUrl?, apiKey? }`（未传 `apiKey` 时使用已保存密钥，传入时直接探测表单未保存的新密钥），执行轻查询并返回脱敏 `{ ok, latencyMs, resultCount, message }` |
+
 ## Web
 
 启动服务后访问：

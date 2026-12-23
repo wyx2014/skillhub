@@ -38,6 +38,12 @@ tpcoworkhub:
     rollout-window-minutes: ${TPCOWORKHUB_RELEASE_ROLLOUT_WINDOW_MINUTES:10}
     rollout-batches: ${TPCOWORKHUB_RELEASE_ROLLOUT_BATCHES:5}
     heartbeat-cache-ttl-seconds: ${TPCOWORKHUB_RELEASE_HEARTBEAT_CACHE_TTL_SECONDS:30}
+  web-search:
+    connect-timeout-ms: ${TPCOWORKHUB_WEB_SEARCH_CONNECT_TIMEOUT_MS:3000}
+    read-timeout-ms: ${TPCOWORKHUB_WEB_SEARCH_READ_TIMEOUT_MS:6000}
+    max-concurrency: ${TPCOWORKHUB_WEB_SEARCH_MAX_CONCURRENCY:24}
+    rate-limit-per-minute: ${TPCOWORKHUB_WEB_SEARCH_RATE_LIMIT_PER_MINUTE:20}
+    proxy-url: ${TPCOWORKHUB_WEB_SEARCH_PROXY_URL:}
 
 spring:
   servlet:
