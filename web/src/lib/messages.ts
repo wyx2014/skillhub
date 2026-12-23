@@ -1020,6 +1020,13 @@ export const englishMessages = {
   // Web Search Proxy Admin
   '网页搜索': 'Web Search',
   '统一托管网页搜索通道，客户端无需单独配置即可联网搜索。': 'Centralize web search providers on SkillHub so desktop clients can search without local configuration.',
+  '搜索通道配置': 'Search Channel Settings',
+  '当前博查为主，千帆自动兜底': 'Active: Bocha primary with Qianfan fallback',
+  '当前千帆为主，博查自动兜底': 'Active: Qianfan primary with Bocha fallback',
+  '当前未开启网页搜索': 'Web search proxy is currently disabled',
+  '主用通道 · 优先处理搜索请求': 'Primary · handles search requests first',
+  '备用通道 · 主通道异常时自动兜底': 'Fallback · used automatically if primary fails',
+  '保存后即时生效，API Key 仅在服务端加密存储。': 'Changes take effect immediately after saving; API keys are stored encrypted on the server.',
   '正在读取网页搜索配置…': 'Loading web search settings…',
   '无法读取网页搜索配置。': 'Unable to load web search settings.',
   '无法保存网页搜索配置。': 'Unable to save web search settings.',
