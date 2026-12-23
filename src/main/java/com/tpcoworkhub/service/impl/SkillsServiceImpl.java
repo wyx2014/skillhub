@@ -1,6 +1,7 @@
 package com.tpcoworkhub.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
@@ -26,6 +27,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.ByteArrayOutputStream;
@@ -35,10 +38,12 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.text.Normalizer;
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -46,6 +51,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -72,11 +78,265 @@ public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> impleme
     @Autowired
     private SkillSecurityScanner securityScanner;
 
+    public static final int DEFAULT_POPULAR_CACHE_TTL_SECONDS = 60;
+
     /** Publishing is rejected when any finding is at or above this severity; "none" disables blocking. */
     @Value("${tpcoworkhub.security-scan.block-severity:critical}")
     private String blockSeverity = "critical";
 
+    /** TTL for the shared public Top-50 popular skills snapshot; 0 disables caching. */
+    @Value("${tpcoworkhub.skills.popular-cache-ttl-seconds:" + DEFAULT_POPULAR_CACHE_TTL_SECONDS + "}")
+    private int popularCacheTtlSeconds = DEFAULT_POPULAR_CACHE_TTL_SECONDS;
+
+    private Clock clock = Clock.systemUTC();
+    private final Object popularCacheLock = new Object();
+    private final AtomicLong popularCacheGeneration = new AtomicLong(0L);
+    private volatile CachedPopularSnapshot popularCache;
+
     private static final ObjectMapper JSON = new ObjectMapper();
+
+    @Override
+    public PopularSkillsResponse listPopularSkills(int limit) {
+        int normalizedLimit = limit <= 0 ? DEFAULT_POPULAR_LIMIT : Math.min(limit, MAX_POPULAR_LIMIT);
+        long ttlMs = popularCacheTtlSeconds <= 0 ? 0L : popularCacheTtlSeconds * 1000L;
+        long now = clock.millis();
+        if (ttlMs > 0L) {
+            CachedPopularSnapshot cached = popularCache;
+            if (isPopularSnapshotFresh(cached, now, ttlMs)) {
+                return slicePopular(cached.items, normalizedLimit);
+            }
+        }
+        synchronized (popularCacheLock) {
+            long lockedNow = clock.millis();
+            if (ttlMs > 0L) {
+                CachedPopularSnapshot cached = popularCache;
+                if (isPopularSnapshotFresh(cached, lockedNow, ttlMs)) {
+                    return slicePopular(cached.items, normalizedLimit);
+                }
+            }
+            long generationBeforeLoad = popularCacheGeneration.get();
+            List<PopularSkillItem> snapshot = loadPopularSnapshotItems();
+            if (ttlMs > 0L && popularCacheGeneration.get() == generationBeforeLoad) {
+                popularCache = new CachedPopularSnapshot(clock.millis(), snapshot);
+            }
+            return slicePopular(snapshot, normalizedLimit);
+        }
+    }
+
+    @Override
+    public void invalidatePopularCache() {
+        bumpAndEvictPopularCache();
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    bumpAndEvictPopularCache();
+                }
+            });
+        }
+    }
+
+    private void bumpAndEvictPopularCache() {
+        popularCacheGeneration.incrementAndGet();
+        popularCache = null;
+    }
+
+    private static boolean isPopularSnapshotFresh(CachedPopularSnapshot snapshot, long nowMs, long ttlMs) {
+        if (snapshot == null) {
+            return false;
+        }
+        long ageMs = nowMs - snapshot.loadedAtMs;
+        return ageMs >= 0L && ageMs < ttlMs;
+    }
+
+    private static PopularSkillsResponse slicePopular(List<PopularSkillItem> snapshot, int limit) {
+        if (snapshot == null || snapshot.isEmpty()) {
+            return new PopularSkillsResponse(Collections.<PopularSkillItem>emptyList());
+        }
+        int end = Math.min(limit, snapshot.size());
+        return new PopularSkillsResponse(Collections.unmodifiableList(new ArrayList<>(snapshot.subList(0, end))));
+    }
+
+    private List<PopularSkillItem> loadPopularSnapshotItems() {
+        QueryWrapper<Skills> query = new QueryWrapper<Skills>()
+                .select("id", "owner_user_id", "slug", "skill_name", "display_name", "name",
+                        "summary", "description", "category", "tags", "version", "latest_version_id",
+                        "download_count", "safety_level", "visibility", "approval_status",
+                        "updated_at", "deleted_at")
+                .isNull("deleted_at")
+                .eq("visibility", "public")
+                .eq("approval_status", "approved")
+                .isNotNull("latest_version_id")
+                .ne("latest_version_id", "")
+                .last("ORDER BY COALESCE(download_count, 0) DESC, updated_at DESC, id ASC LIMIT " + MAX_POPULAR_LIMIT);
+        List<Skills> rawSkills = list(query);
+        if (rawSkills == null || rawSkills.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<Skills> eligible = new ArrayList<>(Math.min(rawSkills.size(), MAX_POPULAR_LIMIT));
+        for (Skills s : rawSkills) {
+            if (s == null || s.getDeletedAt() != null) {
+                continue;
+            }
+            if (!"public".equals(s.getVisibility()) || !"approved".equals(s.getApprovalStatus())) {
+                continue;
+            }
+            if (trimToNull(s.getLatestVersionId()) == null) {
+                continue;
+            }
+            eligible.add(s);
+        }
+        if (eligible.isEmpty()) {
+            return Collections.emptyList();
+        }
+        Collections.sort(eligible, new Comparator<Skills>() {
+            @Override
+            public int compare(Skills a, Skills b) {
+                int byDownloads = Long.compare(nonNegativeDownloadCount(b), nonNegativeDownloadCount(a));
+                if (byDownloads != 0) {
+                    return byDownloads;
+                }
+                int byUpdated = Long.compare(nullToZero(b.getUpdatedAt()), nullToZero(a.getUpdatedAt()));
+                if (byUpdated != 0) {
+                    return byUpdated;
+                }
+                String idA = a.getId() == null ? "" : a.getId();
+                String idB = b.getId() == null ? "" : b.getId();
+                return idA.compareTo(idB);
+            }
+        });
+        if (eligible.size() > MAX_POPULAR_LIMIT) {
+            eligible = new ArrayList<>(eligible.subList(0, MAX_POPULAR_LIMIT));
+        }
+
+        Set<String> ownerIds = new LinkedHashSet<>();
+        Set<String> versionIds = new LinkedHashSet<>();
+        for (Skills s : eligible) {
+            String ownerId = trimToNull(s.getOwnerUserId());
+            if (ownerId != null) {
+                ownerIds.add(ownerId);
+            }
+            String versionId = trimToNull(s.getLatestVersionId());
+            if (versionId != null) {
+                versionIds.add(versionId);
+            }
+        }
+
+        Map<String, String> ownerHandles = new HashMap<>();
+        if (!ownerIds.isEmpty() && usersMapper != null) {
+            List<Users> owners = usersMapper.selectList(new QueryWrapper<Users>()
+                    .select("id", "username")
+                    .in("id", ownerIds));
+            if (owners != null) {
+                for (Users owner : owners) {
+                    if (owner != null && trimToNull(owner.getId()) != null) {
+                        ownerHandles.put(owner.getId().trim(), trimToNull(owner.getUsername()));
+                    }
+                }
+            }
+        }
+
+        Map<String, String> versionsById = new HashMap<>();
+        if (!versionIds.isEmpty() && skillVersionMapper != null) {
+            List<SkillVersion> versionRows = skillVersionMapper.selectList(new QueryWrapper<SkillVersion>()
+                    .select("id", "version")
+                    .in("id", versionIds)
+                    .isNull("deleted_at"));
+            if (versionRows != null) {
+                for (SkillVersion v : versionRows) {
+                    if (v != null && trimToNull(v.getId()) != null && trimToNull(v.getVersion()) != null) {
+                        versionsById.put(v.getId().trim(), v.getVersion().trim());
+                    }
+                }
+            }
+        }
+
+        List<PopularSkillItem> items = new ArrayList<>(eligible.size());
+        for (Skills s : eligible) {
+            String slug = trimToNull(s.getSlug());
+            String skillName = trimToNull(s.getSkillName());
+            if (skillName == null) {
+                skillName = slug;
+            }
+            String displayName = trimToNull(s.getDisplayName());
+            if (displayName == null) {
+                displayName = trimToNull(s.getName());
+            }
+            if (displayName == null) {
+                displayName = slug;
+            }
+            String summary = trimToNull(s.getSummary());
+            if (summary == null) {
+                summary = trimToNull(s.getDescription());
+            }
+            if (summary == null) {
+                summary = "";
+            }
+            String category = trimToNull(s.getCategory());
+            List<String> categories = category == null
+                    ? Collections.<String>emptyList()
+                    : Collections.singletonList(category);
+            List<String> tags = parseNonEmptyTags(s.getTags());
+            String latestVersionId = trimToNull(s.getLatestVersionId());
+            String resolvedVersion = latestVersionId != null ? versionsById.get(latestVersionId) : null;
+            if (resolvedVersion == null) {
+                resolvedVersion = trimToNull(s.getVersion());
+            }
+            String ownerId = trimToNull(s.getOwnerUserId());
+            String ownerHandle = ownerId != null ? ownerHandles.get(ownerId) : null;
+            items.add(new PopularSkillItem(
+                    s.getId(),
+                    slug,
+                    skillName,
+                    displayName,
+                    summary,
+                    summary,
+                    categories,
+                    tags,
+                    resolvedVersion,
+                    latestVersionId,
+                    nonNegativeDownloadCount(s),
+                    s.getSafetyLevel(),
+                    "public",
+                    "approved",
+                    s.getUpdatedAt(),
+                    ownerHandle));
+        }
+        return Collections.unmodifiableList(items);
+    }
+
+    private static long nonNegativeDownloadCount(Skills skill) {
+        if (skill == null || skill.getDownloadCount() == null) {
+            return 0L;
+        }
+        long value = skill.getDownloadCount().longValue();
+        return value < 0L ? 0L : value;
+    }
+
+    private static List<String> parseNonEmptyTags(String rawTags) {
+        if (rawTags == null || rawTags.trim().isEmpty()) {
+            return Collections.emptyList();
+        }
+        String[] parts = rawTags.split("[,，]");
+        List<String> tags = new ArrayList<>();
+        for (String part : parts) {
+            String trimmed = part.trim();
+            if (!trimmed.isEmpty()) {
+                tags.add(trimmed);
+            }
+        }
+        return Collections.unmodifiableList(tags);
+    }
+
+    private static final class CachedPopularSnapshot {
+        private final long loadedAtMs;
+        private final List<PopularSkillItem> items;
+
+        private CachedPopularSnapshot(long loadedAtMs, List<PopularSkillItem> items) {
+            this.loadedAtMs = loadedAtMs;
+            this.items = items;
+        }
+    }
 
     @Override
     public IPage<Skills> pageByOwnerUserId(String ownerUserId, Integer pageNum, Integer pageSize) {
@@ -96,12 +356,20 @@ public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> impleme
 
     @Override
     public boolean addSkill(Skills skills) {
-        return save(skills);
+        boolean saved = save(skills);
+        if (saved) {
+            invalidatePopularCache();
+        }
+        return saved;
     }
 
     @Override
     public boolean updateSkill(Skills skills) {
-        return updateById(skills);
+        boolean updated = updateById(skills);
+        if (updated) {
+            invalidatePopularCache();
+        }
+        return updated;
     }
 
     @Override
@@ -301,6 +569,7 @@ public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> impleme
         copySafety(skillVersion, skill);
         skill.setUpdatedAt(now);
         updateById(skill);
+        invalidatePopularCache();
 
         return new PublishResult("published", skill.getId(), skillVersion.getId(), fingerprint, prepared.size(),
                 scan.getLevel(), scan.getScore(), skillName);
@@ -354,7 +623,11 @@ public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> impleme
         }
         skill.setDeletedAt(System.currentTimeMillis());
         skill.setUpdatedAt(skill.getDeletedAt());
-        return updateById(skill);
+        boolean updated = updateById(skill);
+        if (updated) {
+            invalidatePopularCache();
+        }
+        return updated;
     }
 
     @Override
@@ -385,6 +658,7 @@ public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> impleme
             s.setUpdatedAt(System.currentTimeMillis());
             updateById(s);
         }
+        invalidatePopularCache();
     }
 
     @Override
@@ -440,6 +714,7 @@ public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> impleme
         skill.setRejectionReason("");
         skill.setUpdatedAt(System.currentTimeMillis());
         updateById(skill);
+        invalidatePopularCache();
     }
 
     // ------------------------------------------------------------ 版本管理
@@ -464,6 +739,8 @@ public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> impleme
 
         if (versionId.equals(skill.getLatestVersionId())) {
             switchCurrent(user, skill, highestVersion(remaining), now);
+        } else {
+            invalidatePopularCache();
         }
         return new VersionChange(skill.getId(), skill.getLatestVersionId(), skill.getVersion(), skill.getApprovalStatus());
     }
@@ -572,6 +849,7 @@ public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> impleme
             safety.setId(skill.getId());
             copySafety(version, safety);
             updateById(safety);
+            invalidatePopularCache();
         }
         return version;
     }
@@ -648,6 +926,7 @@ public class SkillsServiceImpl extends ServiceImpl<SkillsMapper, Skills> impleme
         copySafety(target, skill);
         skill.setUpdatedAt(now);
         updateById(skill);
+        invalidatePopularCache();
     }
 
     private SkillVersion requireActiveVersion(String versionId) {

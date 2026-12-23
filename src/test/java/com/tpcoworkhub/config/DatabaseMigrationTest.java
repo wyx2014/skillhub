@@ -62,6 +62,7 @@ class DatabaseMigrationTest {
         migration.run();
 
         verify(jdbc).execute("ALTER TABLE `skills` ADD COLUMN `skill_name` VARCHAR(128)");
+        verify(jdbc).execute("ALTER TABLE `skills` ADD INDEX `idx_skills_public_downloads` (`visibility`, `approval_status`, `deleted_at`, `download_count`, `updated_at`)");
         verify(jdbc, never()).execute(contains("auth_manifest_json"));
         verify(jdbc, never()).execute(contains("auth_grant_status"));
         verify(jdbc, never()).execute(contains("DROP COLUMN"));

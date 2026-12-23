@@ -37,7 +37,8 @@ public class WebConfig implements WebMvcConfigurer {
                         "/tpcoworkapi/admin/online-users/**", "/tpcoworkapi/admin/skill-auth/**",
                         "/tpcoworkapi/mcp/**", "/tpcoworkapi/admin/mcp/**",
                         "/tpcoworkapi/client-releases/**",
-                        "/tpcoworkapi/admin/client-releases", "/tpcoworkapi/admin/client-releases/**");
+                        "/tpcoworkapi/admin/client-releases", "/tpcoworkapi/admin/client-releases/**")
+                .excludePathPatterns("/tpcoworkapi/skills/popular", "/tpcoworkapi/skills/popular/");
     }
 
     @Override

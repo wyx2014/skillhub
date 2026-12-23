@@ -471,6 +471,7 @@ public class ConvexController {
             s.setRejectionReason(reason);
             s.setUpdatedAt(System.currentTimeMillis());
             skillsService.updateById(s);
+            skillsService.invalidatePopularCache();
             return true;
         }
 
