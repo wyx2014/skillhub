@@ -188,6 +188,14 @@ Authorization: Bearer <accessToken>
 
 `data.status` 仅取三个小写值：`pending`（本人签发、尚未兑换且在 30 秒 TTL 内）、`completed`（桌面端已完成兑换且在 60 秒状态留存期内）、`expired`（超时未兑换、超过 60 秒留存期、格式非法、不存在或归属其他用户的短码；统一返回 HTTP `200` 以避免泄露他人短码状态及触发前端全局错误提示）。详见[桌面登录说明](doc/desktop-auth.md)。
 
+## 热门 Skills 排行
+
+```text
+GET /tpcoworkapi/skills/popular?limit=10
+```
+
+公开只读接口，无需登录（已在 `WebConfig` 放行，未登录、无效 Token 或携带普通员工/管理员 Token 均返回同一份公开已过审榜单，绝不混入 `private`、`pending`、`rejected`、软删除或无版本技能）。Query 参数 `limit` 可选，默认 `10`，合法范围钳制为 `[1, 50]`，非法或非正整数回退 `10`。服务端按 `COALESCE(download_count, 0) DESC, updated_at DESC, id ASC` 排序，复用全员共享的 Top 50 内存短缓存（默认 `60` 秒，可通过 `TPCOWORKHUB_SKILLS_POPULAR_CACHE_TTL_SECONDS` 配置），并在技能审核、发版/回滚、元数据更新或删除时主动失效缓存（下载量 `+1` 走短缓存最终一致）。返回标准 `Result<T>` 包装，`data.items` 每条包含 `_id`、`id`、`slug`、`skillName`、`displayName`、`summary`、`description`、`categories`、`tags`、`version`、`latestVersionId`、`downloadCount`、`safetyLevel`、`visibility`、`approvalStatus`、`updatedAt` 与 `ownerHandle`（不查询 `skill_version_files`）。
+
 ## 我的 Skills
 
 ```text

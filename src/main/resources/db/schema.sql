@@ -70,6 +70,7 @@ CREATE TABLE IF NOT EXISTS `skills` (
   `featured` BIGINT DEFAULT 0,
   `deleted_at` BIGINT,
   PRIMARY KEY (`id`),
+  KEY `idx_skills_public_downloads` (`visibility`, `approval_status`, `deleted_at`, `download_count`, `updated_at`),
   CONSTRAINT `fk_skills_users_owner_user_id` FOREIGN KEY (`owner_user_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 

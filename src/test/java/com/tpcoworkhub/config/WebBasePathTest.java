@@ -5,9 +5,11 @@ import com.tpcoworkhub.auth.DesktopHandoffCodeService;
 import com.tpcoworkhub.auth.TokenService;
 import com.tpcoworkhub.controller.ClientReleaseAdminController;
 import com.tpcoworkhub.controller.ClientReleaseController;
+import com.tpcoworkhub.controller.SkillsController;
 import com.tpcoworkhub.controller.SpaController;
 import com.tpcoworkhub.controller.UsersController;
 import com.tpcoworkhub.service.ClientReleaseService;
+import com.tpcoworkhub.service.SkillsService;
 import com.tpcoworkhub.service.UsersService;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.AfterEach;
@@ -51,6 +53,14 @@ class WebBasePathTest {
         ClientReleaseService clientReleaseService() {
             return Mockito.mock(ClientReleaseService.class);
         }
+
+        @Bean
+        SkillsService skillsService() {
+            SkillsService mock = Mockito.mock(SkillsService.class);
+            Mockito.when(mock.listPopularSkills(Mockito.anyInt()))
+                    .thenReturn(new SkillsService.PopularSkillsResponse(java.util.Collections.<SkillsService.PopularSkillItem>emptyList()));
+            return mock;
+        }
     }
 
     @BeforeEach
@@ -58,7 +68,7 @@ class WebBasePathTest {
         context = new AnnotationConfigWebApplicationContext();
         context.setServletContext(new MockServletContext());
         context.register(TestConfig.class, WebConfig.class, SpaController.class, UsersController.class,
-                ClientReleaseController.class, ClientReleaseAdminController.class,
+                SkillsController.class, ClientReleaseController.class, ClientReleaseAdminController.class,
                 AuthInterceptor.class, TokenService.class);
         context.refresh();
         mvc = MockMvcBuilders.webAppContextSetup(context).build();
@@ -130,5 +140,17 @@ class WebBasePathTest {
         mvc.perform(get("/tpcoworkapi/admin/client-releases"))
                 .andExpect(status().isUnauthorized())
                 .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")));
+
+        // Popular skills leaderboard bypasses AuthInterceptor anonymously while personal skill endpoints stay protected.
+        mvc.perform(get("/tpcoworkapi/skills/popular"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.items").isArray());
+
+        mvc.perform(get("/tpcoworkapi/skills"))
+                .andExpect(status().isUnauthorized());
+
+        mvc.perform(get("/tpcoworkapi/skills/some-skill-id"))
+                .andExpect(status().isUnauthorized());
     }
 }

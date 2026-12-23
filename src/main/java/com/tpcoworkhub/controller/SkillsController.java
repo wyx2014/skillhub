@@ -29,6 +29,15 @@ public class SkillsController {
     private UsersService usersService;
 
     /**
+     * 公开热门技能榜单（匿名可读，绝不混入私有或未过审技能）
+     */
+    @GetMapping("/popular")
+    public Result<SkillsService.PopularSkillsResponse> popular(
+            @RequestParam(value = "limit", required = false) String limit) {
+        return Result.success(skillsService.listPopularSkills(parsePopularLimit(limit)));
+    }
+
+    /**
      * 分页查询skills
      */
     @GetMapping
@@ -274,6 +283,25 @@ public class SkillsController {
             return "private";
         }
         throw new IllegalArgumentException("visibility 仅支持 public 或 private");
+    }
+
+    static int parsePopularLimit(String rawLimit) {
+        if (rawLimit == null) {
+            return SkillsService.DEFAULT_POPULAR_LIMIT;
+        }
+        String trimmed = rawLimit.trim();
+        if (trimmed.isEmpty()) {
+            return SkillsService.DEFAULT_POPULAR_LIMIT;
+        }
+        try {
+            int parsed = Integer.parseInt(trimmed);
+            if (parsed <= 0) {
+                return SkillsService.DEFAULT_POPULAR_LIMIT;
+            }
+            return Math.min(parsed, SkillsService.MAX_POPULAR_LIMIT);
+        } catch (NumberFormatException e) {
+            return SkillsService.DEFAULT_POPULAR_LIMIT;
+        }
     }
 
     private static String trimToNull(String value) {

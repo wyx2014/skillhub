@@ -30,6 +30,8 @@ public class DatabaseMigration implements CommandLineRunner {
         ensureColumn("skills", "latest_version_id", "VARCHAR(64)");
         ensureColumn("skills", "deleted_at", "BIGINT");
         ensureColumn("skills", "rejection_reason", "VARCHAR(512)");
+        ensureIndex("skills", "idx_skills_public_downloads",
+                "`visibility`, `approval_status`, `deleted_at`, `download_count`, `updated_at`");
         Integer descriptionLength = jdbcTemplate.queryForObject(
                 "SELECT CHARACTER_MAXIMUM_LENGTH FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'skills' AND COLUMN_NAME = 'description'",
                 Integer.class);
