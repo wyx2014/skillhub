@@ -5,11 +5,8 @@ import com.tpcoworkhub.auth.AuthUser;
 import com.tpcoworkhub.dto.WebSearchDto.AdminSettingsUpdate;
 import com.tpcoworkhub.dto.WebSearchDto.AdminSettingsView;
 import com.tpcoworkhub.dto.WebSearchDto.ErrorResponse;
-import com.tpcoworkhub.dto.WebSearchDto.TestRequest;
-import com.tpcoworkhub.dto.WebSearchDto.TestResponse;
 import com.tpcoworkhub.entity.Users;
 import com.tpcoworkhub.service.UsersService;
-import com.tpcoworkhub.service.WebSearchProxyService;
 import com.tpcoworkhub.service.WebSearchSettingsService;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
@@ -17,7 +14,6 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -25,20 +21,16 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
-/** Admin endpoints for configuring web search providers and running connectivity probes. */
+/** Admin endpoints for managing web search provider settings synced to desktop clients. */
 @RestController
 @RequestMapping("/tpcoworkapi/admin/web-search")
 public class WebSearchAdminController {
     private final UsersService users;
     private final WebSearchSettingsService settingsService;
-    private final WebSearchProxyService proxyService;
 
-    public WebSearchAdminController(UsersService users,
-                                    WebSearchSettingsService settingsService,
-                                    WebSearchProxyService proxyService) {
+    public WebSearchAdminController(UsersService users, WebSearchSettingsService settingsService) {
         this.users = users;
         this.settingsService = settingsService;
-        this.proxyService = proxyService;
     }
 
     @GetMapping
@@ -58,16 +50,6 @@ public class WebSearchAdminController {
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.noStore())
                 .body(settingsService.saveSettings(input, admin.getUsername()));
-    }
-
-    @PostMapping("/test")
-    public ResponseEntity<TestResponse> test(
-            @RequestAttribute(AuthInterceptor.AUTH_USER_ATTR) AuthUser principal,
-            @RequestBody TestRequest input) {
-        requireAdmin(principal);
-        return ResponseEntity.ok()
-                .cacheControl(CacheControl.noStore())
-                .body(proxyService.testConnectivity(input));
     }
 
     @ExceptionHandler(ResponseStatusException.class)

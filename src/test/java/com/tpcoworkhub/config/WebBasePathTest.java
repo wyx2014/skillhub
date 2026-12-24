@@ -8,9 +8,12 @@ import com.tpcoworkhub.controller.ClientReleaseController;
 import com.tpcoworkhub.controller.SkillsController;
 import com.tpcoworkhub.controller.SpaController;
 import com.tpcoworkhub.controller.UsersController;
+import com.tpcoworkhub.controller.WebSearchAdminController;
+import com.tpcoworkhub.controller.WebSearchController;
 import com.tpcoworkhub.service.ClientReleaseService;
 import com.tpcoworkhub.service.SkillsService;
 import com.tpcoworkhub.service.UsersService;
+import com.tpcoworkhub.service.WebSearchSettingsService;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -55,6 +58,11 @@ class WebBasePathTest {
         }
 
         @Bean
+        WebSearchSettingsService webSearchSettingsService() {
+            return Mockito.mock(WebSearchSettingsService.class);
+        }
+
+        @Bean
         SkillsService skillsService() {
             SkillsService mock = Mockito.mock(SkillsService.class);
             Mockito.when(mock.listPopularSkills(Mockito.anyInt()))
@@ -69,6 +77,7 @@ class WebBasePathTest {
         context.setServletContext(new MockServletContext());
         context.register(TestConfig.class, WebConfig.class, SpaController.class, UsersController.class,
                 SkillsController.class, ClientReleaseController.class, ClientReleaseAdminController.class,
+                WebSearchController.class, WebSearchAdminController.class,
                 AuthInterceptor.class, TokenService.class);
         context.refresh();
         mvc = MockMvcBuilders.webAppContextSetup(context).build();
@@ -152,5 +161,26 @@ class WebBasePathTest {
 
         mvc.perform(get("/tpcoworkapi/skills/some-skill-id"))
                 .andExpect(status().isUnauthorized());
+
+        // Web search client config and admin endpoints require Bearer auth; legacy proxy/test endpoints are gone.
+        mvc.perform(get("/tpcoworkapi/web-search/config"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().string("Cache-Control", WebSearchController.NO_STORE_CACHE_CONTROL))
+                .andExpect(header().string("Pragma", WebSearchController.PRAGMA_NO_CACHE))
+                .andExpect(jsonPath("$.code").value("UNAUTHORIZED"));
+
+        mvc.perform(get("/tpcoworkapi/admin/web-search"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().string("Cache-Control", Matchers.containsString("no-store")));
+
+        mvc.perform(post("/tpcoworkapi/web-search")
+                        .contentType("application/json")
+                        .content("{\"query\":\"hello\"}"))
+                .andExpect(status().isNotFound());
+
+        mvc.perform(post("/tpcoworkapi/admin/web-search/test")
+                        .contentType("application/json")
+                        .content("{\"provider\":\"bocha\"}"))
+                .andExpect(status().isNotFound());
     }
 }

@@ -609,54 +609,54 @@ Range: bytes=0-5242879
 | POST | `/tpcoworkapi/admin/client-releases/{id}/withdraw` | 撤回当前 `published` 或 `gray` 版本为 `withdrawn`，客户端立即停止收到推送；`purged` 历史记录返回 400 |
 | DELETE | `/tpcoworkapi/admin/client-releases/{id}` | 删除非生效版本（`draft`/`archived`/`withdrawn`）及其磁盘安装包文件；生效中的 `published`/`gray` 须先撤回才允许删除（否则返回 409）；`purged` 历史计数记录不可删除（返回 404） |
 
-## 网页搜索统一代理
+## 网页搜索配置下发
 
-SkillHub 在服务端统一托管博查（Bocha）与百度千帆（Qianfan）的接口地址和加密 API Key（单行表 `web_search_settings`，使用由 `TPCOWORKHUB_AUTH_SECRET` 派生的 AES-128-GCM 密钥加密，管理员保存后即时生效）。客户端仅调用统一代理接口，服务端永不向客户端返回服务商名称、上游地址、API Key 或原始错误正文。所有响应均带 `Cache-Control: no-store`。
+SkillHub 在服务端统一维护博查（Bocha）与百度千帆（Qianfan）的接口地址和加密 API Key（单行表 `web_search_settings`，使用由 `TPCOWORKHUB_AUTH_SECRET` 派生的 AES-128-GCM 密钥加密，管理员保存后即时生效）。员工登录 TP Cowork 后，客户端拉取配置到内存并由本机直接向服务商发起搜索与主备兜底（客户端隐藏搜索设置且不落盘存储密钥）；SkillHub 服务端不再代理搜索请求。
 
-### 客户端代理搜索
+### 客户端获取搜索配置
 
 ```text
-POST /tpcoworkapi/web-search
+GET /tpcoworkapi/web-search/config
 Authorization: Bearer <accessToken>
-Content-Type: application/json
 ```
 
-请求体：`{ "query": "搜索关键词", "maxResults": 8 }`（`query` 必填非空且 trim 后不超过 500 字符；`maxResults` 可选，默认 `8`，安全钳制在 `[1, 20]`）。仅接受有效访问凭证并实时查库校验账号存在，拒绝 `refreshToken`。
+仅接受有效访问凭证并实时查库校验账号存在，拒绝 `refreshToken`（未登录、Token 失效或账号不存在返回 HTTP `401` 与 `{ "code": "UNAUTHORIZED", "message": "登录状态已失效，请重新登录后再试。" }`）。所有响应均强制携带 `Cache-Control: no-store, no-cache, must-revalidate` 与 `Pragma: no-cache`。
 
-成功响应（HTTP `200`）：
+成功响应（HTTP `200`，平铺 JSON）：
 
 ```json
 {
-  "sources": [
-    { "url": "https://example.com", "title": "...", "snippet": "...", "publishedAt": "..." }
-  ],
-  "truncated": false
+  "enabled": true,
+  "primary": "bocha",
+  "providers": [
+    {
+      "id": "bocha",
+      "baseUrl": "https://api.bocha.cn/v1/web-search",
+      "apiKey": "sk-..."
+    },
+    {
+      "id": "qianfan",
+      "baseUrl": "https://qianfan.baidubce.com/v2/ai_search/web_search",
+      "apiKey": "bce-v3/..."
+    }
+  ]
 }
 ```
 
-仅保留合法 `http://` / `https://` 链接并按 URL 去重；当有效结果超过 `maxResults` 时截取前 `maxResults` 条并将 `truncated` 置为 `true`。服务端按 `[primaryProvider, backupProvider]` 顺序尝试已配置密钥且地址有效的渠道，主渠道超时、网络异常、非 2xx、业务错误码或响应解析失败时自动无缝切换至备用渠道；传输强制禁用重定向（防 SSRF）并限制响应体不超过 2 MiB。
+规则说明：
 
-脱敏错误响应结构固定为 `{ "code": "...", "message": "..." }`：
+- `providers` 按主备优先级（`[primary, backup]`）排序，仅包含已配置且解密成功的非空 `apiKey` 服务商；`baseUrl` 返回归一化后的有效地址（库内未填时分别使用默认地址 `https://api.bocha.cn/v1/web-search` 与 `https://qianfan.baidubce.com/v2/ai_search/web_search`）。
+- 当 `enabled` 为 `false` 时，`providers` 恒返回空数组 `[]`，服务端不解密也不下发任何 `apiKey`。
+- 若单个服务商密钥解密失败，服务端记录脱敏 `WARN` 日志并跳过该服务商，不导致接口返回 `500`。
 
-| HTTP | `code` | 场景 |
-| --- | --- | --- |
-| `401` | `UNAUTHORIZED` | 未登录、Token 失效、传入 `refreshToken` 或账号已删除 |
-| `400` | `INVALID_REQUEST` | 请求体无效、`query` 为空或超过 500 字符 |
-| `429` | `RATE_LIMITED` | 触发单用户每分钟频控或全局并发上限 |
-| `503` | `WEB_SEARCH_DISABLED` | 总开关关闭，或博查与千帆均未配置可用密钥 |
-| `502` / `504` | `UPSTREAM_FAILED` / `UPSTREAM_TIMEOUT` | 所有可用搜索通道均失败（全部超时返回 `504`） |
+### 管理端配置接口
 
-运行时护栏与可选内网出口 HTTP 代理通过环境变量配置：`TPCOWORKHUB_WEB_SEARCH_CONNECT_TIMEOUT_MS`（默认 `3000`）、`TPCOWORKHUB_WEB_SEARCH_READ_TIMEOUT_MS`（默认 `6000`）、`TPCOWORKHUB_WEB_SEARCH_MAX_CONCURRENCY`（默认 `24`）、`TPCOWORKHUB_WEB_SEARCH_RATE_LIMIT_PER_MINUTE`（默认 `20`）、`TPCOWORKHUB_WEB_SEARCH_PROXY_URL`（可选，例如 `http://proxy.corp.local:8080`）。
-
-### 管理端配置与连通性测试
-
-所有接口均需管理员 `Bearer <accessToken>` 并实时查库校验 `admin` 角色：
+所有接口均需管理员 `Bearer <accessToken>` 并实时查库校验 `admin` 角色，响应携带 `Cache-Control: no-store`：
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/tpcoworkapi/admin/web-search` | 返回 `{ enabled, primaryProvider, bocha: { baseUrl, hasApiKey }, qianfan: { baseUrl, hasApiKey } }`（永不返回明文/密文 Key 或内部版本号） |
 | PUT | `/tpcoworkapi/admin/web-search` | 更新 `{ enabled, primaryProvider, bocha: { baseUrl, apiKey?, clearApiKey? }, qianfan: { baseUrl, apiKey?, clearApiKey? } }`；允许公司内网 RFC1918 反向代理地址；`apiKey` 留空且 `clearApiKey` 不为 `true` 时保留原有加密密钥，`clearApiKey: true` 时清空密钥，保存后立刻生效 |
-| POST | `/tpcoworkapi/admin/web-search/test` | 传入 `{ provider: "bocha" \| "qianfan", baseUrl?, apiKey? }`（未传 `apiKey` 时使用已保存密钥，传入时直接探测表单未保存的新密钥），执行轻查询并返回脱敏 `{ ok, latencyMs, resultCount, message }` |
 
 ## Web
 
