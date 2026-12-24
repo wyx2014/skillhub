@@ -32,12 +32,14 @@ public class AuthInterceptor implements HandlerInterceptor {
             return true;
         }
         response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
-        response.setHeader("Cache-Control", "no-store");
         response.setContentType("application/json;charset=UTF-8");
         if (isWebSearchClientRequest(request)) {
+            response.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+            response.setHeader("Pragma", "no-cache");
             response.getWriter().write(MAPPER.writeValueAsString(
                     new WebSearchDto.ErrorResponse("UNAUTHORIZED", "登录状态已失效，请重新登录后再试。")));
         } else {
+            response.setHeader("Cache-Control", "no-store");
             response.getWriter().write(MAPPER.writeValueAsString(Result.error(401, "未登录或登录已过期")));
         }
         return false;
@@ -50,6 +52,6 @@ public class AuthInterceptor implements HandlerInterceptor {
         }
         String normalized = uri.endsWith("/") && uri.length() > 1 ? uri.substring(0, uri.length() - 1) : uri;
         String contextPath = request.getContextPath() == null ? "" : request.getContextPath();
-        return normalized.equals(contextPath + "/tpcoworkapi/web-search");
+        return normalized.equals(contextPath + "/tpcoworkapi/web-search/config");
     }
 }

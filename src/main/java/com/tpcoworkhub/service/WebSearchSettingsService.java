@@ -2,8 +2,12 @@ package com.tpcoworkhub.service;
 
 import com.tpcoworkhub.dto.WebSearchDto.AdminSettingsUpdate;
 import com.tpcoworkhub.dto.WebSearchDto.AdminSettingsView;
+import com.tpcoworkhub.dto.WebSearchDto.ClientConfigResponse;
+import com.tpcoworkhub.dto.WebSearchDto.ClientProviderConfig;
 import com.tpcoworkhub.dto.WebSearchDto.ProviderUpdateInput;
 import com.tpcoworkhub.dto.WebSearchDto.ProviderView;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -23,8 +27,10 @@ import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 
@@ -34,6 +40,8 @@ import java.util.Locale;
  */
 @Service
 public class WebSearchSettingsService {
+    private static final Logger log = LoggerFactory.getLogger(WebSearchSettingsService.class);
+
     public static final String PROVIDER_BOCHA = "bocha";
     public static final String PROVIDER_QIANFAN = "qianfan";
     public static final String DEFAULT_BOCHA_BASE_URL = "https://api.bocha.cn/v1/web-search";
@@ -180,6 +188,45 @@ public class WebSearchSettingsService {
 
     public AdminSettingsView getAdminSettings() {
         return loadSettings().toAdminView();
+    }
+
+    /**
+     * Builds the client config payload delivered to authenticated desktop clients for in-memory use.
+     * Never decrypts or returns provider keys while disabled; skips providers whose stored key fails decryption.
+     */
+    public ClientConfigResponse getClientConfig() {
+        StoredSettings settings = loadSettings();
+        String primary = settings.getPrimaryProvider();
+        if (!settings.isEnabled()) {
+            return new ClientConfigResponse(false, primary, Collections.<ClientProviderConfig>emptyList());
+        }
+        String backup = PROVIDER_BOCHA.equals(primary) ? PROVIDER_QIANFAN : PROVIDER_BOCHA;
+        List<ClientProviderConfig> providers = new ArrayList<>(2);
+        for (String providerId : Arrays.asList(primary, backup)) {
+            String encrypted = settings.encryptedKeyFor(providerId);
+            if (encrypted == null || encrypted.trim().isEmpty()) {
+                continue;
+            }
+            String baseUrl;
+            try {
+                baseUrl = validateBaseUrl(settings.baseUrlFor(providerId), providerId);
+            } catch (ResponseStatusException error) {
+                log.warn("Skipping web search provider {} due to invalid base URL", providerId);
+                continue;
+            }
+            String apiKey;
+            try {
+                apiKey = trimToEmpty(decryptKey(encrypted));
+            } catch (IllegalStateException error) {
+                log.warn("Skipping web search provider {} because stored API key could not be decrypted", providerId);
+                continue;
+            }
+            if (apiKey.isEmpty()) {
+                continue;
+            }
+            providers.add(new ClientProviderConfig(providerId, baseUrl, apiKey));
+        }
+        return new ClientConfigResponse(true, primary, providers);
     }
 
     public AdminSettingsView saveSettings(AdminSettingsUpdate input, String updatedBy) {

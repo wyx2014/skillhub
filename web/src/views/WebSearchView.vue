@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { Activity, RefreshCw } from 'lucide-vue-next'
+import { RefreshCw } from 'lucide-vue-next'
 import { apiUrl } from '../lib/api-url'
 import { t } from '../lib/i18n'
 
@@ -18,13 +18,6 @@ interface WebSearchSettings {
   qianfan: ProviderView
 }
 
-interface TestResult {
-  ok: boolean
-  latencyMs: number
-  resultCount: number
-  message: string
-}
-
 const DEFAULT_BOCHA_URL = 'https://api.bocha.cn/v1/web-search'
 const DEFAULT_QIANFAN_URL = 'https://qianfan.baidubce.com/v2/ai_search/web_search'
 
@@ -35,14 +28,10 @@ const primaryProvider = ref<ProviderId>('bocha')
 const bochaBaseUrl = ref(DEFAULT_BOCHA_URL)
 const bochaApiKey = ref('')
 const bochaClearKey = ref(false)
-const bochaTesting = ref(false)
-const bochaTestResult = ref<TestResult | null>(null)
 
 const qianfanBaseUrl = ref(DEFAULT_QIANFAN_URL)
 const qianfanApiKey = ref('')
 const qianfanClearKey = ref(false)
-const qianfanTesting = ref(false)
-const qianfanTestResult = ref<TestResult | null>(null)
 
 const loading = ref(true)
 const saving = ref(false)
@@ -131,8 +120,6 @@ async function load() {
   loadError.value = ''
   formError.value = ''
   notice.value = ''
-  bochaTestResult.value = null
-  qianfanTestResult.value = null
   try {
     const response = await fetch(apiUrl('/tpcoworkapi/admin/web-search'), {
       method: 'GET',
@@ -157,11 +144,9 @@ function markClear(provider: ProviderId) {
   if (provider === 'bocha') {
     bochaClearKey.value = true
     bochaApiKey.value = ''
-    bochaTestResult.value = null
   } else {
     qianfanClearKey.value = true
     qianfanApiKey.value = ''
-    qianfanTestResult.value = null
   }
   notice.value = ''
 }
@@ -177,62 +162,8 @@ function cancelClear(provider: ProviderId) {
 function onKeyInput(provider: ProviderId) {
   if (provider === 'bocha') {
     if (bochaApiKey.value.trim()) bochaClearKey.value = false
-    bochaTestResult.value = null
   } else {
     if (qianfanApiKey.value.trim()) qianfanClearKey.value = false
-    qianfanTestResult.value = null
-  }
-}
-
-async function testProvider(provider: ProviderId) {
-  const isBocha = provider === 'bocha'
-  const testingRef = isBocha ? bochaTesting : qianfanTesting
-  const resultRef = isBocha ? bochaTestResult : qianfanTestResult
-  const baseUrl = (isBocha ? bochaBaseUrl.value : qianfanBaseUrl.value).trim()
-  const apiKey = (isBocha ? bochaApiKey.value : qianfanApiKey.value).trim()
-
-  if (testingRef.value) return
-  if (!validUrl(baseUrl)) {
-    resultRef.value = { ok: false, latencyMs: 0, resultCount: 0, message: '请先填写有效的接口地址。' }
-    return
-  }
-  if (!validOptionalKey(apiKey)) {
-    resultRef.value = { ok: false, latencyMs: 0, resultCount: 0, message: 'API Key 格式无效，请检查是否包含空格或非法字符。' }
-    return
-  }
-
-  testingRef.value = true
-  resultRef.value = null
-  try {
-    const response = await fetch(apiUrl('/tpcoworkapi/admin/web-search/test'), {
-      method: 'POST',
-      cache: 'no-store',
-      headers: authHeaders(true),
-      body: JSON.stringify({
-        provider,
-        baseUrl,
-        ...(apiKey ? { apiKey } : {}),
-      }),
-    })
-    if (!response.ok) {
-      resultRef.value = {
-        ok: false,
-        latencyMs: 0,
-        resultCount: 0,
-        message: await readErrorMessage(response, '连通性测试请求失败，请稍后重试。'),
-      }
-      return
-    }
-    resultRef.value = await response.json() as TestResult
-  } catch {
-    resultRef.value = {
-      ok: false,
-      latencyMs: 0,
-      resultCount: 0,
-      message: '连通性测试请求失败，请稍后重试。',
-    }
-  } finally {
-    testingRef.value = false
   }
 }
 
@@ -288,7 +219,7 @@ onMounted(load)
             {{ t(saved.enabled ? '已开启' : '已关闭') }}
           </span>
         </div>
-        <p class="adm-page-desc">{{ t('统一托管网页搜索通道，客户端无需单独配置即可联网搜索。') }}</p>
+        <p class="adm-page-desc">{{ t('统一维护博查与百度千帆配置，员工登录 TP Cowork 后自动同步到内存并由本机发起搜索。') }}</p>
       </div>
       <div class="adm-page-actions">
         <button type="button" class="adm-btn" :disabled="loading || saving" @click="load">
@@ -335,7 +266,7 @@ onMounted(load)
               <label class="ws-toggle-box" :class="{ active: enabled }">
                 <div>
                   <strong>{{ t('启用网页搜索') }}</strong>
-                  <p>{{ t('开启后，已登录的客户端将自动通过服务端联网搜索') }}</p>
+                  <p>{{ t('开启后，已登录的 TP Cowork 会将配置同步到内存并由本机发起搜索，客户端隐藏搜索设置且密钥不落盘') }}</p>
                 </div>
                 <input v-model="enabled" type="checkbox" :aria-label="t('启用网页搜索')" />
               </label>
@@ -362,27 +293,15 @@ onMounted(load)
             <section class="adm-card ws-provider-card" aria-labelledby="ws-bocha-heading">
               <div class="adm-card-head ws-provider-head">
                 <div class="ws-provider-head-copy">
-                  <div class="ws-provider-title-row">
-                    <h2 id="ws-bocha-heading" class="adm-card-title">{{ t('博查（Bocha）') }}</h2>
-                    <span class="adm-badge" :class="saved.bocha.hasApiKey && !bochaClearKey ? 'adm-badge-success' : ''">
-                      <span v-if="saved.bocha.hasApiKey && !bochaClearKey" class="adm-dot" aria-hidden="true" />
-                      {{ t(saved.bocha.hasApiKey && !bochaClearKey ? '已配置' : '未配置') }}
-                    </span>
-                  </div>
+                  <h2 id="ws-bocha-heading" class="adm-card-title">{{ t('博查（Bocha）') }}</h2>
                   <p class="adm-card-subtitle">
-                    {{ t(primaryProvider === 'bocha' ? '主用通道 · 优先处理搜索请求' : '备用通道 · 主通道异常时自动兜底') }}
+                    {{ t(primaryProvider === 'bocha' ? '主用通道 · 优先发起搜索' : '备用通道 · 主通道异常时自动兜底') }}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  class="adm-btn adm-btn-sm"
-                  :disabled="bochaTesting || saving"
-                  @click="testProvider('bocha')"
-                >
-                  <RefreshCw v-if="bochaTesting" :size="13" class="adm-spin" />
-                  <Activity v-else :size="13" />
-                  <span>{{ t(bochaTesting ? '测试中…' : '测试连通性') }}</span>
-                </button>
+                <span class="adm-badge" :class="saved.bocha.hasApiKey && !bochaClearKey ? 'adm-badge-success' : ''">
+                  <span v-if="saved.bocha.hasApiKey && !bochaClearKey" class="adm-dot" aria-hidden="true" />
+                  {{ t(saved.bocha.hasApiKey && !bochaClearKey ? '已配置' : '未配置') }}
+                </span>
               </div>
 
               <div class="adm-card-body ws-provider-body">
@@ -430,18 +349,6 @@ onMounted(load)
                   />
                   <small v-if="bochaClearKey" class="ws-clear-hint">{{ t('保存后将清除已保存的密钥') }}</small>
                 </div>
-
-                <div
-                  v-if="bochaTestResult"
-                  class="adm-alert ws-test-alert"
-                  :class="bochaTestResult.ok ? 'success' : 'error'"
-                  role="status"
-                >
-                  <span class="ws-test-message">{{ t(bochaTestResult.message) }}</span>
-                  <span v-if="bochaTestResult.latencyMs > 0" class="adm-mono ws-latency">
-                    {{ bochaTestResult.latencyMs }} ms
-                  </span>
-                </div>
               </div>
             </section>
 
@@ -449,27 +356,15 @@ onMounted(load)
             <section class="adm-card ws-provider-card" aria-labelledby="ws-qianfan-heading">
               <div class="adm-card-head ws-provider-head">
                 <div class="ws-provider-head-copy">
-                  <div class="ws-provider-title-row">
-                    <h2 id="ws-qianfan-heading" class="adm-card-title">{{ t('百度千帆（Qianfan）') }}</h2>
-                    <span class="adm-badge" :class="saved.qianfan.hasApiKey && !qianfanClearKey ? 'adm-badge-success' : ''">
-                      <span v-if="saved.qianfan.hasApiKey && !qianfanClearKey" class="adm-dot" aria-hidden="true" />
-                      {{ t(saved.qianfan.hasApiKey && !qianfanClearKey ? '已配置' : '未配置') }}
-                    </span>
-                  </div>
+                  <h2 id="ws-qianfan-heading" class="adm-card-title">{{ t('百度千帆（Qianfan）') }}</h2>
                   <p class="adm-card-subtitle">
-                    {{ t(primaryProvider === 'qianfan' ? '主用通道 · 优先处理搜索请求' : '备用通道 · 主通道异常时自动兜底') }}
+                    {{ t(primaryProvider === 'qianfan' ? '主用通道 · 优先发起搜索' : '备用通道 · 主通道异常时自动兜底') }}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  class="adm-btn adm-btn-sm"
-                  :disabled="qianfanTesting || saving"
-                  @click="testProvider('qianfan')"
-                >
-                  <RefreshCw v-if="qianfanTesting" :size="13" class="adm-spin" />
-                  <Activity v-else :size="13" />
-                  <span>{{ t(qianfanTesting ? '测试中…' : '测试连通性') }}</span>
-                </button>
+                <span class="adm-badge" :class="saved.qianfan.hasApiKey && !qianfanClearKey ? 'adm-badge-success' : ''">
+                  <span v-if="saved.qianfan.hasApiKey && !qianfanClearKey" class="adm-dot" aria-hidden="true" />
+                  {{ t(saved.qianfan.hasApiKey && !qianfanClearKey ? '已配置' : '未配置') }}
+                </span>
               </div>
 
               <div class="adm-card-body ws-provider-body">
@@ -517,18 +412,6 @@ onMounted(load)
                   />
                   <small v-if="qianfanClearKey" class="ws-clear-hint">{{ t('保存后将清除已保存的密钥') }}</small>
                 </div>
-
-                <div
-                  v-if="qianfanTestResult"
-                  class="adm-alert ws-test-alert"
-                  :class="qianfanTestResult.ok ? 'success' : 'error'"
-                  role="status"
-                >
-                  <span class="ws-test-message">{{ t(qianfanTestResult.message) }}</span>
-                  <span v-if="qianfanTestResult.latencyMs > 0" class="adm-mono ws-latency">
-                    {{ qianfanTestResult.latencyMs }} ms
-                  </span>
-                </div>
               </div>
             </section>
           </div>
@@ -538,7 +421,7 @@ onMounted(load)
             <div class="ws-footer-status">
               <div v-if="formError" class="adm-alert error ws-footer-alert" role="alert">{{ t(formError) }}</div>
               <div v-else-if="notice && !dirty" class="adm-alert success ws-footer-alert" role="status">{{ t(notice) }}</div>
-              <span v-else class="adm-hint">{{ t('保存后即时生效，API Key 仅在服务端加密存储。') }}</span>
+              <span v-else class="adm-hint">{{ t('保存后即时生效，服务端加密存储 API Key，客户端仅在内存中临时使用、不落盘保存。') }}</span>
             </div>
             <button class="adm-btn adm-btn-primary" type="submit" :disabled="!canSave">
               {{ t(saving ? '保存中…' : '保存配置') }}
@@ -684,13 +567,6 @@ onMounted(load)
   min-width: 0;
 }
 
-.ws-provider-title-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
 .ws-provider-body {
   display: flex;
   flex-direction: column;
@@ -732,24 +608,6 @@ onMounted(load)
 .ws-clear-hint {
   font-size: 12px;
   color: var(--adm-warn-fg);
-}
-
-.ws-test-alert {
-  padding: 10px 14px;
-  font-size: 12.5px;
-  align-items: flex-start;
-}
-
-.ws-test-message {
-  min-width: 0;
-  flex: 1;
-  overflow-wrap: anywhere;
-}
-
-.ws-latency {
-  font-size: 12px;
-  opacity: 0.85;
-  white-space: nowrap;
 }
 
 .ws-save-bar {
