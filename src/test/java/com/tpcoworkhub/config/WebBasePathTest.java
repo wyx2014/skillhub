@@ -182,5 +182,11 @@ class WebBasePathTest {
                         .contentType("application/json")
                         .content("{\"provider\":\"bocha\"}"))
                 .andExpect(status().isNotFound());
+
+        // CORS exposes X-Request-Id so browser clients can correlate failed responses.
+        mvc.perform(get("/tpcoworkapi/skills/popular")
+                        .header("Origin", "https://hub.example.com"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Access-Control-Expose-Headers", Matchers.containsString("X-Request-Id")));
     }
 }

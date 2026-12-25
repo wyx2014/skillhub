@@ -21,9 +21,11 @@ import java.util.Collections;
 import java.util.Enumeration;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipException;
 import java.util.zip.ZipFile;
@@ -49,6 +51,11 @@ public class FeedbackManifestSummaryService {
     public static class TopError {
         private String ts, level, process, module, event, msg;
         private int count;
+        private String requestId;
+
+        public TopError(String ts, String level, String process, String module, String event, String msg, int count) {
+            this(ts, level, process, module, event, msg, count, null);
+        }
     }
 
     @Data @NoArgsConstructor @AllArgsConstructor @JsonIgnoreProperties(ignoreUnknown = true)
@@ -215,10 +222,14 @@ public class FeedbackManifestSummaryService {
         for (JsonNode item : node) {
             if (item == null || !item.isObject()) continue;
             String level = text(item.get("level"), 16);
+            String rawReqId = text(item.get("requestId"), 64);
+            if (rawReqId == null) rawReqId = text(item.get("request_id"), 64);
+            if (rawReqId == null) rawReqId = text(item.get("xRequestId"), 64);
+            String requestId = ServerDiagnosticEventService.sanitizeRequestId(rawReqId);
             items.add(new TopError(text(item.get("ts"), 64), level == null ? "error" : level,
                     text(item.get("process"), 32), text(item.get("module"), 64),
                     text(item.get("event"), 128), text(item.get("msg"), 500),
-                    Math.max(1, item.path("count").asInt(1))));
+                    Math.max(1, item.path("count").asInt(1)), requestId));
         }
         // Sort by count DESC, then ts DESC so the most frequent recent errors appear first.
         Collections.sort(items, (a, b) -> {
@@ -226,6 +237,23 @@ public class FeedbackManifestSummaryService {
             return cmp != 0 ? cmp : (b.getTs() == null ? "" : b.getTs()).compareTo(a.getTs() == null ? "" : a.getTs());
         });
         return items.size() > MAX_TOP_ERRORS ? new ArrayList<>(items.subList(0, MAX_TOP_ERRORS)) : items;
+    }
+
+    /** Extracts validated X-Request-Id values surfaced by client topErrors for exact server event correlation. */
+    public static Set<String> extractClientRequestIds(DiagnosticsSummary summary) {
+        if (summary == null || summary.getErrorSummary() == null || summary.getErrorSummary().getTopErrors() == null) {
+            return Collections.emptySet();
+        }
+        Set<String> ids = new LinkedHashSet<>();
+        for (TopError err : summary.getErrorSummary().getTopErrors()) {
+            if (err == null) continue;
+            String clean = ServerDiagnosticEventService.sanitizeRequestId(err.getRequestId());
+            if (clean != null) {
+                ids.add(clean);
+                if (ids.size() >= ServerDiagnosticEventService.MAX_DETAIL_EVENTS) break;
+            }
+        }
+        return ids;
     }
 
     private void attachServerContext(Map<String, Object> env, String serverContextJson) {

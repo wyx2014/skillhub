@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tpcoworkhub.config.FeedbackExceptionHandler;
 import com.tpcoworkhub.controller.FeedbackAdminController;
@@ -26,12 +27,15 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.multipart.MultipartException;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -50,6 +54,8 @@ class FeedbackContractTest {
     private FeedbackAttachmentMapper attachments;
     private CoworkClientSessionMapper sessions;
     private FeedbackStorageService storage;
+    private ServerDiagnosticEventService diagnosticEvents;
+    private ObjectMapper json;
     private MockMvc mvc;
 
     @BeforeEach
@@ -59,10 +65,15 @@ class FeedbackContractTest {
         TableInfoHelper.initTableInfo(new MapperBuilderAssistant(cfg, "att"), FeedbackAttachment.class);
         TableInfoHelper.initTableInfo(new MapperBuilderAssistant(cfg, "sess"), CoworkClientSession.class);
 
-        ObjectMapper json = new ObjectMapper();
+        json = new ObjectMapper();
         feedback = mock(FeedbackMapper.class);
         attachments = mock(FeedbackAttachmentMapper.class);
         sessions = mock(CoworkClientSessionMapper.class);
+        diagnosticEvents = mock(ServerDiagnosticEventService.class);
+        when(diagnosticEvents.findRecentForFeedback(any(), any(), anyLong(), anyLong(), anyInt()))
+                .thenReturn(Collections.emptyList());
+        when(diagnosticEvents.findByRequestIds(any(), anyInt()))
+                .thenReturn(Collections.emptyList());
         UsersService users = mock(UsersService.class);
         storage = new FeedbackStorageService(storageDir);
         FeedbackManifestSummaryService summaryService = new FeedbackManifestSummaryService(json);
@@ -90,9 +101,11 @@ class FeedbackContractTest {
         ReflectionTestUtils.setField(controller, "fallbackModelService", mock(FallbackModelService.class));
         ReflectionTestUtils.setField(controller, "storageService", storage);
         ReflectionTestUtils.setField(controller, "manifestSummaryService", summaryService);
+        ReflectionTestUtils.setField(controller, "diagnosticEventService", diagnosticEvents);
         ReflectionTestUtils.setField(controller, "objectMapper", json);
 
-        FeedbackAdminController adminController = new FeedbackAdminController(feedback, attachments, users, storage, summaryService, json);
+        FeedbackAdminController adminController = new FeedbackAdminController(
+                feedback, attachments, users, storage, summaryService, json, diagnosticEvents);
         mvc = MockMvcBuilders.standaloneSetup(controller, adminController)
                 .setControllerAdvice(new FeedbackExceptionHandler()).addInterceptors(interceptor).build();
     }
@@ -205,14 +218,20 @@ class FeedbackContractTest {
         mvc.perform(get(ADMIN + "/" + issueId + "/logs/session").header("Authorization", "Bearer admin-session")).andExpect(status().isNotFound());
         mvc.perform(get(ADMIN + "/" + issueId + "/logs/entry").param("path", "manifest.json").header("Authorization", "Bearer admin-session")).andExpect(status().isNotFound());
 
-        // Synchronous Resource download with Content-Length + image endpoint
+        // Synchronous enriched Resource download with Content-Length + image endpoint
         FeedbackAttachment logAtt = persisted.stream().filter(a -> FeedbackStorageService.KIND_LOG_ARCHIVE.equals(a.getKind())).findFirst().get();
         FeedbackAttachment imgAtt = persisted.stream().filter(a -> FeedbackStorageService.KIND_IMAGE.equals(a.getKind())).findFirst().get();
         when(attachments.selectList(any())).thenReturn(Collections.singletonList(logAtt));
-        mvc.perform(get(ADMIN + "/" + issueId + "/logs").header("Authorization", "Bearer admin-session"))
+        byte[] downloadedZip = mvc.perform(get(ADMIN + "/" + issueId + "/logs").header("Authorization", "Bearer admin-session"))
                 .andExpect(request().asyncNotStarted()).andExpect(status().isOk())
-                .andExpect(header().string("Cache-Control", "no-store")).andExpect(header().longValue("Content-Length", zipBytes.length))
-                .andExpect(content().contentType("application/zip")).andExpect(content().bytes(zipBytes));
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(content().contentType("application/zip"))
+                .andReturn().getResponse().getContentAsByteArray();
+        Map<String, String> entries = readZipEntriesUtf8(downloadedZip);
+        assertTrue(entries.containsKey("manifest.json"));
+        assertTrue(entries.containsKey(FeedbackAdminController.SERVER_CONTEXT_ENTRY));
+        assertFalse(entries.containsKey(FeedbackAdminController.SERVER_EVENTS_ENTRY));
+        assertArrayEquals(zipBytes, Files.readAllBytes(storage.resolveSafePath(logAtt.getStoragePath())));
 
         when(attachments.selectOne(any())).thenReturn(imgAtt);
         mvc.perform(get(ADMIN + "/" + issueId + "/attachments/" + imgAtt.getId()).header("Authorization", "Bearer admin-session"))
@@ -270,8 +289,109 @@ class FeedbackContractTest {
                 .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.data.logSizeBytes").value(newZip.length))
                 .andExpect(jsonPath("$.data.errorSummary.errorCount").value(9));
-        mvc.perform(get(ADMIN + "/" + issueId + "/logs").header("Authorization", "Bearer admin-session"))
-                .andExpect(request().asyncNotStarted()).andExpect(status().isOk()).andExpect(content().bytes(newZip));
+        byte[] downloaded = mvc.perform(get(ADMIN + "/" + issueId + "/logs").header("Authorization", "Bearer admin-session"))
+                .andExpect(request().asyncNotStarted()).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsByteArray();
+        Map<String, String> downloadedEntries = readZipEntriesUtf8(downloaded);
+        assertTrue(downloadedEntries.get("manifest.json").contains("\"error\":9"));
+        assertTrue(downloadedEntries.containsKey(FeedbackAdminController.SERVER_CONTEXT_ENTRY));
+        assertArrayEquals(newZip, Files.readAllBytes(storage.resolveSafePath(newerAtt.getStoragePath())));
+    }
+
+    @Test
+    void correlatesServerEventsInSnapshotDetailAndEnrichedZipWithoutModifyingDiskArchive() throws Exception {
+        String issueId = "issue-corr-1";
+        ServerDiagnosticEventService.DiagnosticEvent windowEvent = sampleEvent(
+                10L, 1791000000000L - 120_000L, "req_window_00001", "ERROR", "upstream_error",
+                "GET", "/tpcoworkapi/client-config", 502, 4012, "newapi_models_502",
+                "New API models failed (upstream HTTP 502) [HttpServerErrorException] in 4012ms");
+        ServerDiagnosticEventService.DiagnosticEvent exactEvent = sampleEvent(
+                11L, 1791000000000L - 300_000L, "req_exact_match1", "WARN", "client_config",
+                "GET", "/tpcoworkapi/client-config", 200, 45, "client_config_exhausted",
+                "Client model config not active: quotaStatus=exhausted");
+        ServerDiagnosticEventService.DiagnosticEvent snapshotOnly = sampleEvent(
+                null, 1791000000000L - 600_000L, "req_snap_old0001", "WARN", "slow_request",
+                "GET", "/tpcoworkapi/mcp/my-servers", 200, 3210, "slow_request",
+                "GET /tpcoworkapi/mcp/my-servers took 3210ms (HTTP 200)");
+
+        // 1. Issue submission snapshots recent 30m events into serverContextJson
+        when(diagnosticEvents.findRecentForFeedback(eq("user-id"), eq("dev-corr"), anyLong(), anyLong(), eq(20)))
+                .thenReturn(Collections.singletonList(windowEvent));
+        mvc.perform(post(ROUTE + "/issues").header("Authorization", "Bearer user-session")
+                        .header("X-Cowork-Device-Id", "dev-corr")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{" + SUBMISSION + ",\"includeLogs\":true}"))
+                .andExpect(status().isOk());
+        ArgumentCaptor<Feedback> inserted = ArgumentCaptor.forClass(Feedback.class);
+        verify(feedback).insert(inserted.capture());
+        assertTrue(inserted.getValue().getServerContextJson().contains("req_window_00001"));
+
+        // 2. Build a ZIP whose manifest references req_exact_match1 AND deliberately has a colliding server/ entry
+        byte[] rawZip = buildZipWithClientRequestIdAndCollision("req_exact_match1");
+        FeedbackStorageService.StoredFile stored = storage.storeLogArchiveBytes(issueId, "att-corr", rawZip);
+        FeedbackAttachment logAtt = logAtt("att-corr", issueId, rawZip.length, stored.getStoragePath(), 5000L);
+        Feedback row = issueRow(issueId);
+        row.setDeviceId("dev-corr");
+        row.setServerContextJson(json.writeValueAsString(new LinkedHashMap<String, Object>() {{
+            put("capturedAt", 1791000000000L);
+            put("fallback", Collections.singletonMap("enabled", false));
+            put("recentEvents", Collections.singletonList(snapshotOnly));
+        }}));
+
+        when(feedback.selectOne(any())).thenReturn(row);
+        when(attachments.selectList(any())).thenReturn(Collections.singletonList(logAtt));
+        when(diagnosticEvents.findRecentForFeedback(eq("user-id"), eq("dev-corr"),
+                eq(1791000000000L - 30L * 60_000L), eq(1791000000000L + 2L * 60_000L), eq(50)))
+                .thenReturn(Collections.singletonList(windowEvent));
+        when(diagnosticEvents.findByRequestIds(eq(Collections.singleton("req_exact_match1")), eq(50)))
+                .thenReturn(Collections.singletonList(exactEvent));
+
+        // 3. Detail endpoint merges window + exact requestId + historical snapshot without duplicates
+        mvc.perform(get(ADMIN + "/" + issueId).header("Authorization", "Bearer admin-session"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.serverEvents.length()").value(3))
+                .andExpect(jsonPath("$.data.serverEvents[0].requestId").value("req_window_00001"))
+                .andExpect(jsonPath("$.data.serverEvents[1].requestId").value("req_exact_match1"))
+                .andExpect(jsonPath("$.data.serverEvents[1].matchedByRequestId").value(true))
+                .andExpect(jsonPath("$.data.serverEvents[2].requestId").value("req_snap_old0001"));
+
+        // 4. Download endpoint appends server/skillhub-context.json & server/skillhub-events.jsonl, keeps disk file intact
+        org.springframework.test.web.servlet.MvcResult dlResult = mvc.perform(
+                        get(ADMIN + "/" + issueId + "/logs").header("Authorization", "Bearer admin-session"))
+                .andExpect(request().asyncNotStarted())
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(content().contentType("application/zip"))
+                .andReturn();
+        byte[] enrichedBytes = dlResult.getResponse().getContentAsByteArray();
+        assertEquals(String.valueOf(enrichedBytes.length), dlResult.getResponse().getHeader("Content-Length"));
+        assertArrayEquals(rawZip, Files.readAllBytes(storage.resolveSafePath(logAtt.getStoragePath())));
+
+        Map<String, String> entries = readZipEntriesUtf8(enrichedBytes);
+        assertTrue(entries.containsKey("manifest.json"));
+        assertTrue(entries.containsKey(FeedbackAdminController.SERVER_CONTEXT_ENTRY));
+        assertTrue(entries.containsKey(FeedbackAdminController.SERVER_EVENTS_ENTRY));
+
+        JsonNode ctxNode = json.readTree(entries.get(FeedbackAdminController.SERVER_CONTEXT_ENTRY));
+        assertEquals(issueId, ctxNode.path("feedbackId").asText());
+        assertEquals(30, ctxNode.path("windowMinutes").asInt());
+        assertEquals(3, ctxNode.path("eventCount").asInt());
+        assertFalse(ctxNode.path("serverContext").has("recentEvents"));
+        assertFalse(entries.get(FeedbackAdminController.SERVER_CONTEXT_ENTRY).contains("stale-client-injected"));
+
+        String[] lines = entries.get(FeedbackAdminController.SERVER_EVENTS_ENTRY).trim().split("\n");
+        assertEquals(3, lines.length);
+        JsonNode firstLine = json.readTree(lines[0]);
+        assertEquals("req_window_00001", firstLine.path("requestId").asText());
+        assertEquals("ERROR", firstLine.path("level").asText());
+        assertEquals("upstream_error", firstLine.path("category").asText());
+        assertEquals("GET", firstLine.path("method").asText());
+        assertEquals("/tpcoworkapi/client-config", firstLine.path("path").asText());
+        assertEquals(502, firstLine.path("status").asInt());
+        assertEquals(4012, firstLine.path("durationMs").asInt());
+        assertEquals("newapi_models_502", firstLine.path("errorCode").asText());
+        assertTrue(firstLine.path("ts").asText().contains("+08:00"));
+        assertTrue(firstLine.path("summary").asText().contains("502"));
     }
 
     @Test
@@ -324,5 +444,57 @@ class FeedbackContractTest {
             zos.closeEntry();
         }
         return out.toByteArray();
+    }
+
+    private static byte[] buildZipWithClientRequestIdAndCollision(String clientRequestId) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (ZipOutputStream zos = new ZipOutputStream(out)) {
+            zos.putNextEntry(new ZipEntry("manifest.json"));
+            zos.write(("{\"schemaVersion\":2,\"hasSession\":false,\"counts\":{\"error\":1,\"warn\":0},"
+                    + "\"topErrors\":[{\"ts\":\"2026-12-04T17:30:12+08:00\",\"level\":\"error\",\"event\":\"hub.config\",\"msg\":\"502\",\"count\":1,\"requestId\":\"" + clientRequestId + "\"}]}")
+                    .getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+            zos.putNextEntry(new ZipEntry(FeedbackAdminController.SERVER_CONTEXT_ENTRY));
+            zos.write("{\"spoof\":\"stale-client-injected\"}".getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+        }
+        return out.toByteArray();
+    }
+
+    private static ServerDiagnosticEventService.DiagnosticEvent sampleEvent(
+            Long id, long createdAt, String requestId, String level, String category,
+            String method, String path, int status, int durationMs, String errorCode, String summary) {
+        ServerDiagnosticEventService.DiagnosticEvent ev = new ServerDiagnosticEventService.DiagnosticEvent();
+        ev.setId(id);
+        ev.setCreatedAt(createdAt);
+        ev.setTs(ServerDiagnosticEventService.formatTimestamp(createdAt));
+        ev.setRequestId(requestId);
+        ev.setLevel(level);
+        ev.setCategory(category);
+        ev.setMethod(method);
+        ev.setPath(path);
+        ev.setStatus(Integer.valueOf(status));
+        ev.setDurationMs(Integer.valueOf(durationMs));
+        ev.setErrorCode(errorCode);
+        ev.setSummary(summary);
+        return ev;
+    }
+
+    private static Map<String, String> readZipEntriesUtf8(byte[] zipBytes) throws Exception {
+        Map<String, String> map = new LinkedHashMap<>();
+        try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(zipBytes), StandardCharsets.UTF_8)) {
+            ZipEntry entry;
+            byte[] buf = new byte[4096];
+            while ((entry = zis.getNextEntry()) != null) {
+                if (!entry.isDirectory()) {
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                    int n;
+                    while ((n = zis.read(buf)) != -1) baos.write(buf, 0, n);
+                    map.put(entry.getName(), new String(baos.toByteArray(), StandardCharsets.UTF_8));
+                }
+                zis.closeEntry();
+            }
+        }
+        return map;
     }
 }

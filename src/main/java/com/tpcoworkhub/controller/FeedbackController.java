@@ -20,6 +20,7 @@ import com.tpcoworkhub.service.FallbackModelService;
 import com.tpcoworkhub.service.FeedbackAttachmentService;
 import com.tpcoworkhub.service.FeedbackManifestSummaryService;
 import com.tpcoworkhub.service.FeedbackStorageService;
+import com.tpcoworkhub.service.ServerDiagnosticEventService;
 import com.tpcoworkhub.service.UsersService;
 import lombok.Data;
 import lombok.Value;
@@ -70,6 +71,7 @@ public class FeedbackController {
     @Autowired(required = false) private FallbackModelService fallbackModelService;
     @Autowired(required = false) private FeedbackStorageService storageService;
     @Autowired(required = false) private FeedbackManifestSummaryService manifestSummaryService;
+    @Autowired(required = false) private ServerDiagnosticEventService diagnosticEventService;
     @Autowired private ObjectMapper objectMapper;
 
     @ModelAttribute
@@ -503,9 +505,10 @@ public class FeedbackController {
     }
 
     private String captureServerContextJson(String userId, String deviceId) {
-        if (sessionMapper == null && fallbackModelService == null) return null;
+        if (sessionMapper == null && fallbackModelService == null && diagnosticEventService == null) return null;
+        long now = System.currentTimeMillis();
         Map<String, Object> ctx = new LinkedHashMap<>();
-        ctx.put("capturedAt", System.currentTimeMillis());
+        ctx.put("capturedAt", now);
         if (sessionMapper != null) {
             try {
                 CoworkClientSession s = deviceId != null ? sessionMapper.selectOne(Wrappers.<CoworkClientSession>lambdaQuery()
@@ -535,7 +538,28 @@ public class FeedbackController {
                 }
             } catch (RuntimeException e) { log.debug("Fallback snapshot failed: {}", e.getMessage()); }
         }
-        try { return objectMapper.writeValueAsString(ctx); } catch (JsonProcessingException e) { return null; }
+        List<ServerDiagnosticEventService.DiagnosticEvent> snapshotEvents = null;
+        if (diagnosticEventService != null) {
+            try {
+                List<ServerDiagnosticEventService.DiagnosticEvent> recent = diagnosticEventService.findRecentForFeedback(
+                        userId, deviceId, now - ServerDiagnosticEventService.FEEDBACK_WINDOW_BEFORE_MS, now,
+                        ServerDiagnosticEventService.MAX_SNAPSHOT_EVENTS);
+                if (recent != null && !recent.isEmpty()) {
+                    snapshotEvents = new ArrayList<>(recent);
+                    ctx.put("recentEvents", snapshotEvents);
+                }
+            } catch (RuntimeException e) { log.debug("Diagnostic events snapshot failed: {}", e.getMessage()); }
+        }
+        try {
+            String serialized = objectMapper.writeValueAsString(ctx);
+            while (snapshotEvents != null && !snapshotEvents.isEmpty()
+                    && serialized.getBytes(StandardCharsets.UTF_8).length > 48_000) {
+                snapshotEvents.remove(snapshotEvents.size() - 1);
+                if (snapshotEvents.isEmpty()) ctx.remove("recentEvents");
+                serialized = objectMapper.writeValueAsString(ctx);
+            }
+            return serialized;
+        } catch (JsonProcessingException e) { return null; }
     }
 
     private FeedbackAttachment buildAttachment(String id, String feedbackId, String kind, String filename,

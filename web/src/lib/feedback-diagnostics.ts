@@ -10,7 +10,22 @@ export interface FeedbackSummary {
 
 export interface TopError {
   ts: string | null; level: string; process: string | null; module: string | null
-  event: string | null; msg: string | null; count: number
+  event: string | null; msg: string | null; count: number; requestId?: string | null
+}
+
+export interface ServerDiagnosticEvent {
+  createdAt?: number
+  ts: string | null
+  requestId: string | null
+  level: string
+  category: string | null
+  method: string | null
+  path: string | null
+  status: number | null
+  durationMs: number | null
+  errorCode: string | null
+  summary: string | null
+  matchedByRequestId?: boolean | null
 }
 
 export interface ErrorSummary {
@@ -27,6 +42,7 @@ export interface FeedbackDetail {
   omittedTimeRange?: { from?: string | null; to?: string | null } | null
   images: string[]; environmentSummary?: Record<string, unknown> | null
   errorSummary?: ErrorSummary | null; manifestMeta?: Record<string, unknown> | null
+  serverEvents?: ServerDiagnosticEvent[] | null
 }
 
 export interface EnvironmentDigest {
@@ -39,6 +55,32 @@ export interface EnvironmentDigest {
 export function shortFeedbackId(id: string | null | undefined): string {
   const cleaned = (id ?? '').trim()
   return !cleaned ? '—' : cleaned.length <= 8 ? cleaned : cleaned.slice(0, 8)
+}
+
+export function shortRequestId(requestId: string | null | undefined): string {
+  const cleaned = (requestId ?? '').trim()
+  return !cleaned ? '—' : cleaned.length <= 16 ? cleaned : `${cleaned.slice(0, 12)}…`
+}
+
+export function formatDurationMs(durationMs: number | null | undefined): string {
+  if (durationMs == null || !Number.isFinite(durationMs) || durationMs < 0) return '—'
+  if (durationMs >= 1000) return `${(durationMs / 1000).toFixed(2)} s`
+  return `${Math.round(durationMs)} ms`
+}
+
+export function serverEventBadgeClass(event: Pick<ServerDiagnosticEvent, 'level' | 'status'>): string {
+  if ((event.level ?? '').toUpperCase() === 'ERROR' || (event.status ?? 0) >= 500) return 'adm-badge-danger'
+  return 'adm-badge-warn'
+}
+
+export function serverEventCategoryLabel(category: string | null | undefined): string {
+  switch ((category ?? '').trim()) {
+    case 'upstream_error': return '上游异常'
+    case 'http_error': return '接口异常'
+    case 'slow_request': return '慢请求'
+    case 'client_config': return '配置异常'
+    default: return '服务端事件'
+  }
 }
 
 export function formatByteSize(bytes: number | null | undefined): string {

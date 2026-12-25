@@ -2,6 +2,7 @@ package com.tpcoworkhub.auth;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tpcoworkhub.common.Result;
+import com.tpcoworkhub.config.RequestTraceFilter;
 import com.tpcoworkhub.dto.WebSearchDto;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -29,6 +30,7 @@ public class AuthInterceptor implements HandlerInterceptor {
         AuthUser user = tokenService.verify(token);
         if (user != null) {
             request.setAttribute(AUTH_USER_ATTR, user);
+            RequestTraceFilter.bindAuthenticatedUser(request, user.getId());
             return true;
         }
         response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);

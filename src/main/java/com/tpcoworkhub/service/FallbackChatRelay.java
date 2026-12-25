@@ -4,6 +4,9 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tpcoworkhub.auth.TokenService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
@@ -28,6 +31,7 @@ import java.util.concurrent.Semaphore;
 
 @Service
 public class FallbackChatRelay {
+    private static final Logger log = LoggerFactory.getLogger(FallbackChatRelay.class);
     private static final int MAX_REQUEST_BYTES = 20 * 1024 * 1024;
     private static final int MAX_CATALOG_BYTES = 4 * 1024 * 1024;
     private static final int MAX_REDIRECTS = 3;
@@ -36,12 +40,23 @@ public class FallbackChatRelay {
     private final TokenService tokens;
     private final UsersService users;
     private final ObjectMapper json;
+    private final ServerDiagnosticEventService diagnosticEvents;
 
     public FallbackChatRelay(FallbackModelService fallback, TokenService tokens, UsersService users, ObjectMapper json) {
+        this(fallback, tokens, users, json, null);
+    }
+
+    @Autowired
+    public FallbackChatRelay(FallbackModelService fallback,
+                             TokenService tokens,
+                             UsersService users,
+                             ObjectMapper json,
+                             @Autowired(required = false) ServerDiagnosticEventService diagnosticEvents) {
         this.fallback = fallback;
         this.tokens = tokens;
         this.users = users;
         this.json = json;
+        this.diagnosticEvents = diagnosticEvents;
     }
 
     public void respond(HttpServletRequest request, HttpServletResponse response) throws IOException {
@@ -61,9 +76,11 @@ public class FallbackChatRelay {
     }
 
     public List<String> listModels(FallbackModelService.DiscoveryInput input) {
+        long startMs = System.currentTimeMillis();
         String base = FallbackModelService.normalizedBase(input.baseURL);
         String key = fallback.discoveryKey(input, base);
         URI initial = URI.create(base + "/models");
+        String hostLabel = safeHost(initial);
         URI target = initial;
         HttpURLConnection upstream = null;
         try {
@@ -83,25 +100,73 @@ public class FallbackChatRelay {
                 target = next;
             }
             if (status == 401 || status == 403) {
+                recordCatalogError(ServerDiagnosticEventService.LEVEL_WARN, "fallback_models_auth_" + status,
+                        HttpStatus.UNPROCESSABLE_ENTITY.value(), startMs,
+                        "Fallback catalog auth rejected by " + hostLabel + " (upstream HTTP " + status + ")");
                 throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "Provider rejected the catalog credential");
             }
             if (status == 404 || status == 405 || status == 501) {
+                recordCatalogError(ServerDiagnosticEventService.LEVEL_WARN, "fallback_models_unsupported_" + status,
+                        HttpStatus.FAILED_DEPENDENCY.value(), startMs,
+                        "Fallback catalog endpoint unavailable at " + hostLabel + " (upstream HTTP " + status + ")");
                 throw new ResponseStatusException(HttpStatus.FAILED_DEPENDENCY, "Provider does not expose a model catalog");
             }
-            if (status < 200 || status >= 300) throw providerUnavailable();
+            if (status < 200 || status >= 300) {
+                recordCatalogError(ServerDiagnosticEventService.LEVEL_ERROR, "fallback_models_http_" + status,
+                        HttpStatus.BAD_GATEWAY.value(), startMs,
+                        "Fallback catalog request failed at " + hostLabel + " (upstream HTTP " + status + ")");
+                throw providerUnavailable();
+            }
             byte[] body;
             try (InputStream stream = upstream.getInputStream()) {
                 body = readBody(stream, MAX_CATALOG_BYTES, HttpStatus.BAD_GATEWAY);
             }
             JsonNode catalog = json.readTree(body);
-            return readListing(catalog);
+            try {
+                return readListing(catalog);
+            } catch (ResponseStatusException invalidPayload) {
+                recordCatalogError(ServerDiagnosticEventService.LEVEL_WARN, "fallback_models_invalid_payload",
+                        HttpStatus.BAD_GATEWAY.value(), startMs,
+                        "Fallback catalog returned invalid model list payload from " + hostLabel);
+                throw invalidPayload;
+            }
         } catch (SocketTimeoutException error) {
+            recordCatalogError(ServerDiagnosticEventService.LEVEL_ERROR, "fallback_models_timeout",
+                    HttpStatus.GATEWAY_TIMEOUT.value(), startMs,
+                    "Fallback catalog request timed out for " + hostLabel);
             throw new ResponseStatusException(HttpStatus.GATEWAY_TIMEOUT, "Provider model catalog timed out");
         } catch (IOException error) {
+            recordCatalogError(ServerDiagnosticEventService.LEVEL_ERROR, "fallback_models_" + error.getClass().getSimpleName(),
+                    HttpStatus.BAD_GATEWAY.value(), startMs,
+                    "Fallback catalog I/O error for " + hostLabel + " [" + error.getClass().getSimpleName() + "]");
             throw providerUnavailable();
         } finally {
             if (upstream != null) upstream.disconnect();
         }
+    }
+
+    private void recordCatalogError(String level, String errorCode, int httpStatus, long startMs, String summary) {
+        int elapsedMs = (int) Math.max(0L, Math.min(Integer.MAX_VALUE, System.currentTimeMillis() - startMs));
+        log.warn("Fallback model catalog error: errorCode={} httpStatus={} durationMs={} summary={}",
+                errorCode, Integer.valueOf(httpStatus), Integer.valueOf(elapsedMs), summary);
+        if (diagnosticEvents != null) {
+            diagnosticEvents.recordServiceEvent(
+                    level,
+                    ServerDiagnosticEventService.CATEGORY_UPSTREAM_ERROR,
+                    errorCode,
+                    Integer.valueOf(httpStatus),
+                    Integer.valueOf(elapsedMs),
+                    null,
+                    summary
+            );
+        }
+    }
+
+    private static String safeHost(URI uri) {
+        if (uri == null || uri.getHost() == null) {
+            return "unknown";
+        }
+        return uri.getPort() > 0 ? (uri.getHost() + ":" + uri.getPort()) : uri.getHost();
     }
 
     private static List<String> readListing(JsonNode catalog) {

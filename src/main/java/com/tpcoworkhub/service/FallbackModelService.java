@@ -7,6 +7,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tpcoworkhub.auth.TokenService;
 import com.tpcoworkhub.entity.Users;
 import lombok.Getter;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -28,19 +31,28 @@ import java.util.stream.Collectors;
 
 @Service
 public class FallbackModelService {
+    private static final Logger log = LoggerFactory.getLogger(FallbackModelService.class);
     public static final String DIRECT_NO_KEY_PLACEHOLDER = "no-key";
     private static final int IV_LENGTH = 12;
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
     private final TokenService tokens;
+    private final ServerDiagnosticEventService diagnosticEvents;
     private final SecureRandom random = new SecureRandom();
     private final SecretKeySpec encryptionKey;
 
+    public FallbackModelService(JdbcTemplate jdbc, ObjectMapper json, TokenService tokens, String secret) {
+        this(jdbc, json, tokens, secret, null);
+    }
+
+    @Autowired
     public FallbackModelService(JdbcTemplate jdbc, ObjectMapper json, TokenService tokens,
-                                @Value("${tpcoworkhub.auth.secret:change-me}") String secret) {
+                                @Value("${tpcoworkhub.auth.secret:change-me}") String secret,
+                                @Autowired(required = false) ServerDiagnosticEventService diagnosticEvents) {
         this.jdbc = jdbc;
         this.json = json;
         this.tokens = tokens;
+        this.diagnosticEvents = diagnosticEvents;
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256")
                     .digest(("skillhub/model-fallback/v1:" + secret).getBytes(StandardCharsets.UTF_8));
@@ -194,6 +206,19 @@ public class FallbackModelService {
             cipher.init(Cipher.DECRYPT_MODE, encryptionKey, new GCMParameterSpec(128, iv));
             return new String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8);
         } catch (RuntimeException | GeneralSecurityException error) {
+            String errorType = error.getClass().getSimpleName();
+            log.error("Failed to decrypt fallback provider credential: errorType={}", errorType);
+            if (diagnosticEvents != null) {
+                diagnosticEvents.recordServiceEvent(
+                        ServerDiagnosticEventService.LEVEL_ERROR,
+                        ServerDiagnosticEventService.CATEGORY_UPSTREAM_ERROR,
+                        "fallback_credential_decrypt_failed",
+                        Integer.valueOf(HttpStatus.SERVICE_UNAVAILABLE.value()),
+                        Integer.valueOf(0),
+                        null,
+                        "Fallback provider credential decryption failed [" + errorType + "]"
+                );
+            }
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Fallback provider credential is unavailable");
         }
     }
