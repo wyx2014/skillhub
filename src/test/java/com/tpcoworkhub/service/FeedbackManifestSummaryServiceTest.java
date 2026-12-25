@@ -103,6 +103,22 @@ class FeedbackManifestSummaryServiceTest {
         assertEquals(1, s.getErrorSummary().getCrashCount());
     }
 
+    @Test
+    void extractsValidatedRequestIdsFromTopErrorsAndIgnoresMalformedValues() throws Exception {
+        Path zipPath = tempDir.resolve("with-req-id.zip");
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(zipPath))) {
+            writeEntry(zos, "manifest.json", "{\"schemaVersion\":2,\"counts\":{\"error\":2,\"warn\":0},"
+                    + "\"topErrors\":["
+                    + "{\"ts\":\"2026-12-04T22:00:00+08:00\",\"level\":\"error\",\"event\":\"hub.502\",\"msg\":\"fail\",\"count\":2,\"requestId\":\"req_valid_123456\"},"
+                    + "{\"ts\":\"2026-12-04T22:01:00+08:00\",\"level\":\"error\",\"event\":\"bad.id\",\"msg\":\"fail\",\"count\":1,\"requestId\":\"bad\\nid\"}"
+                    + "]}");
+        }
+        FeedbackManifestSummaryService.DiagnosticsSummary s = service.parseSummary(zipPath, null);
+        assertEquals("req_valid_123456", s.getErrorSummary().getTopErrors().get(0).getRequestId());
+        assertNull(s.getErrorSummary().getTopErrors().get(1).getRequestId());
+        assertEquals(Collections.singleton("req_valid_123456"), FeedbackManifestSummaryService.extractClientRequestIds(s));
+    }
+
     private static void writeEntry(ZipOutputStream zos, String name, String content) throws Exception {
         zos.putNextEntry(new ZipEntry(name)); zos.write(content.getBytes(StandardCharsets.UTF_8)); zos.closeEntry();
     }

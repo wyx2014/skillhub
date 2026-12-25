@@ -47,6 +47,6 @@ public class WebConfig implements WebMvcConfigurer {
                 .allowedOriginPatterns("*")
                 .allowedMethods("GET", "POST", "PUT", "DELETE", "OPTIONS")
                 .allowedHeaders("*")
-                .exposedHeaders("Authorization", "Content-Disposition", "Content-Range", "Accept-Ranges", "Content-Length");
+                .exposedHeaders("Authorization", "Content-Disposition", "Content-Range", "Accept-Ranges", "Content-Length", "X-Request-Id");
     }
 }

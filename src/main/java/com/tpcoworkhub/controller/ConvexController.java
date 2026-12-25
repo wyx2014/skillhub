@@ -4,12 +4,16 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.tpcoworkhub.auth.AuthUser;
 import com.tpcoworkhub.auth.TokenService;
+import com.tpcoworkhub.config.RequestTraceFilter;
 import com.tpcoworkhub.entity.SkillVersion;
 import com.tpcoworkhub.entity.Skills;
 import com.tpcoworkhub.entity.Users;
+import com.tpcoworkhub.service.ServerDiagnosticEventService;
 import com.tpcoworkhub.service.SkillsService;
 import com.tpcoworkhub.service.UsersService;
 import lombok.Data;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -32,6 +36,7 @@ import java.util.zip.ZipOutputStream;
 @RestController
 @RequestMapping("/tpcoworkapi/convex")
 public class ConvexController {
+    private static final Logger log = LoggerFactory.getLogger(ConvexController.class);
 
     @Autowired
     private SkillsService skillsService;
@@ -41,6 +46,9 @@ public class ConvexController {
 
     @Autowired
     private TokenService tokenService;
+
+    @Autowired(required = false)
+    private ServerDiagnosticEventService diagnosticEvents;
 
     @Autowired
     private com.tpcoworkhub.mapper.SkillVersionFileMapper skillVersionFileMapper;
@@ -164,13 +172,43 @@ public class ConvexController {
     }
 
     @org.springframework.web.bind.annotation.ExceptionHandler(Exception.class)
-    public ResponseEntity<Map<String, Object>> handleException(Exception ex) {
+    public ResponseEntity<Map<String, Object>> handleException(Exception ex, HttpServletRequest request) {
         Map<String, Object> err = new HashMap<>();
         err.put("error", ex.getMessage() != null ? ex.getMessage() : "Internal server error");
         int status = ex instanceof SecurityException ? 403
                    : ex instanceof IllegalArgumentException ? 400
                    : ex instanceof org.springframework.dao.DataIntegrityViolationException ? 409 : 500;
         if (status == 409) err.put("error", "该版本已存在，请刷新后使用新的版本号");
+        String path = ServerDiagnosticEventService.sanitizePath(request == null ? "/tpcoworkapi/convex" : request.getRequestURI());
+        String errorType = ex.getClass().getSimpleName();
+        if (status >= 500) {
+            log.error("Unhandled exception in ConvexController: path={} errorType={}", path, errorType, ex);
+            if (diagnosticEvents != null) {
+                diagnosticEvents.recordServiceEvent(
+                        ServerDiagnosticEventService.LEVEL_ERROR,
+                        ServerDiagnosticEventService.CATEGORY_HTTP_ERROR,
+                        "convex_" + errorType,
+                        Integer.valueOf(status),
+                        null,
+                        null,
+                        "Convex internal error [" + errorType + "] at " + path
+                );
+            }
+        } else {
+            log.warn("Convex request rejected: status={} path={} errorType={}",
+                    Integer.valueOf(status), path, errorType);
+            if (diagnosticEvents != null) {
+                diagnosticEvents.recordServiceEvent(
+                        ServerDiagnosticEventService.LEVEL_WARN,
+                        ServerDiagnosticEventService.CATEGORY_HTTP_ERROR,
+                        "convex_http_" + status,
+                        Integer.valueOf(status),
+                        null,
+                        null,
+                        "Convex request rejected with HTTP " + status + " [" + errorType + "] at " + path
+                );
+            }
+        }
         return ResponseEntity.status(status).body(err);
     }
 
@@ -632,7 +670,11 @@ public class ConvexController {
     private AuthUser getOptionalUser(HttpServletRequest request) {
         String header = request.getHeader("Authorization");
         String token = header != null && header.startsWith("Bearer ") ? header.substring(7) : null;
-        return tokenService.verify(token);
+        AuthUser user = tokenService.verify(token);
+        if (user != null) {
+            RequestTraceFilter.bindAuthenticatedUser(request, user.getId());
+        }
+        return user;
     }
 
     private byte[] readAllBytes(InputStream inputStream) throws Exception {

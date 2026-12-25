@@ -4,9 +4,10 @@ import { test } from 'node:test'
 import { parse } from '@vue/compiler-sfc'
 import { ref } from 'vue'
 import {
-  extractEnvironmentDigest, formatByteSize, formatLogTimestamp, formatPlatformDisplay,
+  extractEnvironmentDigest, formatByteSize, formatDurationMs, formatLogTimestamp, formatPlatformDisplay,
   formatVersionDisplay, imageExtensionFromDataUrl, imageExtensionFromMime, isProtectedAttachmentUrl,
-  isSameFeedbackDetail, normalizeLogStatus, resolveFeedbackImages, shortFeedbackId,
+  isSameFeedbackDetail, normalizeLogStatus, resolveFeedbackImages, serverEventBadgeClass,
+  serverEventCategoryLabel, shortFeedbackId, shortRequestId,
 } from '../src/lib/feedback-diagnostics.ts'
 import { setLocale, t } from '../src/lib/i18n.ts'
 
@@ -181,4 +182,29 @@ test('FeedbackView avoids Vue ref Proxy identity comparison and downloads screen
   assert.match(script, /\bisSameFeedbackDetail\b/)
   assert.match(template, /image\.url/)
   assert.match(template, /image\.ext/)
+  assert.match(template, /服务端关联异常/)
+  assert.match(template, /下载包已自动附带服务端关联异常记录/)
+})
+
+test('formats correlated server diagnostic events and labels cleanly', () => {
+  assert.equal(shortRequestId('req_1234567890abcdef'), 'req_12345678…')
+  assert.equal(shortRequestId('req_short_12'), 'req_short_12')
+  assert.equal(shortRequestId(null), '—')
+  assert.equal(formatDurationMs(42), '42 ms')
+  assert.equal(formatDurationMs(4012), '4.01 s')
+  assert.equal(formatDurationMs(null), '—')
+  assert.equal(serverEventBadgeClass({ level: 'ERROR', status: 502 }), 'adm-badge-danger')
+  assert.equal(serverEventBadgeClass({ level: 'WARN', status: 503 }), 'adm-badge-danger')
+  assert.equal(serverEventBadgeClass({ level: 'WARN', status: 400 }), 'adm-badge-warn')
+  assert.equal(serverEventCategoryLabel('upstream_error'), '上游异常')
+  assert.equal(serverEventCategoryLabel('http_error'), '接口异常')
+  assert.equal(serverEventCategoryLabel('slow_request'), '慢请求')
+  assert.equal(serverEventCategoryLabel('client_config'), '配置异常')
+  assert.equal(serverEventCategoryLabel('other'), '服务端事件')
+
+  setLocale('en-US')
+  assert.equal(t('服务端关联异常'), 'Correlated Server Events')
+  assert.equal(t('下载包已自动附带服务端关联异常记录'), 'Archive includes correlated server diagnostic events')
+  assert.equal(t(serverEventCategoryLabel('upstream_error')), 'Upstream Error')
+  setLocale('zh-CN')
 })

@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tpcoworkhub.auth.AuthInterceptor;
 import com.tpcoworkhub.auth.AuthUser;
@@ -17,11 +18,14 @@ import com.tpcoworkhub.mapper.FeedbackMapper;
 import com.tpcoworkhub.service.ClientPresenceService;
 import com.tpcoworkhub.service.FeedbackManifestSummaryService;
 import com.tpcoworkhub.service.FeedbackStorageService;
+import com.tpcoworkhub.service.ServerDiagnosticEventService;
 import com.tpcoworkhub.service.UsersService;
 import lombok.Data;
 import lombok.Value;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.core.io.ByteArrayResource;
+import org.springframework.core.io.AbstractResource;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpHeaders;
@@ -32,21 +36,37 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
 import javax.servlet.http.HttpServletResponse;
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.ByteArrayInputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.stream.Collectors;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+import java.util.zip.ZipInputStream;
+import java.util.zip.ZipOutputStream;
 
 @RestController
 @RequestMapping("/tpcoworkapi/admin/feedback")
 public class FeedbackAdminController {
+    private static final Logger log = LoggerFactory.getLogger(FeedbackAdminController.class);
+    public static final String SERVER_CONTEXT_ENTRY = "server/skillhub-context.json";
+    public static final String SERVER_EVENTS_ENTRY = "server/skillhub-events.jsonl";
+    private static final int STREAM_BUFFER_SIZE = 8192;
+
     private final FeedbackMapper feedback;
     private final FeedbackAttachmentMapper attachments;
     private final UsersService users;
     private final FeedbackStorageService storage;
     private final FeedbackManifestSummaryService summaryService;
     private final ObjectMapper json;
+    private final ServerDiagnosticEventService diagnosticEvents;
 
     @Autowired
     public FeedbackAdminController(FeedbackMapper feedback,
@@ -54,17 +74,28 @@ public class FeedbackAdminController {
                                    UsersService users,
                                    @Autowired(required = false) FeedbackStorageService storage,
                                    @Autowired(required = false) FeedbackManifestSummaryService summaryService,
-                                   ObjectMapper json) {
+                                   ObjectMapper json,
+                                   @Autowired(required = false) ServerDiagnosticEventService diagnosticEvents) {
         this.feedback = feedback;
         this.attachments = attachments;
         this.users = users;
         this.storage = storage;
         this.summaryService = summaryService != null ? summaryService : new FeedbackManifestSummaryService(json);
         this.json = json;
+        this.diagnosticEvents = diagnosticEvents;
+    }
+
+    public FeedbackAdminController(FeedbackMapper feedback,
+                                   FeedbackAttachmentMapper attachments,
+                                   UsersService users,
+                                   FeedbackStorageService storage,
+                                   FeedbackManifestSummaryService summaryService,
+                                   ObjectMapper json) {
+        this(feedback, attachments, users, storage, summaryService, json, null);
     }
 
     public FeedbackAdminController(FeedbackMapper feedback, UsersService users, ObjectMapper json) {
-        this(feedback, null, users, null, new FeedbackManifestSummaryService(json), json);
+        this(feedback, null, users, null, new FeedbackManifestSummaryService(json), json, null);
     }
 
     @ModelAttribute
@@ -115,15 +146,7 @@ public class FeedbackAdminController {
     @GetMapping("/{id}")
     public Result<Detail> detail(@RequestAttribute(AuthInterceptor.AUTH_USER_ATTR) AuthUser principal, @PathVariable String id) {
         requireAdmin(principal);
-        Feedback row = feedback.selectOne(Wrappers.<Feedback>lambdaQuery()
-                .select(Feedback::getId, Feedback::getUsername, Feedback::getUserId, Feedback::getFeedbackType,
-                        Feedback::getStatus, Feedback::getContent, Feedback::getSolution, Feedback::getContact,
-                        Feedback::getImagesJson, Feedback::getIncludeLogs, Feedback::getAppVersion, Feedback::getPlatform,
-                        Feedback::getDeviceId, Feedback::getArch, Feedback::getOsVersion, Feedback::getClientIp,
-                        Feedback::getUserAgent, Feedback::getLogStatus, Feedback::getLogError, Feedback::getLogSizeBytes,
-                        Feedback::getHasSessionLog, Feedback::getErrorCount, Feedback::getWarnCount, Feedback::getImageCount,
-                        Feedback::getDiagnosticsSummaryJson, Feedback::getServerContextJson, Feedback::getCreatedAt)
-                .eq(Feedback::getId, id));
+        Feedback row = loadFeedbackWithoutLogLob(id);
         if (row == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
 
         List<FeedbackAttachment> diskAtts = loadAttachmentsLatestFirst(id);
@@ -153,6 +176,7 @@ public class FeedbackAdminController {
         }
 
         FeedbackManifestSummaryService.DiagnosticsSummary summary = resolveSummary(row, logAtt, legacyZip);
+        List<ServerDiagnosticEventService.DiagnosticEvent> serverEvents = resolveServerEvents(row, summary);
         boolean hasSession = Boolean.TRUE.equals(row.getHasSessionLog()) || summary.isHasSession();
         int errors = row.getErrorCount() != null && row.getErrorCount() > 0 ? row.getErrorCount() : summary.getErrorSummary().getErrorCount();
         int warns = row.getWarnCount() != null && row.getWarnCount() > 0 ? row.getWarnCount() : summary.getErrorSummary().getWarnCount();
@@ -164,7 +188,7 @@ public class FeedbackAdminController {
                 row.getPlatform(), row.getArch(), row.getOsVersion(), row.getDeviceId(), row.getClientIp(), row.getUserAgent(),
                 logStatus, row.getLogError(), logSize, hasLogs, hasSession, summary.getSessionId(), summary.isTruncated(),
                 summary.getOmittedLines(), summary.getOmittedTimeRange(), imageUrls, summary.getEnvironmentSummary(),
-                summary.getErrorSummary(), summary.getManifestMeta()));
+                summary.getErrorSummary(), summary.getManifestMeta(), serverEvents));
     }
 
     @GetMapping("/{id}/attachments/{attachmentId}")
@@ -190,28 +214,51 @@ public class FeedbackAdminController {
                 .body(new FileSystemResource(path.toFile()));
     }
 
-    /** Streams the raw diagnostic ZIP synchronously via Resource + Content-Length (no async timeout). */
+    /**
+     * Streams an enriched diagnostic ZIP synchronously via a temp file + Content-Length (no heap buffering
+     * and no async timeout), appending server/skillhub-context.json and server/skillhub-events.jsonl while
+     * leaving the stored original archive on disk untouched.
+     */
     @GetMapping("/{id}/logs")
     public ResponseEntity<Resource> downloadLogs(@RequestAttribute(AuthInterceptor.AUTH_USER_ATTR) AuthUser principal,
                                                  @PathVariable String id) {
         requireAdmin(principal);
-        Path diskPath = resolveLatestLogDiskPath(id);
-        Resource resource;
-        long contentLength;
-        if (diskPath != null) {
-            try { contentLength = Files.size(diskPath); } catch (IOException e) { throw new ResponseStatusException(HttpStatus.NOT_FOUND); }
-            resource = new FileSystemResource(diskPath.toFile());
-        } else {
-            byte[] legacy = loadLegacyArchiveBytes(id);
-            if (legacy == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-            contentLength = legacy.length;
-            resource = new ByteArrayResource(legacy);
+        FeedbackAttachment logAtt = resolveLatestLogAttachment(id);
+        Path diskPath = resolveAttachmentDiskPath(logAtt);
+        byte[] legacyZip = null;
+        if (diskPath == null) {
+            legacyZip = loadLegacyArchiveBytes(id);
+            if (legacyZip == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         }
-        return ResponseEntity.ok().contentType(MediaType.parseMediaType("application/zip")).contentLength(contentLength)
-                .header(HttpHeaders.CACHE_CONTROL, "no-store")
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"feedback-logs.zip\"")
-                .header("X-Content-Type-Options", "nosniff")
-                .body(resource);
+        Feedback row = loadFeedbackWithoutLogLob(id);
+        FeedbackManifestSummaryService.DiagnosticsSummary summary = row != null
+                ? resolveSummary(row, logAtt, legacyZip)
+                : summaryService.parseCachedSummary(null, null);
+        List<ServerDiagnosticEventService.DiagnosticEvent> serverEvents = row != null
+                ? resolveServerEvents(row, summary)
+                : Collections.<ServerDiagnosticEventService.DiagnosticEvent>emptyList();
+        String serverContextJson = row == null ? null : row.getServerContextJson();
+
+        Path enrichedTemp = null;
+        try {
+            enrichedTemp = buildEnrichedDownloadZip(id, diskPath, legacyZip, serverContextJson, serverEvents);
+            long contentLength = Files.size(enrichedTemp);
+            Resource resource = new DeleteOnCloseFileResource(enrichedTemp, "feedback-logs.zip");
+            return ResponseEntity.ok()
+                    .contentType(MediaType.parseMediaType("application/zip"))
+                    .contentLength(contentLength)
+                    .header(HttpHeaders.CACHE_CONTROL, "no-store")
+                    .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"feedback-logs.zip\"")
+                    .header("X-Content-Type-Options", "nosniff")
+                    .body(resource);
+        } catch (IOException e) {
+            deleteQuietly(enrichedTemp);
+            log.warn("Failed to assemble enriched feedback log zip for {}: {}", id, e.getMessage());
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "导出诊断日志包失败");
+        } catch (RuntimeException e) {
+            deleteQuietly(enrichedTemp);
+            throw e;
+        }
     }
 
     @PutMapping("/{id}/status")
@@ -227,6 +274,221 @@ public class FeedbackAdminController {
         return Result.success();
     }
 
+    private Feedback loadFeedbackWithoutLogLob(String id) {
+        return feedback.selectOne(Wrappers.<Feedback>lambdaQuery()
+                .select(Feedback::getId, Feedback::getUsername, Feedback::getUserId, Feedback::getFeedbackType,
+                        Feedback::getStatus, Feedback::getContent, Feedback::getSolution, Feedback::getContact,
+                        Feedback::getImagesJson, Feedback::getIncludeLogs, Feedback::getAppVersion, Feedback::getPlatform,
+                        Feedback::getDeviceId, Feedback::getArch, Feedback::getOsVersion, Feedback::getClientIp,
+                        Feedback::getUserAgent, Feedback::getLogStatus, Feedback::getLogError, Feedback::getLogSizeBytes,
+                        Feedback::getHasSessionLog, Feedback::getErrorCount, Feedback::getWarnCount, Feedback::getImageCount,
+                        Feedback::getDiagnosticsSummaryJson, Feedback::getServerContextJson, Feedback::getCreatedAt)
+                .eq(Feedback::getId, id));
+    }
+
+    private List<ServerDiagnosticEventService.DiagnosticEvent> resolveServerEvents(
+            Feedback row, FeedbackManifestSummaryService.DiagnosticsSummary summary) {
+        Set<String> clientRequestIds = FeedbackManifestSummaryService.extractClientRequestIds(summary);
+        List<ServerDiagnosticEventService.DiagnosticEvent> snapshotEvents = parseSnapshotEvents(row.getServerContextJson());
+        List<ServerDiagnosticEventService.DiagnosticEvent> windowEvents = Collections.emptyList();
+        List<ServerDiagnosticEventService.DiagnosticEvent> matchedById = Collections.emptyList();
+        if (diagnosticEvents != null) {
+            long anchor = row.getCreatedAt() != null ? row.getCreatedAt().longValue() : System.currentTimeMillis();
+            long fromMs = anchor - ServerDiagnosticEventService.FEEDBACK_WINDOW_BEFORE_MS;
+            long toMs = anchor + ServerDiagnosticEventService.FEEDBACK_WINDOW_AFTER_MS;
+            windowEvents = diagnosticEvents.findRecentForFeedback(
+                    row.getUserId(), row.getDeviceId(), fromMs, toMs, ServerDiagnosticEventService.MAX_DETAIL_EVENTS);
+            if (!clientRequestIds.isEmpty()) {
+                matchedById = diagnosticEvents.findByRequestIds(
+                        clientRequestIds, ServerDiagnosticEventService.MAX_DETAIL_EVENTS);
+            }
+        }
+        return ServerDiagnosticEventService.mergeEvents(
+                windowEvents, matchedById, snapshotEvents, clientRequestIds, ServerDiagnosticEventService.MAX_DETAIL_EVENTS);
+    }
+
+    private List<ServerDiagnosticEventService.DiagnosticEvent> parseSnapshotEvents(String serverContextJson) {
+        if (serverContextJson == null || serverContextJson.trim().isEmpty()) {
+            return Collections.emptyList();
+        }
+        try {
+            JsonNode root = json.readTree(serverContextJson);
+            JsonNode recentNode = root == null ? null : root.get("recentEvents");
+            if (recentNode == null || !recentNode.isArray()) {
+                return Collections.emptyList();
+            }
+            List<ServerDiagnosticEventService.DiagnosticEvent> events = json.convertValue(
+                    recentNode, new TypeReference<List<ServerDiagnosticEventService.DiagnosticEvent>>() {});
+            return events == null ? Collections.<ServerDiagnosticEventService.DiagnosticEvent>emptyList() : events;
+        } catch (RuntimeException | IOException ignored) {
+            return Collections.emptyList();
+        }
+    }
+
+    private Map<String, Object> buildRedactedServerContextForExport(String serverContextJson) {
+        if (serverContextJson == null || serverContextJson.trim().isEmpty()) {
+            return Collections.emptyMap();
+        }
+        try {
+            JsonNode root = json.readTree(serverContextJson);
+            if (root == null || !root.isObject()) {
+                return Collections.emptyMap();
+            }
+            Map<String, Object> converted = json.convertValue(root, new TypeReference<LinkedHashMap<String, Object>>() {});
+            if (converted == null) {
+                return Collections.emptyMap();
+            }
+            // Events are exported separately in server/skillhub-events.jsonl to avoid duplication.
+            converted.remove("recentEvents");
+            return converted;
+        } catch (RuntimeException | IOException ignored) {
+            return Collections.emptyMap();
+        }
+    }
+
+    private Path buildEnrichedDownloadZip(String feedbackId,
+                                          Path diskSource,
+                                          byte[] legacySource,
+                                          String serverContextJson,
+                                          List<ServerDiagnosticEventService.DiagnosticEvent> serverEvents) throws IOException {
+        Path tempZip = Files.createTempFile("feedback-download-", ".zip");
+        Set<String> seenEntries = new HashSet<>();
+        byte[] buffer = new byte[STREAM_BUFFER_SIZE];
+        try (ZipOutputStream zos = new ZipOutputStream(
+                new BufferedOutputStream(Files.newOutputStream(tempZip), STREAM_BUFFER_SIZE), StandardCharsets.UTF_8)) {
+            if (diskSource != null) {
+                try (ZipFile sourceZip = new ZipFile(diskSource.toFile(), StandardCharsets.UTF_8)) {
+                    if (sourceZip.getComment() != null) {
+                        zos.setComment(sourceZip.getComment());
+                    }
+                    Enumeration<? extends ZipEntry> entries = sourceZip.entries();
+                    while (entries.hasMoreElements()) {
+                        ZipEntry entry = entries.nextElement();
+                        String name = entry.getName();
+                        if (shouldSkipSourceEntry(name, seenEntries)) continue;
+                        seenEntries.add(name);
+                        ZipEntry outEntry = new ZipEntry(name);
+                        if (entry.getTime() > 0L) outEntry.setTime(entry.getTime());
+                        zos.putNextEntry(outEntry);
+                        if (!entry.isDirectory()) {
+                            try (InputStream in = new BufferedInputStream(sourceZip.getInputStream(entry), STREAM_BUFFER_SIZE)) {
+                                copyStream(in, zos, buffer);
+                            }
+                        }
+                        zos.closeEntry();
+                    }
+                }
+            } else if (legacySource != null) {
+                try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(legacySource), StandardCharsets.UTF_8)) {
+                    ZipEntry entry;
+                    while ((entry = zis.getNextEntry()) != null) {
+                        String name = entry.getName();
+                        if (shouldSkipSourceEntry(name, seenEntries)) {
+                            zis.closeEntry();
+                            continue;
+                        }
+                        seenEntries.add(name);
+                        ZipEntry outEntry = new ZipEntry(name);
+                        if (entry.getTime() > 0L) outEntry.setTime(entry.getTime());
+                        zos.putNextEntry(outEntry);
+                        if (!entry.isDirectory()) {
+                            copyStream(zis, zos, buffer);
+                        }
+                        zos.closeEntry();
+                        zis.closeEntry();
+                    }
+                }
+            }
+
+            Map<String, Object> contextDoc = new LinkedHashMap<>();
+            contextDoc.put("feedbackId", feedbackId);
+            contextDoc.put("generatedAt", ServerDiagnosticEventService.formatTimestamp(System.currentTimeMillis()));
+            contextDoc.put("windowMinutes", Integer.valueOf(30));
+            contextDoc.put("eventCount", Integer.valueOf(serverEvents.size()));
+            contextDoc.put("serverContext", buildRedactedServerContextForExport(serverContextJson));
+
+            zos.putNextEntry(new ZipEntry(SERVER_CONTEXT_ENTRY));
+            zos.write(json.writerWithDefaultPrettyPrinter().writeValueAsBytes(contextDoc));
+            zos.closeEntry();
+
+            if (!serverEvents.isEmpty()) {
+                zos.putNextEntry(new ZipEntry(SERVER_EVENTS_ENTRY));
+                for (ServerDiagnosticEventService.DiagnosticEvent event : serverEvents) {
+                    byte[] line = json.writeValueAsBytes(event.toJsonlEntry());
+                    zos.write(line);
+                    zos.write('\n');
+                }
+                zos.closeEntry();
+            }
+            return tempZip;
+        } catch (IOException | RuntimeException e) {
+            deleteQuietly(tempZip);
+            throw e;
+        }
+    }
+
+    private static boolean shouldSkipSourceEntry(String name, Set<String> seenEntries) {
+        if (name == null || name.isEmpty()) return true;
+        if (SERVER_CONTEXT_ENTRY.equals(name) || SERVER_EVENTS_ENTRY.equals(name)) return true;
+        return seenEntries.contains(name);
+    }
+
+    private static void copyStream(InputStream in, ZipOutputStream out, byte[] buffer) throws IOException {
+        int read;
+        while ((read = in.read(buffer)) != -1) {
+            out.write(buffer, 0, read);
+        }
+    }
+
+    private static void deleteQuietly(Path path) {
+        if (path == null) return;
+        try { Files.deleteIfExists(path); } catch (IOException ignored) { /* best-effort cleanup */ }
+    }
+
+    private static final class DeleteOnCloseFileResource extends AbstractResource {
+        private final Path file;
+        private final String filename;
+
+        private DeleteOnCloseFileResource(Path file, String filename) {
+            this.file = file;
+            this.filename = filename;
+        }
+
+        @Override
+        public String getDescription() {
+            return "Temporary feedback archive [" + filename + "]";
+        }
+
+        @Override
+        public String getFilename() {
+            return filename;
+        }
+
+        @Override
+        public boolean exists() {
+            return Files.isRegularFile(file);
+        }
+
+        @Override
+        public long contentLength() throws IOException {
+            return Files.size(file);
+        }
+
+        @Override
+        public InputStream getInputStream() throws IOException {
+            return new FilterInputStream(Files.newInputStream(file)) {
+                @Override
+                public void close() throws IOException {
+                    try {
+                        super.close();
+                    } finally {
+                        deleteQuietly(file);
+                    }
+                }
+            };
+        }
+    }
+
     private void requireAdmin(AuthUser principal) {
         Users current = users.getById(principal.getId());
         if (current == null || !"admin".equalsIgnoreCase(current.getRole())) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
@@ -240,15 +502,19 @@ public class FeedbackAdminController {
         return rows == null ? Collections.emptyList() : rows;
     }
 
-    private Path resolveLatestLogDiskPath(String feedbackId) {
+    private FeedbackAttachment resolveLatestLogAttachment(String feedbackId) {
         if (attachments == null || storage == null) return null;
         List<FeedbackAttachment> rows = attachments.selectList(Wrappers.<FeedbackAttachment>lambdaQuery()
                 .eq(FeedbackAttachment::getFeedbackId, feedbackId)
                 .eq(FeedbackAttachment::getKind, FeedbackStorageService.KIND_LOG_ARCHIVE)
                 .orderByDesc(FeedbackAttachment::getCreatedAt, FeedbackAttachment::getId).last("LIMIT 1"));
-        if (rows == null || rows.isEmpty()) return null;
+        return rows == null || rows.isEmpty() ? null : rows.get(0);
+    }
+
+    private Path resolveAttachmentDiskPath(FeedbackAttachment att) {
+        if (att == null || storage == null) return null;
         try {
-            Path p = storage.resolveSafePath(rows.get(0).getStoragePath());
+            Path p = storage.resolveSafePath(att.getStoragePath());
             return Files.isRegularFile(p) ? p : null;
         } catch (FeedbackStorageService.AttachmentException ignored) {
             return null;
@@ -324,6 +590,7 @@ public class FeedbackAdminController {
         Map<String, Object> environmentSummary;
         FeedbackManifestSummaryService.ErrorSummary errorSummary;
         Map<String, Object> manifestMeta;
+        List<ServerDiagnosticEventService.DiagnosticEvent> serverEvents;
     }
 
     @Data public static class StatusUpdate { private String status; }

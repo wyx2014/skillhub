@@ -1045,6 +1045,17 @@ export const englishMessages = {
   '撤销清除': 'Undo clear',
   '保存后将清除已保存的密钥': 'The saved key will be cleared after saving.',
   '网页搜索配置已保存并即时生效。': 'Web search settings saved and applied immediately.',
+  // Server Diagnostic Events in Feedback Drawer
+  '下载包已自动附带服务端关联异常记录': 'Archive includes correlated server diagnostic events',
+  '服务端关联异常': 'Correlated Server Events',
+  '近 30 分钟内无服务端关联异常': 'No correlated server errors in the last 30 minutes',
+  '单号精确匹配': 'Request ID Match',
+  '上游异常': 'Upstream Error',
+  '接口异常': 'API Error',
+  '慢请求': 'Slow Request',
+  '配置异常': 'Config Anomaly',
+  '服务端事件': 'Server Event',
+  '复制请求单号': 'Copy Request ID',
 } as const
 
 export const englishSingularMessages: Readonly<Record<string, string>> = {

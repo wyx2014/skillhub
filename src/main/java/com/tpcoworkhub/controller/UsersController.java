@@ -7,6 +7,7 @@ import com.tpcoworkhub.auth.LoginPasswordEncryption;
 import com.tpcoworkhub.auth.LoginResponse;
 import com.tpcoworkhub.auth.TokenService;
 import com.tpcoworkhub.common.Result;
+import com.tpcoworkhub.config.RequestTraceFilter;
 import com.tpcoworkhub.entity.Users;
 import com.tpcoworkhub.service.UsersService;
 import lombok.Data;
@@ -23,6 +24,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import javax.servlet.http.HttpServletRequest;
 import java.util.Optional;
 
 @RestController
@@ -46,7 +48,8 @@ public class UsersController {
 
     @PostMapping("/login")
     public Result<LoginResponse> login(@RequestBody LoginRequest request,
-            @RequestHeader(value = "Authorization", required = false) String authorization) {
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            HttpServletRequest httpRequest) {
         String password = request.getPasswordHash();
         // Existing desktop clients without Basic authentication retain their original login contract.
         if (authorization != null && authorization.regionMatches(true, 0, "Basic ", 0, 6)) {
@@ -61,6 +64,7 @@ public class UsersController {
         }
         Users user = usersService.login(request.getUsername(), password);
         if (user != null) {
+            RequestTraceFilter.bindAuthenticatedUser(httpRequest, user.getId());
             return Result.success(tokenService.issueSession(user));
         }
         return Result.error(401, "用户名或密码错误");
@@ -72,12 +76,13 @@ public class UsersController {
     }
 
     @PostMapping("/refresh")
-    public Result<LoginResponse> refresh(@RequestBody RefreshRequest request) {
+    public Result<LoginResponse> refresh(@RequestBody RefreshRequest request, HttpServletRequest httpRequest) {
         AuthUser principal = tokenService.verifyRefresh(request.getRefreshToken());
         Users user = principal != null ? usersService.getById(principal.getId()) : null;
         if (user == null) {
             return Result.error(401, "刷新凭证无效或已过期");
         }
+        RequestTraceFilter.bindAuthenticatedUser(httpRequest, user.getId());
         return Result.success(tokenService.issueSession(user));
     }
 

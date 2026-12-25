@@ -297,6 +297,25 @@ VALUES
   (1, 0, 'bocha', 'https://api.bocha.cn/v1/web-search', NULL,
    'https://qianfan.baidubce.com/v2/ai_search/web_search', NULL, 0, NULL, NULL);
 
+CREATE TABLE IF NOT EXISTS `server_diagnostic_events` (
+  `id` BIGINT AUTO_INCREMENT PRIMARY KEY,
+  `created_at` BIGINT NOT NULL,
+  `request_id` VARCHAR(64) NOT NULL,
+  `level` VARCHAR(8) NOT NULL,
+  `category` VARCHAR(32) NOT NULL,
+  `http_method` VARCHAR(8),
+  `path` VARCHAR(160),
+  `http_status` INT,
+  `duration_ms` INT,
+  `user_id` VARCHAR(64),
+  `device_id` VARCHAR(128),
+  `error_code` VARCHAR(64),
+  `summary` VARCHAR(512),
+  KEY `idx_sde_user_created` (`user_id`, `created_at`),
+  KEY `idx_sde_request_id` (`request_id`),
+  KEY `idx_sde_created_at` (`created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- 初始化测试数据
 INSERT INTO `users` (`id`, `username`, `password_hash`, `role`, `created_at`, `updated_at`)
 VALUES ('1', 'admin', '123456', 'admin', UNIX_TIMESTAMP(NOW()) * 1000, UNIX_TIMESTAMP(NOW()) * 1000)

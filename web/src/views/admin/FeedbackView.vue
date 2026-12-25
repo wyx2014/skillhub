@@ -8,8 +8,9 @@ import { apiUrl } from '../../lib/api-url'
 import { logout, token } from '../../lib/auth'
 import { locale, t } from '../../lib/i18n'
 import {
-  extractEnvironmentDigest, formatByteSize, formatLogTimestamp, formatPlatformDisplay,
-  formatVersionDisplay, isSameFeedbackDetail, normalizeLogStatus, resolveFeedbackImages, shortFeedbackId,
+  extractEnvironmentDigest, formatByteSize, formatDurationMs, formatLogTimestamp, formatPlatformDisplay,
+  formatVersionDisplay, isSameFeedbackDetail, normalizeLogStatus, resolveFeedbackImages,
+  serverEventBadgeClass, serverEventCategoryLabel, shortFeedbackId, shortRequestId,
   type FeedbackDetail, type FeedbackStatus, type FeedbackSummary, type ResolvedFeedbackImage,
 } from '../../lib/feedback-diagnostics'
 import { useRouter } from 'vue-router'
@@ -43,6 +44,7 @@ const hasActiveFilters = computed(() => Boolean(appliedSearch.value || status.va
 const envDigest = computed(() => (detail.value ? extractEnvironmentDigest(detail.value) : null))
 const effectiveLogStatus = computed(() => (detail.value ? normalizeLogStatus(detail.value.logStatus, detail.value.hasLogs) : 'not_requested'))
 const isTruncated = computed(() => Boolean(detail.value && (detail.value.truncated || (detail.value.omittedLines ?? 0) > 0)))
+const serverEvents = computed(() => detail.value?.serverEvents ?? [])
 
 const statusBadgeClass = (value: FeedbackStatus) => value === 'in_progress' ? 'adm-badge-warn' : value === 'closed' ? 'adm-badge-success' : 'adm-badge-info'
 const date = (timestamp: number) => new Date(timestamp).toLocaleString(locale.value)
@@ -329,10 +331,13 @@ onBeforeUnmount(() => { listRequest?.abort(); detailRequest?.abort(); revokeImag
           <template v-if="detail">
             <div v-if="isIssueView" class="feedback-download-bar">
               <template v-if="detail.hasLogs">
-                <div class="feedback-download-meta">
-                  <strong>{{ t('诊断日志') }}</strong>
-                  <span class="adm-badge adm-badge-info">{{ formatByteSize(detail.logSizeBytes) }}</span>
-                  <span v-if="detail.hasSessionLog" class="adm-badge adm-badge-success">{{ t('含会话') }}</span>
+                <div class="feedback-download-copy">
+                  <div class="feedback-download-meta">
+                    <strong>{{ t('诊断日志') }}</strong>
+                    <span class="adm-badge adm-badge-info">{{ formatByteSize(detail.logSizeBytes) }}</span>
+                    <span v-if="detail.hasSessionLog" class="adm-badge adm-badge-success">{{ t('含会话') }}</span>
+                  </div>
+                  <p class="feedback-download-hint">{{ t('下载包已自动附带服务端关联异常记录') }}</p>
                 </div>
                 <button type="button" class="adm-btn adm-btn-primary" :disabled="downloading" @click="downloadLogs">
                   <Download :size="15" /><span>{{ t(downloading ? '正在下载…' : '下载完整诊断日志包（本地查看）') }}</span>
@@ -399,12 +404,47 @@ onBeforeUnmount(() => { listRequest?.abort(); detailRequest?.abort(); revokeImag
                     <span class="adm-badge adm-badge-danger">×{{ err.count }}</span>
                     <span v-if="err.process || err.module" class="adm-badge adm-mono">{{ [err.process, err.module].filter(Boolean).join('/') }}</span>
                     <strong v-if="err.event" class="adm-mono">{{ err.event }}</strong>
+                    <button v-if="err.requestId" type="button" class="feedback-id-chip adm-mono" :title="err.requestId" @click="copyText(err.requestId, `err-${idx}-${err.requestId}`)">
+                      <span>{{ shortRequestId(err.requestId) }}</span>
+                      <Check v-if="copiedId === `err-${idx}-${err.requestId}`" :size="12" /><Copy v-else :size="12" />
+                    </button>
                     <span class="feedback-time feedback-top-error-ts">{{ formatLogTimestamp(err.ts) }}</span>
                   </div>
                   <p v-if="err.msg" class="feedback-top-error-msg adm-mono">{{ err.msg }}</p>
                 </div>
               </div>
               <p v-else-if="detail.hasLogs" class="feedback-muted">{{ t('未检测到 ERROR 级别日志') }}</p>
+            </div>
+
+            <div v-if="isIssueView" class="feedback-section">
+              <div class="feedback-section-head">
+                <h3>{{ t('服务端关联异常') }}</h3>
+                <span v-if="serverEvents.length" class="adm-badge adm-badge-warn">{{ serverEvents.length }}</span>
+              </div>
+              <div v-if="serverEvents.length" class="feedback-server-events">
+                <div v-for="(ev, idx) in serverEvents" :key="`${ev.requestId || 'srv'}-${ev.ts || idx}-${idx}`" class="feedback-server-event-item">
+                  <div class="feedback-server-event-head">
+                    <span class="adm-badge" :class="serverEventBadgeClass(ev)">
+                      {{ ev.status ? `HTTP ${ev.status}` : (ev.level || 'WARN') }}
+                    </span>
+                    <span class="adm-badge">{{ t(serverEventCategoryLabel(ev.category)) }}</span>
+                    <span v-if="ev.matchedByRequestId" class="adm-badge adm-badge-info">{{ t('单号精确匹配') }}</span>
+                    <strong v-if="ev.errorCode" class="adm-mono feedback-server-code">{{ ev.errorCode }}</strong>
+                    <span class="feedback-time feedback-top-error-ts">
+                      <template v-if="ev.durationMs != null">{{ formatDurationMs(ev.durationMs) }} · </template>{{ formatLogTimestamp(ev.ts) }}
+                    </span>
+                  </div>
+                  <div v-if="ev.path || ev.requestId" class="feedback-server-event-meta">
+                    <span v-if="ev.path" class="adm-mono feedback-server-path">{{ [ev.method, ev.path].filter(Boolean).join(' ') }}</span>
+                    <button v-if="ev.requestId" type="button" class="feedback-id-chip adm-mono" :title="`${t('复制请求单号')}：${ev.requestId}`" @click="copyText(ev.requestId, `srv-${idx}-${ev.requestId}`)">
+                      <span>{{ shortRequestId(ev.requestId) }}</span>
+                      <Check v-if="copiedId === `srv-${idx}-${ev.requestId}`" :size="12" /><Copy v-else :size="12" />
+                    </button>
+                  </div>
+                  <p v-if="ev.summary" class="feedback-top-error-msg adm-mono">{{ ev.summary }}</p>
+                </div>
+              </div>
+              <p v-else class="feedback-muted">{{ t('近 30 分钟内无服务端关联异常') }}</p>
             </div>
 
             <div class="feedback-section">
@@ -473,7 +513,9 @@ onBeforeUnmount(() => { listRequest?.abort(); detailRequest?.abort(); revokeImag
 .feedback-drawer-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .feedback-drawer-sub { margin: 4px 0 0; font-size: 12.5px; color: var(--adm-ink-3); }
 .feedback-download-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; margin-bottom: 18px; border-radius: 10px; border: 1px solid var(--adm-primary-border); background: var(--adm-primary-soft); }
+.feedback-download-copy { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .feedback-download-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 13.5px; }
+.feedback-download-hint { margin: 0; font-size: 12px; color: var(--adm-ink-2); }
 .feedback-meta-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .feedback-meta-box { padding: 10px 12px; border-radius: 9px; background: var(--adm-canvas); border: 1px solid var(--adm-border-subtle); }
 .feedback-meta-box span { display: block; font-size: 11.5px; color: var(--adm-ink-3); margin-bottom: 2px; }
@@ -481,11 +523,16 @@ onBeforeUnmount(() => { listRequest?.abort(); detailRequest?.abort(); revokeImag
 .feedback-inline-badge { margin-left: 6px; }
 .feedback-section + .feedback-section { margin-top: 18px; }
 .feedback-section h3 { margin: 0 0 8px; font-size: 13px; font-weight: 650; color: var(--adm-ink-2); }
+.feedback-section-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.feedback-section-head h3 { margin: 0; }
 .feedback-truncation-notice { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; margin-bottom: 10px; border-radius: 9px; border: 1px solid var(--adm-warn-border); background: var(--adm-warn-bg); color: var(--adm-warn-fg); font-size: 12.5px; }
 .feedback-truncation-notice p { margin: 3px 0 0; font-size: 12px; }
-.feedback-top-errors { display: flex; flex-direction: column; gap: 8px; }
-.feedback-top-error-item { padding: 10px 12px; border-radius: 9px; border: 1px solid var(--adm-border-subtle); background: var(--adm-canvas); }
-.feedback-top-error-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12.5px; }
+.feedback-top-errors, .feedback-server-events { display: flex; flex-direction: column; gap: 8px; }
+.feedback-top-error-item, .feedback-server-event-item { padding: 10px 12px; border-radius: 9px; border: 1px solid var(--adm-border-subtle); background: var(--adm-canvas); }
+.feedback-top-error-head, .feedback-server-event-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12.5px; }
+.feedback-server-code { font-size: 12px; color: var(--adm-ink); overflow-wrap: anywhere; }
+.feedback-server-event-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; }
+.feedback-server-path { font-size: 12px; color: var(--adm-ink-2); overflow-wrap: anywhere; }
 .feedback-top-error-ts { margin-inline-start: auto; }
 .feedback-top-error-msg { margin: 6px 0 0; font-size: 12px; color: var(--adm-ink-2); white-space: pre-wrap; overflow-wrap: anywhere; }
 .feedback-description { margin: 0; padding: 12px 14px; border-radius: 9px; background: var(--adm-canvas); border: 1px solid var(--adm-border-subtle); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; font-size: 13.5px; }

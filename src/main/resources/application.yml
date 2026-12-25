@@ -40,6 +40,12 @@ tpcoworkhub:
     rollout-window-minutes: ${TPCOWORKHUB_RELEASE_ROLLOUT_WINDOW_MINUTES:10}
     rollout-batches: ${TPCOWORKHUB_RELEASE_ROLLOUT_BATCHES:5}
     heartbeat-cache-ttl-seconds: ${TPCOWORKHUB_RELEASE_HEARTBEAT_CACHE_TTL_SECONDS:30}
+  diagnostics:
+    retention-days: ${TPCOWORKHUB_DIAGNOSTIC_RETENTION_DAYS:14}
+
+logging:
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} %5p [%X{requestId:-}] [%X{userId:-}] %logger{36} : %m%n"
 
 spring:
   servlet:
