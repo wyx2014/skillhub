@@ -1099,6 +1099,7 @@ export const englishMessages = {
   '{count} 终端': '{count} devices',
   '区间累计活跃': 'Unique Active Users',
   '区间去重账号': 'Distinct accounts',
+  '超出明细保留期': 'Beyond detail retention',
   '人': 'users',
   '活跃与同时在线趋势': 'Active & Concurrent Trend',
   '图表口径说明': 'Chart methodology',

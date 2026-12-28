@@ -243,6 +243,14 @@ public class ClientPresenceService {
         if (!LEGACY_DEVICE_ID.equalsIgnoreCase(deviceId) && !hasActiveHeartbeat(principal.getId(), now)) {
             markLegacyOffline(principal.getId(), now);
         }
+        if (archiveService != null) {
+            try {
+                archiveService.flushPendingUserActivity(principal.getId());
+            } catch (Exception e) {
+                log.warn("Failed to flush daily archive activity on offline for user {}: {}",
+                        principal.getId(), e.getMessage());
+            }
+        }
     }
 
     public void touchFromClientConfig(Users user, HttpServletRequest request) {
@@ -316,12 +324,22 @@ public class ClientPresenceService {
                     return normalized == null ? "unknown" : normalized;
                 });
 
+        List<CoworkClientSession> todayOnlineSessions = effectiveOnline.stream()
+                .filter(s -> s.getLastSeenAt() != null && s.getLastSeenAt().longValue() >= todayStartMs)
+                .collect(Collectors.toList());
+        long todayOnlineUsers = todayOnlineSessions.stream()
+                .map(CoworkClientSession::getUserId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .count();
+        long todayOnlineDevices = todayOnlineSessions.size();
+
         long effectiveTodayActive = todayActiveUsers;
-        long todayPeakOnlineUsers = byUser.size();
+        long todayPeakOnlineUsers = todayOnlineUsers;
         Long todayPeakOnlineAt = todayPeakOnlineUsers > 0 ? Long.valueOf(now) : null;
         if (archiveService != null) {
             OnlineUsersArchiveService.TodayPeakSnapshot snap =
-                    archiveService.resolveTodaySnapshot(todayActiveUsers, byUser.size(), now);
+                    archiveService.resolveTodaySnapshot(todayActiveUsers, todayOnlineUsers, todayOnlineDevices, now);
             effectiveTodayActive = snap.getTodayActiveUsers();
             todayPeakOnlineUsers = snap.getTodayPeakOnlineUsers();
             todayPeakOnlineAt = snap.getTodayPeakOnlineAt();

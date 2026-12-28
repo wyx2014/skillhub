@@ -1,5 +1,6 @@
 package com.tpcoworkhub.controller;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tpcoworkhub.auth.AuthInterceptor;
 import com.tpcoworkhub.auth.AuthUser;
 import com.tpcoworkhub.common.Result;
@@ -16,6 +17,8 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
 import javax.servlet.http.HttpServletResponse;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 
 @RestController
 @RequestMapping("/tpcoworkapi/admin/online-users")
@@ -23,18 +26,27 @@ public class OnlineUsersAdminController {
     private final ClientPresenceService presence;
     private final UsersService users;
     private final OnlineUsersArchiveService archive;
+    private final ObjectMapper objectMapper;
 
     public OnlineUsersAdminController(ClientPresenceService presence, UsersService users) {
-        this(presence, users, null);
+        this(presence, users, null, new ObjectMapper());
+    }
+
+    public OnlineUsersAdminController(ClientPresenceService presence,
+                                      UsersService users,
+                                      OnlineUsersArchiveService archive) {
+        this(presence, users, archive, new ObjectMapper());
     }
 
     @Autowired
     public OnlineUsersAdminController(ClientPresenceService presence,
                                       UsersService users,
-                                      @Autowired(required = false) OnlineUsersArchiveService archive) {
+                                      @Autowired(required = false) OnlineUsersArchiveService archive,
+                                      @Autowired(required = false) ObjectMapper objectMapper) {
         this.presence = presence;
         this.users = users;
         this.archive = archive;
+        this.objectMapper = objectMapper == null ? new ObjectMapper() : objectMapper;
     }
 
     @ModelAttribute
@@ -96,7 +108,7 @@ public class OnlineUsersAdminController {
     }
 
     @GetMapping("/export")
-    public ResponseEntity<?> export(
+    public void export(
             @RequestAttribute(AuthInterceptor.AUTH_USER_ATTR) AuthUser principal,
             @RequestParam(defaultValue = "") String type,
             @RequestParam(required = false) String startDate,
@@ -104,25 +116,30 @@ public class OnlineUsersAdminController {
             @RequestParam(required = false) String date,
             @RequestParam(defaultValue = "") String search,
             @RequestParam(defaultValue = "") String department,
-            @RequestParam(defaultValue = "") String platform) {
+            @RequestParam(defaultValue = "") String platform,
+            HttpServletResponse response) throws IOException {
         requireAdmin(principal);
         requireArchiveService();
+
+        OnlineUsersArchiveService.ExportPlan plan;
         try {
-            OnlineUsersArchiveService.CsvExportResult csv = archive.exportCsv(
-                    type, startDate, endDate, date, search, department, platform);
-            return ResponseEntity.ok()
-                    .header(HttpHeaders.CACHE_CONTROL, "no-store")
-                    .header(HttpHeaders.CONTENT_TYPE, "text/csv; charset=UTF-8")
-                    .header(HttpHeaders.CONTENT_DISPOSITION,
-                            OnlineUsersArchiveService.buildContentDisposition(csv.getAsciiFilename(), csv.getUtf8Filename()))
-                    .header("X-Content-Type-Options", "nosniff")
-                    .body(csv.getContent());
+            plan = archive.planCsvExport(type, startDate, endDate, date, search, department, platform);
         } catch (IllegalArgumentException e) {
-            return ResponseEntity.badRequest()
-                    .header(HttpHeaders.CACHE_CONTROL, "no-store")
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .body(Result.error(400, e.getMessage()));
+            response.setStatus(HttpStatus.BAD_REQUEST.value());
+            response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+            response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+            response.setCharacterEncoding(StandardCharsets.UTF_8.name());
+            response.getOutputStream().write(objectMapper.writeValueAsBytes(Result.error(400, e.getMessage())));
+            return;
         }
+
+        response.setStatus(HttpStatus.OK.value());
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        response.setHeader(HttpHeaders.CONTENT_TYPE, "text/csv; charset=UTF-8");
+        response.setHeader(HttpHeaders.CONTENT_DISPOSITION,
+                OnlineUsersArchiveService.buildContentDisposition(plan.getAsciiFilename(), plan.getUtf8Filename()));
+        response.setHeader("X-Content-Type-Options", "nosniff");
+        archive.writeCsvExport(plan, response.getOutputStream());
     }
 
     private void requireAdmin(AuthUser principal) {

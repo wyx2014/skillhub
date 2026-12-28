@@ -40,6 +40,7 @@ import java.util.stream.Collectors;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
@@ -302,7 +303,7 @@ class OnlineUsersArchiveContractTest {
                 .andExpect(status().isOk());
         assertEquals(writesBefore + 1, activeUpsertCount.get());
 
-        // Cross midnight to 2026-12-29 -> writes new day and evicts old day's memory keys
+        // Cross midnight to 2026-12-29 -> flushes previous day's pending activity, writes new day, evicts old keys
         nowMs.set(ZonedDateTime.of(2026, 12, 29, 0, 5, 0, 0, ZONE).toInstant().toEpochMilli());
         mvc.perform(post("/tpcoworkapi/client/heartbeat")
                         .header("Authorization", "Bearer bob-token")
@@ -311,6 +312,142 @@ class OnlineUsersArchiveContractTest {
                 .andExpect(status().isOk());
         assertNotNull(dailyActiveStore.get("2026-12-29|u-bob"));
         assertEquals(1, archiveService.getThrottleCacheSize());
+    }
+
+    @Test
+    void preservesThrottledHeartbeatsOnOfflineAndRolloverAndKeepsBackfillDevicesInSync() throws Exception {
+        // 4 identical heartbeats at 23:56..23:59 -> throttled writes MUST be flushed on rollover/offline
+        long t2356 = ZonedDateTime.of(2026, 12, 27, 23, 56, 0, 0, ZONE).toInstant().toEpochMilli();
+        long t2359 = ZonedDateTime.of(2026, 12, 27, 23, 59, 0, 0, ZONE).toInstant().toEpochMilli();
+        for (int min = 0; min < 4; min++) {
+            nowMs.set(t2356 + min * 60_000L);
+            mvc.perform(post("/tpcoworkapi/client/heartbeat")
+                            .header("Authorization", "Bearer alice-token")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"deviceId\":\"dev-a\",\"appVersion\":\"0.2.2\",\"platform\":\"macos\",\"arch\":\"arm64\"}"))
+                    .andExpect(status().isOk());
+        }
+        // Roll over to 00:01 next day and reconcile -> buffered 23:57..23:59 observations are flushed first!
+        nowMs.set(ZonedDateTime.of(2026, 12, 28, 0, 1, 0, 0, ZONE).toInstant().toEpochMilli());
+        archiveService.reconcilePastDaysIfNeeded();
+        ActiveRow aliceYesterday = dailyActiveStore.get("2026-12-27|u-alice");
+        assertNotNull(aliceYesterday);
+        assertEquals(t2359, aliceYesterday.lastSeenAt, "Throttled heartbeats must flush before day rollover");
+        assertEquals(4, aliceYesterday.heartbeatCount, "All 4 heartbeats must be preserved");
+
+        // At 00:01:30, Alice's 23:59 heartbeat is still within 3-min live window, so live onlineUsers=1,
+        // but today's DAU and today's peak MUST stay 0!
+        nowMs.set(ZonedDateTime.of(2026, 12, 28, 0, 1, 30, 0, ZONE).toInstant().toEpochMilli());
+        mvc.perform(get("/tpcoworkapi/admin/online-users").header("Authorization", "Bearer admin-token"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.summary.onlineUsers").value(1))
+                .andExpect(jsonPath("$.data.summary.todayActiveUsers").value(0))
+                .andExpect(jsonPath("$.data.summary.todayPeakOnlineUsers").value(0));
+
+        // Bob sends 2 heartbeats within 1 min then explicitly goes offline -> pending heartbeat flushed immediately
+        long t0900 = ZonedDateTime.of(2026, 12, 28, 9, 0, 0, 0, ZONE).toInstant().toEpochMilli();
+        nowMs.set(t0900);
+        mvc.perform(post("/tpcoworkapi/client/heartbeat")
+                        .header("Authorization", "Bearer bob-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"deviceId\":\"dev-b1\",\"appVersion\":\"0.2.2\",\"platform\":\"windows\",\"arch\":\"x64\"}"))
+                .andExpect(status().isOk());
+        nowMs.set(t0900 + 60_000L);
+        mvc.perform(post("/tpcoworkapi/client/heartbeat")
+                        .header("Authorization", "Bearer bob-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"deviceId\":\"dev-b1\",\"appVersion\":\"0.2.2\",\"platform\":\"windows\",\"arch\":\"x64\"}"))
+                .andExpect(status().isOk());
+        nowMs.set(t0900 + 70_000L);
+        mvc.perform(post("/tpcoworkapi/client/offline")
+                        .header("Authorization", "Bearer bob-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"deviceId\":\"dev-b1\"}"))
+                .andExpect(status().isOk());
+        ActiveRow bobToday = dailyActiveStore.get("2026-12-28|u-bob");
+        assertEquals(t0900 + 60_000L, bobToday.lastSeenAt);
+        assertEquals(2, bobToday.heartbeatCount);
+
+        // Concurrent startup backfill adding dev-b2 + subsequent heartbeat from dev-b3 must keep ALL 3 devices!
+        putSession("u-bob", "bob", "dev-b2", "heartbeat", "offline", "0.2.2", "windows", "x64", t0900, t0900 + 30_000L);
+        archiveService.backfillTodayFromSessions();
+        nowMs.set(t0900 + 120_000L);
+        mvc.perform(post("/tpcoworkapi/client/heartbeat")
+                        .header("Authorization", "Bearer bob-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"deviceId\":\"dev-b3\",\"appVersion\":\"0.2.2\",\"platform\":\"windows\",\"arch\":\"x64\"}"))
+                .andExpect(status().isOk());
+        bobToday = dailyActiveStore.get("2026-12-28|u-bob");
+        assertEquals(3, bobToday.deviceCount);
+        assertTrue(bobToday.deviceIdsJson.contains("dev-b1")
+                && bobToday.deviceIdsJson.contains("dev-b2")
+                && bobToday.deviceIdsJson.contains("dev-b3"));
+    }
+
+    @Test
+    void enforcesReconcilePeakFloorPersistsIntradayPeakTracksIndependentPeakDevicesAndHandlesRetentionAndOffsetOverflow() throws Exception {
+        // 1. Reconciliation must never drop dau_users / active_devices below already sampled peaks
+        long yPeakAt = ZonedDateTime.of(2026, 12, 27, 15, 0, 0, 0, ZONE).toInstant().toEpochMilli();
+        seedDailyStats("2026-12-27", 1, 2, 1, yPeakAt, 2, yPeakAt, "{}", "{}", null);
+        nowMs.set(ZonedDateTime.of(2026, 12, 28, 0, 5, 0, 0, ZONE).toInstant().toEpochMilli());
+        archiveService.reconcilePastDaysIfNeeded();
+        StatsRow rec = dailyStatsStore.get("2026-12-27");
+        assertEquals(1, rec.dauUsers, "Reconciliation must not lower DAU below sampled peak_online_users");
+        assertEquals(2, rec.activeDevices, "Reconciliation must not lower active_devices below sampled peak_online_devices");
+
+        // 2. Intraday peak observed on live query is persisted so disconnecting before 60s sample never regresses peak
+        long t1000 = ZonedDateTime.of(2026, 12, 28, 10, 0, 0, 0, ZONE).toInstant().toEpochMilli();
+        nowMs.set(t1000);
+        mvc.perform(post("/tpcoworkapi/client/heartbeat")
+                        .header("Authorization", "Bearer alice-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"deviceId\":\"dev-a\",\"appVersion\":\"0.2.2\",\"platform\":\"macos\",\"arch\":\"arm64\"}"))
+                .andExpect(status().isOk());
+        mvc.perform(get("/tpcoworkapi/admin/online-users/history")
+                        .param("startDate", "2026-12-28").param("endDate", "2026-12-28")
+                        .header("Authorization", "Bearer admin-token"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.summary.peakOnlineUsers").value(1));
+        // User disconnects before next scheduled sample -> peak must remain 1, NOT drop to 0!
+        mvc.perform(post("/tpcoworkapi/client/offline")
+                        .header("Authorization", "Bearer alice-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"deviceId\":\"dev-a\"}"))
+                .andExpect(status().isOk());
+        mvc.perform(get("/tpcoworkapi/admin/online-users/history")
+                        .param("startDate", "2026-12-28").param("endDate", "2026-12-28")
+                        .header("Authorization", "Bearer admin-token"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.summary.peakOnlineUsers").value(1));
+
+        // 3. Peak online devices tracked independently across days (8u/15d vs 10u/10d -> peakUsers=10, peakDevices=15)
+        seedDailyStats("2026-12-25", 10, 16, 8, yPeakAt, 15, yPeakAt, "{}", "{}", yPeakAt);
+        seedDailyStats("2026-12-26", 12, 12, 10, yPeakAt, 10, yPeakAt, "{}", "{}", yPeakAt);
+        mvc.perform(get("/tpcoworkapi/admin/online-users/history")
+                        .param("startDate", "2026-12-25").param("endDate", "2026-12-26")
+                        .header("Authorization", "Bearer admin-token"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.summary.peakOnlineUsers").value(10))
+                .andExpect(jsonPath("$.data.summary.peakOnlineDevices").value(15))
+                .andExpect(jsonPath("$.data.summary.totalUniqueUsersComplete").value(true));
+
+        // 4. Range starting earlier than retention window reports totalUniqueUsers = null, totalUniqueUsersComplete = false
+        mvc.perform(get("/tpcoworkapi/admin/online-users/history")
+                        .param("startDate", "2025-11-01").param("endDate", "2025-11-10")
+                        .header("Authorization", "Bearer admin-token"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.summary.totalUniqueUsers").value(nullValue()))
+                .andExpect(jsonPath("$.data.summary.totalUniqueUsersComplete").value(false));
+
+        // 5. Huge page number never overflows int offset back to 0
+        mvc.perform(get("/tpcoworkapi/admin/online-users/daily-users")
+                        .param("date", "2026-12-28")
+                        .param("page", "1073741825")
+                        .param("pageSize", "20")
+                        .header("Authorization", "Bearer admin-token"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(1))
+                .andExpect(jsonPath("$.data.items", hasSize(0)));
     }
 
     @Test
@@ -1000,8 +1137,8 @@ class OnlineUsersArchiveContractTest {
             dailyStatsStore.put(statDate, created);
             return 1;
         }
-        cur.dauUsers = dauUsers;
-        cur.activeDevices = activeDevices;
+        cur.dauUsers = Math.max(dauUsers, cur.peakOnlineUsers);
+        cur.activeDevices = Math.max(activeDevices, cur.peakOnlineDevices);
         cur.platformDistJson = platJson;
         cur.versionDistJson = verJson;
         cur.reconciledAt = Long.valueOf(reconciledAt);
@@ -1035,12 +1172,24 @@ class OnlineUsersArchiveContractTest {
         if (!unknownPlatform && sql.contains("LOWER(d.`platform`) = ?")) {
             platform = (String) args[idx++];
         }
+        String cursorDate = null;
+        Long cursorLastSeen = null;
+        String cursorUserId = null;
+        if (sql.contains("AND (d.`stat_date` < ? OR (d.`stat_date` = ? AND d.`last_seen_at` < ?)")) {
+            cursorDate = (String) args[idx];
+            cursorLastSeen = (Long) args[idx + 2];
+            cursorUserId = (String) args[idx + 5];
+            idx += 6;
+        }
         final String fDate = exactDate;
         final String fStart = startDate;
         final String fEnd = endDate;
         final String fSearch = searchPattern;
         final String fDept = dept;
         final String fPlat = platform;
+        final String fCursorDate = cursorDate;
+        final Long fCursorLastSeen = cursorLastSeen;
+        final String fCursorUserId = cursorUserId;
 
         List<ActiveRow> list = dailyActiveStore.values().stream()
                 .filter(r -> fDate != null ? fDate.equals(r.statDate) : (r.statDate.compareTo(fStart) >= 0 && r.statDate.compareTo(fEnd) <= 0))
@@ -1060,6 +1209,14 @@ class OnlineUsersArchiveContractTest {
                     } else if (fPlat != null) {
                         if (r.platform == null || !fPlat.equalsIgnoreCase(r.platform)) return false;
                     }
+                    if (fCursorDate != null) {
+                        int dCmp = r.statDate.compareTo(fCursorDate);
+                        if (dCmp > 0) return false;
+                        if (dCmp == 0) {
+                            if (r.lastSeenAt > fCursorLastSeen.longValue()) return false;
+                            if (r.lastSeenAt == fCursorLastSeen.longValue() && r.userId.compareTo(fCursorUserId) <= 0) return false;
+                        }
+                    }
                     return true;
                 })
                 .sorted(Comparator.comparing((ActiveRow r) -> r.statDate, Comparator.reverseOrder())
@@ -1069,9 +1226,13 @@ class OnlineUsersArchiveContractTest {
 
         if (paged) {
             int limit = ((Number) args[idx]).intValue();
-            int offset = ((Number) args[idx + 1]).intValue();
-            if (offset >= list.size()) return Collections.emptyList();
-            return list.subList(offset, Math.min(list.size(), offset + limit));
+            long offset = ((Number) args[idx + 1]).longValue();
+            if (offset >= list.size() || offset < 0) return Collections.emptyList();
+            return list.subList((int) offset, Math.min(list.size(), (int) offset + limit));
+        }
+        if (sql.endsWith("LIMIT ?")) {
+            int limit = ((Number) args[idx]).intValue();
+            return list.subList(0, Math.min(list.size(), limit));
         }
         return list;
     }

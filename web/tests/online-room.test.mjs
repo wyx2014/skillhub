@@ -245,4 +245,31 @@ test('builds responsive dual-curve trend chart geometry without aspect distortio
 
   const narrow = buildTrendChartGeometry(days, 120, 248)
   assert.equal(narrow.width, 300)
+
+  // Dense 366-day range at 920px and 360px widths must have strictly non-overlapping midpoint hit zones.
+  const dense366 = Array.from({ length: 366 }, (_, idx) => ({
+    date: shiftDateString('2025-12-28', idx),
+    dauUsers: 100 + (idx % 50),
+    activeDevices: 120 + (idx % 50),
+    peakOnlineUsers: 60 + (idx % 30),
+    peakOnlineAt: 1798423200000,
+    peakOnlineDevices: 70 + (idx % 30),
+    peakDevicesAt: 1798423200000,
+    platformDist: {},
+    versionDist: {},
+    reconciled: true,
+  }))
+  for (const w of [920, 360]) {
+    const geom = buildTrendChartGeometry(dense366, w, 248)
+    assert.equal(geom.hitZones.length, 366)
+    for (let i = 0; i < geom.hitZones.length; i += 1) {
+      const zone = geom.hitZones[i]
+      const pt = geom.points[i]
+      assert.ok(pt.x >= zone.x - 0.1 && pt.x <= zone.x + zone.width + 0.1, `point ${i} must lie inside its own hit zone`)
+      if (i > 0) {
+        const prev = geom.hitZones[i - 1]
+        assert.ok(prev.x + prev.width <= zone.x + 0.05, `hit zones ${i - 1} and ${i} must not overlap at width ${w}`)
+      }
+    }
+  }
 })

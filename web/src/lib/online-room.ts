@@ -71,7 +71,8 @@ export interface HistorySummary {
   peakOnlineDate: string | null
   peakOnlineAt: number | null
   peakOnlineDevices: number
-  totalUniqueUsers: number
+  totalUniqueUsers: number | null
+  totalUniqueUsersComplete?: boolean
 }
 
 export interface OnlineHistoryResponse {
@@ -491,11 +492,20 @@ export function buildTrendChartGeometry(
     }
   }
 
-  const hitWidth = Math.max(8, stepX || innerWidth)
-  const hitZones: TrendChartHitZone[] = points.map(p => {
-    const x = Math.max(padLeft - 4, p.x - hitWidth / 2)
-    const right = Math.min(width - padRight + 4, p.x + hitWidth / 2)
-    return { index: p.index, x: Number(x.toFixed(1)), width: Number(Math.max(4, right - x).toFixed(1)) }
+  // Non-overlapping midpoint boundaries guarantee every pointer coordinate resolves to its nearest day.
+  const plotLeft = padLeft
+  const plotRight = width - padRight
+  const hitZones: TrendChartHitZone[] = points.map((p, idx) => {
+    if (count <= 1) {
+      return { index: p.index, x: plotLeft, width: Math.max(1, plotRight - plotLeft) }
+    }
+    const left = idx === 0 ? plotLeft : (ptX(idx - 1) + ptX(idx)) / 2
+    const right = idx === count - 1 ? plotRight : (ptX(idx) + ptX(idx + 1)) / 2
+    return {
+      index: p.index,
+      x: Number(left.toFixed(3)),
+      width: Number(Math.max(0, right - left).toFixed(3)),
+    }
   })
 
   return {

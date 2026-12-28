@@ -135,7 +135,7 @@ let exportNoticeTimer: ReturnType<typeof setTimeout> | undefined
 let chartObserver: ResizeObserver | undefined
 let knownUserIds = new Set<string>()
 let initialized = false
-let historyLoadedOnce = false
+let lastSeenBusinessDate = todayInShanghai()
 let drawerPressedOutside = false
 let historyDrawerPressedOutside = false
 
@@ -214,12 +214,19 @@ const tooltipStyle = computed(() => {
   }
 })
 
-const dailyRows = computed(() => dailyData.value?.items ?? [])
-const dailySummary = computed(() => dailyData.value?.summary ?? null)
-const dailyDepartments = computed(() => dailyData.value?.departments ?? [])
-const dailyRecent7dDates = computed(() => dailyData.value?.recent7dDates ?? [])
-const dailyTotal = computed(() => dailyData.value?.total ?? 0)
-const dailyTotalPages = computed(() => dailyData.value?.totalPages ?? 0)
+const activeDailyData = computed<DailyUsersResponse | null>(() =>
+  dailyData.value && dailyData.value.date === selectedDate.value ? dailyData.value : null
+)
+const dailyRows = computed(() => activeDailyData.value?.items ?? [])
+const dailySummary = computed(() => activeDailyData.value?.summary ?? null)
+const dailyDepartments = computed(() => activeDailyData.value?.departments ?? [])
+const dailyRecent7dDates = computed(() => activeDailyData.value?.recent7dDates ?? [])
+const dailyTotal = computed(() => activeDailyData.value?.total ?? 0)
+const dailyTotalPages = computed(() => activeDailyData.value?.totalPages ?? 0)
+const uniqueUsersUnavailable = computed(() =>
+  historySummary.value != null
+  && (historySummary.value.totalUniqueUsersComplete === false || historySummary.value.totalUniqueUsers == null)
+)
 const hasDailyFilters = computed(() =>
   Boolean(appliedDailySearch.value || dailyDepartment.value || dailyPlatform.value)
 )
@@ -321,10 +328,10 @@ async function fetchHistory() {
     }
     if (controller.signal.aborted) return
     historyData.value = body.data
-    historyLoadedOnce = true
     if (body.data.days.length > 0 && !body.data.days.some(d => d.date === selectedDate.value)) {
       selectedDate.value = body.data.days[body.data.days.length - 1].date
       dailyPage.value = 1
+      closeArchiveUser()
       void fetchDailyUsers()
     }
     void nextTick(measureChartWidth)
@@ -431,15 +438,28 @@ async function exportReport(type: ExportType) {
   }
 }
 
+function syncBusinessDateRollover() {
+  const today = todayDate.value
+  if (today === lastSeenBusinessDate) return
+  const prevToday = lastSeenBusinessDate
+  lastSeenBusinessDate = today
+  if (rangePreset.value !== 'custom') {
+    endDate.value = today
+    startDate.value = shiftDateString(today, -(rangePreset.value - 1))
+    if (selectedDate.value === prevToday) {
+      selectedDate.value = today
+    }
+  }
+}
+
 function switchMainTab(tab: MainTab) {
   if (mainTab.value === tab) return
   mainTab.value = tab
   exportError.value = ''
   if (tab === 'history') {
-    if (!historyLoadedOnce) {
-      void fetchHistory()
-      void fetchDailyUsers()
-    }
+    syncBusinessDateRollover()
+    void fetchHistory()
+    void fetchDailyUsers()
     void nextTick(() => {
       observeChartContainer()
       measureChartWidth()
@@ -449,13 +469,20 @@ function switchMainTab(tab: MainTab) {
 
 function jumpToTodayArchive() {
   const today = todayDate.value
+  lastSeenBusinessDate = today
   selectedDate.value = today
   dailyPage.value = 1
+  closeArchiveUser()
   if (endDate.value < today) {
     endDate.value = today
     if (rangePreset.value !== 'custom') {
       startDate.value = shiftDateString(today, -(rangePreset.value - 1))
     }
+  }
+  if (startDate.value > endDate.value || dateSpanDays(startDate.value, endDate.value) > 366) {
+    rangePreset.value = 30
+    endDate.value = today
+    startDate.value = shiftDateString(today, -29)
   }
   mainTab.value = 'history'
   void fetchHistory()
@@ -467,11 +494,14 @@ function jumpToTodayArchive() {
 }
 
 function selectPreset(days: 7 | 30 | 90) {
+  const today = todayDate.value
+  lastSeenBusinessDate = today
   rangePreset.value = days
-  endDate.value = todayDate.value
-  startDate.value = shiftDateString(todayDate.value, -(days - 1))
+  endDate.value = today
+  startDate.value = shiftDateString(today, -(days - 1))
   selectedDate.value = endDate.value
   dailyPage.value = 1
+  closeArchiveUser()
   exportError.value = ''
   void fetchHistory()
   void fetchDailyUsers()
@@ -496,6 +526,7 @@ function selectHistoryDate(dateStr: string) {
   if (selectedDate.value === dateStr) return
   selectedDate.value = dateStr
   dailyPage.value = 1
+  closeArchiveUser()
   void fetchDailyUsers()
 }
 
@@ -504,13 +535,20 @@ function stepSelectedDate(delta: number) {
   if (next > todayDate.value) return
   selectedDate.value = next
   dailyPage.value = 1
+  closeArchiveUser()
   if (next < startDate.value) {
     rangePreset.value = 'custom'
     startDate.value = next
+    if (dateSpanDays(startDate.value, endDate.value) > 366) {
+      endDate.value = shiftDateString(startDate.value, 365)
+    }
     void fetchHistory()
   } else if (next > endDate.value) {
     rangePreset.value = 'custom'
     endDate.value = next
+    if (dateSpanDays(startDate.value, endDate.value) > 366) {
+      startDate.value = shiftDateString(endDate.value, -365)
+    }
     void fetchHistory()
   }
   void fetchDailyUsers()
@@ -1238,11 +1276,15 @@ onBeforeUnmount(() => {
             <span class="adm-kpi-icon success"><UserCheck :size="15" /></span>
           </div>
           <div class="kpi-value-row">
-            <span class="adm-kpi-value">{{ historySummary && historySummary.totalUniqueUsers > 0 ? historySummary.totalUniqueUsers : '—' }}</span>
+            <span class="adm-kpi-value">
+              {{ !uniqueUsersUnavailable && historySummary && (historySummary.totalUniqueUsers ?? 0) > 0
+                ? historySummary.totalUniqueUsers
+                : '—' }}
+            </span>
           </div>
           <div class="kpi-foot-row">
-            <span>{{ t('区间去重账号') }}</span>
-            <span>{{ t('人') }}</span>
+            <span>{{ uniqueUsersUnavailable ? t('超出明细保留期') : t('区间去重账号') }}</span>
+            <span v-if="!uniqueUsersUnavailable">{{ t('人') }}</span>
           </div>
         </article>
       </div>
@@ -1584,7 +1626,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div v-else-if="dailyLoading && !dailyData" class="adm-empty" role="status">
+        <div v-else-if="dailyLoading && !activeDailyData" class="adm-empty" role="status">
           <span>{{ t('正在加载活跃名单…') }}</span>
         </div>
 

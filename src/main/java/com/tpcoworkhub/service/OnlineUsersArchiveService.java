@@ -16,8 +16,10 @@ import org.springframework.jdbc.core.RowMapper;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
-import java.io.ByteArrayOutputStream;
+import javax.annotation.PreDestroy;
+import java.io.BufferedWriter;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.sql.ResultSet;
@@ -68,6 +70,7 @@ public class OnlineUsersArchiveService {
     public static final int MAX_PAGE_SIZE = 100;
     public static final long ACTIVITY_THROTTLE_MS = 5L * 60L * 1000L;
 
+    static final int EXPORT_BATCH_SIZE = 2000;
     private static final int MAX_DEVICES_PER_USER_DAY = 50;
     private static final int MAX_THROTTLE_ENTRIES = 100_000;
     private static final int PRUNE_BATCH_SIZE = 5000;
@@ -150,6 +153,10 @@ public class OnlineUsersArchiveService {
                     "`version_dist_json` = VALUES(`version_dist_json`), " +
                     "`updated_at` = GREATEST(`updated_at`, VALUES(`updated_at`))";
 
+    /**
+     * Reconciles historical day totals from {@code cowork_daily_active_users} while ensuring DAU
+     * and active device counts never drop below already sampled peak concurrency maxima.
+     */
     static final String UPSERT_DAILY_STATS_RECONCILE_SQL =
             "INSERT INTO `cowork_daily_online_stats` (" +
                     "`stat_date`, `dau_users`, `active_devices`, " +
@@ -157,8 +164,8 @@ public class OnlineUsersArchiveService {
                     "`platform_dist_json`, `version_dist_json`, `reconciled_at`, `updated_at`" +
                     ") VALUES (?, ?, ?, 0, NULL, 0, NULL, ?, ?, ?, ?) " +
                     "ON DUPLICATE KEY UPDATE " +
-                    "`dau_users` = VALUES(`dau_users`), " +
-                    "`active_devices` = VALUES(`active_devices`), " +
+                    "`dau_users` = GREATEST(VALUES(`dau_users`), `peak_online_users`), " +
+                    "`active_devices` = GREATEST(VALUES(`active_devices`), `peak_online_devices`), " +
                     "`platform_dist_json` = VALUES(`platform_dist_json`), " +
                     "`version_dist_json` = VALUES(`version_dist_json`), " +
                     "`reconciled_at` = VALUES(`reconciled_at`), " +
@@ -232,6 +239,7 @@ public class OnlineUsersArchiveService {
 
     private final Object[] userLocks = new Object[USER_LOCK_STRIPES];
     private final ConcurrentHashMap<String, ThrottleEntry> throttleCache = new ConcurrentHashMap<>();
+    private final Object rolloverLock = new Object();
     private volatile String throttleDate = "";
     private volatile String lastReconciledYesterday = "";
 
@@ -293,7 +301,8 @@ public class OnlineUsersArchiveService {
         String peakOnlineDate;
         Long peakOnlineAt;
         int peakOnlineDevices;
-        long totalUniqueUsers;
+        Long totalUniqueUsers;
+        boolean totalUniqueUsersComplete;
     }
 
     @Value
@@ -341,26 +350,44 @@ public class OnlineUsersArchiveService {
     }
 
     @Value
-    public static class CsvExportResult {
+    public static class ExportPlan {
+        String type;
+        LocalDate startDate;
+        LocalDate endDate;
+        LocalDate singleDate;
+        String search;
+        String department;
+        String platform;
         String asciiFilename;
         String utf8Filename;
-        byte[] content;
     }
 
     private static final class ThrottleEntry {
+        final String statDate;
+        final String userId;
+        final String username;
         final long lastWriteMs;
         final String source;
         final String appVersion;
         final String platform;
         final String arch;
         final Set<String> deviceIds;
+        long pendingLastSeenAt;
+        int pendingHeartbeats;
+        String pendingClientIp;
 
-        ThrottleEntry(long lastWriteMs, String source, String appVersion, String platform, String arch, Set<String> deviceIds) {
+        ThrottleEntry(String statDate, String userId, String username, long lastWriteMs,
+                      String source, String appVersion, String platform, String arch,
+                      String clientIp, Set<String> deviceIds) {
+            this.statDate = statDate;
+            this.userId = userId;
+            this.username = username;
             this.lastWriteMs = lastWriteMs;
             this.source = source;
             this.appVersion = appVersion;
             this.platform = platform;
             this.arch = arch;
+            this.pendingClientIp = clientIp;
             this.deviceIds = deviceIds;
         }
     }
@@ -464,9 +491,26 @@ public class OnlineUsersArchiveService {
         }
     }
 
+    private static final class ExistingDailyRow {
+        final Set<String> deviceIds;
+        final String source;
+        final String appVersion;
+        final String platform;
+        final String arch;
+
+        ExistingDailyRow(Set<String> deviceIds, String source, String appVersion, String platform, String arch) {
+            this.deviceIds = deviceIds;
+            this.source = source;
+            this.appVersion = appVersion;
+            this.platform = platform;
+            this.arch = arch;
+        }
+    }
+
     /**
      * Records a user's daily activity from heartbeat or client-config fallback with 5-minute
-     * in-process throttling and MySQL 5.7 atomic anti-downgrade upsert.
+     * in-process write throttling (deferring skipped timestamps/counts for later flush) and
+     * MySQL 5.7 atomic anti-downgrade upsert.
      */
     public void recordActivity(String userId, String username, String deviceId, String source,
                                String appVersion, String platform, String arch, String clientIp, long nowMs) {
@@ -485,7 +529,7 @@ public class OnlineUsersArchiveService {
         String cleanArch = ClientPresenceService.normalizeArch(arch);
         String cleanIp = sanitizeText(clientIp, 64);
 
-        evictStaleThrottleKeysIfDayChanged(statDate);
+        flushAndEvictPastDayEntriesIfDayChanged(statDate);
         String cacheKey = statDate + "|" + cleanUserId;
 
         synchronized (userLock(cleanUserId)) {
@@ -497,15 +541,45 @@ public class OnlineUsersArchiveService {
                     && Objects.equals(cached.appVersion, cleanVersion)
                     && Objects.equals(cached.platform, cleanPlatform)
                     && Objects.equals(cached.arch, cleanArch)) {
+                // Defer skipped heartbeat observations so last_seen_at and heartbeat_count are never lost.
+                if (nowMs > cached.pendingLastSeenAt) {
+                    cached.pendingLastSeenAt = nowMs;
+                }
+                cached.pendingHeartbeats += 1;
+                if (cleanIp != null) {
+                    cached.pendingClientIp = cleanIp;
+                }
                 return;
             }
 
-            ExistingDailyRow existing = cached != null
-                    ? new ExistingDailyRow(cached.deviceIds, cached.source, cached.appVersion, cached.platform, cached.arch)
-                    : loadExistingDailyRow(statDate, cleanUserId);
+            // Reload authoritative DB devices whenever cache is absent or a new device arrives so concurrent
+            // backfill/instances cannot lose previously persisted device IDs.
+            boolean needDbReload = cached == null || !cached.deviceIds.contains(cleanDeviceId);
+            ExistingDailyRow existing;
+            if (needDbReload) {
+                ExistingDailyRow fromDb = loadExistingDailyRow(statDate, cleanUserId);
+                Set<String> combined = new LinkedHashSet<>(fromDb.deviceIds);
+                if (cached != null) {
+                    combined.addAll(cached.deviceIds);
+                }
+                String baseSource = ClientPresenceService.SOURCE_HEARTBEAT.equals(fromDb.source)
+                        || (cached != null && ClientPresenceService.SOURCE_HEARTBEAT.equals(cached.source))
+                        ? ClientPresenceService.SOURCE_HEARTBEAT
+                        : (fromDb.source != null ? fromDb.source : (cached == null ? null : cached.source));
+                String baseVer = !isBlank(fromDb.appVersion) ? fromDb.appVersion : (cached == null ? null : cached.appVersion);
+                String basePlat = !"unknown".equals(fromDb.platform) ? fromDb.platform : (cached == null ? "unknown" : cached.platform);
+                String baseArch = !isBlank(fromDb.arch) ? fromDb.arch : (cached == null ? null : cached.arch);
+                existing = new ExistingDailyRow(combined, baseSource, baseVer, basePlat, baseArch);
+            } else {
+                existing = new ExistingDailyRow(cached.deviceIds, cached.source, cached.appVersion, cached.platform, cached.arch);
+            }
+
             Set<String> mergedDevices = mergeDeviceIds(existing.deviceIds, cleanDeviceId);
             String devicesJson = writeJsonList(mergedDevices);
             int deviceCount = Math.max(1, mergedDevices.size());
+            int pendingCount = cached == null ? 0 : cached.pendingHeartbeats;
+            long effectiveLastSeen = cached != null && cached.pendingLastSeenAt > nowMs ? cached.pendingLastSeenAt : nowMs;
+            String effectiveIp = cleanIp != null ? cleanIp : (cached == null ? null : cached.pendingClientIp);
 
             jdbc.update(
                     UPSERT_DAILY_ACTIVE_SQL,
@@ -516,13 +590,13 @@ public class OnlineUsersArchiveService {
                     cleanVersion,
                     cleanPlatform,
                     cleanArch,
-                    cleanIp,
+                    effectiveIp,
                     devicesJson,
                     Integer.valueOf(deviceCount),
                     Long.valueOf(nowMs),
-                    Long.valueOf(nowMs),
-                    Long.valueOf(nowMs),
-                    Integer.valueOf(1)
+                    Long.valueOf(effectiveLastSeen),
+                    Long.valueOf(effectiveLastSeen),
+                    Integer.valueOf(1 + pendingCount)
             );
 
             boolean preserveHeartbeatMeta = ClientPresenceService.SOURCE_HEARTBEAT.equals(existing.source)
@@ -538,9 +612,40 @@ public class OnlineUsersArchiveService {
                     ? (!isBlank(existing.arch) ? existing.arch : cleanArch)
                     : (!isBlank(cleanArch) ? cleanArch : existing.arch);
 
-            throttleCache.put(cacheKey, new ThrottleEntry(
-                    nowMs, effectiveSource, effectiveVersion, effectivePlatform, effectiveArch, mergedDevices));
+            // Enforce hard memory cap in O(1) without scanning the map on the heartbeat hot path.
+            if (cached != null || throttleCache.size() < MAX_THROTTLE_ENTRIES) {
+                throttleCache.put(cacheKey, new ThrottleEntry(
+                        statDate, cleanUserId, cleanUsername, nowMs,
+                        effectiveSource, effectiveVersion, effectivePlatform, effectiveArch,
+                        effectiveIp, mergedDevices));
+            }
         }
+    }
+
+    /**
+     * Flushes any throttled activity buffered for a user (e.g. when the client signals offline).
+     */
+    public void flushPendingUserActivity(String userId) {
+        if (jdbc == null || isBlank(userId)) {
+            return;
+        }
+        String cleanUserId = userId.trim();
+        String todayStr = formatStatDate(clock.millis());
+        String key = todayStr + "|" + cleanUserId;
+        synchronized (userLock(cleanUserId)) {
+            ThrottleEntry entry = throttleCache.get(key);
+            if (entry != null && entry.pendingHeartbeats > 0) {
+                persistPendingEntry(key, entry);
+            }
+        }
+    }
+
+    /**
+     * Flushes buffered throttled activity on graceful shutdown.
+     */
+    @PreDestroy
+    public void flushAllPendingActivity() {
+        flushPendingEntries(true);
     }
 
     /**
@@ -602,8 +707,7 @@ public class OnlineUsersArchiveService {
                 Set<String> devices = new LinkedHashSet<>();
 
                 for (CoworkClientSession s : userSessions) {
-                    boolean hb = ClientPresenceService.SOURCE_HEARTBEAT.equals(s.getSource());
-                    if (hb) {
+                    if (ClientPresenceService.SOURCE_HEARTBEAT.equals(s.getSource())) {
                         hasHeartbeat = true;
                     }
                     if (isBlank(username) && !isBlank(s.getUsername())) {
@@ -646,6 +750,11 @@ public class OnlineUsersArchiveService {
                 }
 
                 synchronized (userLock(userId)) {
+                    String cacheKey = todayStr + "|" + userId;
+                    ThrottleEntry cached = throttleCache.get(cacheKey);
+                    if (cached != null && cached.pendingHeartbeats > 0) {
+                        persistPendingEntry(cacheKey, cached);
+                    }
                     ExistingDailyRow existing = loadExistingDailyRow(todayStr, userId);
                     Set<String> merged = mergeDeviceIds(existing.deviceIds, devices);
                     String source = hasHeartbeat ? ClientPresenceService.SOURCE_HEARTBEAT : ClientPresenceService.SOURCE_CLIENT_CONFIG;
@@ -666,6 +775,8 @@ public class OnlineUsersArchiveService {
                             Long.valueOf(now),
                             Integer.valueOf(0)
                     );
+                    // Invalidate cached throttle state so subsequent heartbeats reload the merged device set.
+                    throttleCache.remove(cacheKey);
                 }
             }
         }
@@ -674,10 +785,16 @@ public class OnlineUsersArchiveService {
     }
 
     /**
-     * Samples live online concurrency every 60 seconds and reconciles yesterday after 00:01 Asia/Shanghai.
+     * Flushes stale/previous-day throttled activity, samples live online concurrency every 60 seconds,
+     * and reconciles yesterday after 00:01 Asia/Shanghai.
      */
     @Scheduled(fixedDelay = 60_000L, initialDelay = 60_000L)
     public void scheduledSampleAndReconcile() {
+        try {
+            flushPendingEntries(false);
+        } catch (Exception e) {
+            log.warn("Failed to flush pending daily activity: {}", e.getMessage());
+        }
         try {
             sampleCurrentOnlinePeak();
         } catch (Exception e) {
@@ -746,6 +863,9 @@ public class OnlineUsersArchiveService {
         if (yesterdayStr.equals(lastReconciledYesterday)) {
             return;
         }
+
+        // Ensure any throttled previous-day observations are committed before finalizing yesterday.
+        flushAndEvictPastDayEntriesIfDayChanged(todayStr);
 
         Set<String> datesToReconcile = new LinkedHashSet<>();
         String lookbackStart = formatDate(today.minusDays(MAX_RECONCILE_LOOKBACK_DAYS));
@@ -825,14 +945,17 @@ public class OnlineUsersArchiveService {
     }
 
     /**
-     * Resolves today's peak concurrency and DAU for the real-time online dashboard card.
+     * Resolves today's peak concurrency and DAU for the real-time online dashboard card using only
+     * today-eligible online users, and atomically persists observed new peaks so intraday maxima
+     * never regress if users disconnect before the next 60-second tick.
      */
-    public TodayPeakSnapshot resolveTodaySnapshot(long sessionTodayActiveUsers, long currentOnlineUsers, long nowMs) {
+    public TodayPeakSnapshot resolveTodaySnapshot(long sessionTodayActiveUsers, long todayOnlineUsers,
+                                                  long todayOnlineDevices, long nowMs) {
         if (jdbc == null) {
             return new TodayPeakSnapshot(
-                    Math.max(sessionTodayActiveUsers, currentOnlineUsers),
-                    currentOnlineUsers,
-                    currentOnlineUsers > 0 ? Long.valueOf(nowMs) : null
+                    Math.max(sessionTodayActiveUsers, todayOnlineUsers),
+                    todayOnlineUsers,
+                    todayOnlineUsers > 0 ? Long.valueOf(nowMs) : null
             );
         }
         try {
@@ -841,24 +964,30 @@ public class OnlineUsersArchiveService {
             long storedDau = stored == null ? 0L : stored.dauUsers;
             long storedPeak = stored == null ? 0L : stored.peakOnlineUsers;
             Long storedPeakAt = stored == null ? null : stored.peakOnlineAt;
+            long storedPeakDevices = stored == null ? 0L : stored.peakOnlineDevices;
 
             long peakUsers;
             Long peakAt;
-            if (currentOnlineUsers > storedPeak) {
-                peakUsers = currentOnlineUsers;
+            if (todayOnlineUsers > storedPeak) {
+                peakUsers = todayOnlineUsers;
                 peakAt = Long.valueOf(nowMs);
             } else {
                 peakUsers = storedPeak;
                 peakAt = peakUsers > 0 ? storedPeakAt : null;
             }
             long todayActive = Math.max(Math.max(sessionTodayActiveUsers, storedDau), peakUsers);
+
+            if (todayOnlineUsers > storedPeak || todayOnlineDevices > storedPeakDevices) {
+                persistObservedPeakSafely(todayStr, (int) todayActive, (int) Math.max(todayOnlineDevices, storedPeakDevices),
+                        (int) todayOnlineUsers, (int) todayOnlineDevices, nowMs, stored);
+            }
             return new TodayPeakSnapshot(todayActive, peakUsers, peakAt);
         } catch (Exception e) {
             log.warn("Failed to read today's archive peak snapshot: {}", e.getMessage());
             return new TodayPeakSnapshot(
-                    Math.max(sessionTodayActiveUsers, currentOnlineUsers),
-                    currentOnlineUsers,
-                    currentOnlineUsers > 0 ? Long.valueOf(nowMs) : null
+                    Math.max(sessionTodayActiveUsers, todayOnlineUsers),
+                    todayOnlineUsers,
+                    todayOnlineUsers > 0 ? Long.valueOf(nowMs) : null
             );
         }
     }
@@ -907,6 +1036,8 @@ public class OnlineUsersArchiveService {
                 peakOnlineUsers = item.getPeakOnlineUsers();
                 peakOnlineDate = dateStr;
                 peakOnlineAt = item.getPeakOnlineAt();
+            }
+            if (item.getPeakOnlineDevices() > peakOnlineDevices) {
                 peakOnlineDevices = item.getPeakOnlineDevices();
             }
             cursor = cursor.plusDays(1);
@@ -931,13 +1062,17 @@ public class OnlineUsersArchiveService {
             dauChangePct = Double.valueOf(round1(((avgDauRaw - prevRaw) / prevRaw) * 100.0));
         }
 
-        Long distinctUsers = jdbc.queryForObject(
-                "SELECT COUNT(DISTINCT `user_id`) FROM `cowork_daily_active_users` WHERE `stat_date` >= ? AND `stat_date` <= ?",
-                Long.class,
-                startStr,
-                endStr
-        );
-        long totalUniqueUsers = Math.max(distinctUsers == null ? 0L : distinctUsers.longValue(), maxDau);
+        boolean detailComplete = retentionDays <= 0 || !start.isBefore(today.minusDays(retentionDays));
+        Long totalUniqueUsers = null;
+        if (detailComplete) {
+            Long distinctUsers = jdbc.queryForObject(
+                    "SELECT COUNT(DISTINCT `user_id`) FROM `cowork_daily_active_users` WHERE `stat_date` >= ? AND `stat_date` <= ?",
+                    Long.class,
+                    startStr,
+                    endStr
+            );
+            totalUniqueUsers = Long.valueOf(Math.max(distinctUsers == null ? 0L : distinctUsers.longValue(), maxDau));
+        }
 
         HistorySummary summary = new HistorySummary(
                 avgDau,
@@ -949,7 +1084,8 @@ public class OnlineUsersArchiveService {
                 peakOnlineDate,
                 peakOnlineAt,
                 peakOnlineDevices,
-                totalUniqueUsers
+                totalUniqueUsers,
+                detailComplete
         );
 
         return new HistoryResponse(startStr, endStr, dayCount, retentionDays, summary, days);
@@ -982,21 +1118,26 @@ public class OnlineUsersArchiveService {
         long total = totalObj == null ? 0L : totalObj.longValue();
         int totalPages = total <= 0L ? 0 : (int) ((total + pageSize - 1L) / pageSize);
 
-        List<Object> pageParams = new ArrayList<>(params);
-        pageParams.add(Integer.valueOf(pageSize));
-        pageParams.add(Integer.valueOf((page - 1) * pageSize));
-
-        List<JoinedDailyUserRow> rows = jdbc.query(
-                "SELECT d.`stat_date`, d.`user_id`, d.`username`, d.`source`, d.`app_version`, d.`platform`, " +
-                        "d.`arch`, d.`client_ip`, d.`device_ids_json`, d.`device_count`, d.`first_seen_at`, " +
-                        "d.`last_seen_at`, d.`heartbeat_count`, u.`display_name`, u.`department`, u.`role`" +
-                        baseFrom + where +
-                        " ORDER BY d.`last_seen_at` DESC, d.`user_id` ASC LIMIT ? OFFSET ?",
-                JOINED_DAILY_USER_MAPPER,
-                pageParams.toArray()
-        );
-        if (rows == null) {
+        long offset = ((long) page - 1L) * pageSize;
+        List<JoinedDailyUserRow> rows;
+        if (total == 0L || offset >= total) {
             rows = Collections.emptyList();
+        } else {
+            List<Object> pageParams = new ArrayList<>(params);
+            pageParams.add(Integer.valueOf(pageSize));
+            pageParams.add(Long.valueOf(offset));
+            rows = jdbc.query(
+                    "SELECT d.`stat_date`, d.`user_id`, d.`username`, d.`source`, d.`app_version`, d.`platform`, " +
+                            "d.`arch`, d.`client_ip`, d.`device_ids_json`, d.`device_count`, d.`first_seen_at`, " +
+                            "d.`last_seen_at`, d.`heartbeat_count`, u.`display_name`, u.`department`, u.`role`" +
+                            baseFrom + where +
+                            " ORDER BY d.`last_seen_at` DESC, d.`user_id` ASC LIMIT ? OFFSET ?",
+                    JOINED_DAILY_USER_MAPPER,
+                    pageParams.toArray()
+            );
+            if (rows == null) {
+                rows = Collections.emptyList();
+            }
         }
 
         List<String> recent7dDates = new ArrayList<>(7);
@@ -1080,25 +1221,71 @@ public class OnlineUsersArchiveService {
         );
     }
 
-    public CsvExportResult exportCsv(String type, String rawStartDate, String rawEndDate, String rawDate,
-                                     String rawSearch, String rawDepartment, String rawPlatform) {
+    /**
+     * Validates all export parameters upfront before committing HTTP headers or streaming CSV rows.
+     */
+    public ExportPlan planCsvExport(String type, String rawStartDate, String rawEndDate, String rawDate,
+                                    String rawSearch, String rawDepartment, String rawPlatform) {
         String cleanType = type == null ? "" : type.trim().toLowerCase(Locale.ROOT);
+        LocalDate today = toBusinessDate(clock.millis());
+
         if ("summary".equals(cleanType)) {
-            return exportSummaryCsv(rawStartDate, rawEndDate);
+            LocalDate[] range = resolveDateRange(rawStartDate, rawEndDate, today, DEFAULT_HISTORY_DAYS, MAX_HISTORY_SPAN_DAYS);
+            String suffix = formatDate(range[0]) + "_" + formatDate(range[1]);
+            return new ExportPlan(
+                    cleanType, range[0], range[1], null, "", "", "",
+                    "online-users-summary-" + suffix + ".csv",
+                    "skillhub-在线每日汇总_" + suffix + ".csv"
+            );
         }
         if ("daily-users".equals(cleanType)) {
-            return exportDailyUsersCsv(rawDate, rawSearch, rawDepartment, rawPlatform);
+            LocalDate targetDate = isBlank(rawDate) ? today : parseStrictDate(rawDate, "日期格式无效，应为 YYYY-MM-DD");
+            String search = validateTextParam(rawSearch, 200, "搜索关键字过长");
+            String department = validateTextParam(rawDepartment, 128, "部门筛选参数过长");
+            String platform = normalizePlatformFilter(validateTextParam(rawPlatform, 64, "平台筛选参数过长"));
+            String dateStr = formatDate(targetDate);
+            return new ExportPlan(
+                    cleanType, null, null, targetDate, search, department, platform,
+                    "online-users-" + dateStr + ".csv",
+                    "skillhub-活跃名单_" + dateStr + ".csv"
+            );
         }
         if ("range-users".equals(cleanType)) {
-            return exportRangeUsersCsv(rawStartDate, rawEndDate, rawSearch, rawDepartment, rawPlatform);
+            LocalDate[] range = resolveDateRange(rawStartDate, rawEndDate, today, DEFAULT_HISTORY_DAYS, MAX_RANGE_EXPORT_DAYS);
+            String search = validateTextParam(rawSearch, 200, "搜索关键字过长");
+            String department = validateTextParam(rawDepartment, 128, "部门筛选参数过长");
+            String platform = normalizePlatformFilter(validateTextParam(rawPlatform, 64, "平台筛选参数过长"));
+            String suffix = formatDate(range[0]) + "_" + formatDate(range[1]);
+            return new ExportPlan(
+                    cleanType, range[0], range[1], null, search, department, platform,
+                    "online-users-detail-" + suffix + ".csv",
+                    "skillhub-区间活跃明细_" + suffix + ".csv"
+            );
         }
         throw new IllegalArgumentException("导出类型无效，仅支持 summary、daily-users 或 range-users");
     }
 
-    private CsvExportResult exportSummaryCsv(String rawStartDate, String rawEndDate) {
-        HistoryResponse history = getHistory(rawStartDate, rawEndDate);
-        List<List<String>> rows = new ArrayList<>(history.getDays().size() + 1);
-        rows.add(Arrays.asList(
+    /**
+     * Streams UTF-8 BOM CSV directly to {@code out} in bounded keyset batches so large 90-day
+     * exports never buffer all rows in JVM heap.
+     */
+    public void writeCsvExport(ExportPlan plan, OutputStream out) throws IOException {
+        // UTF-8 BOM so Microsoft Excel opens Chinese CSV cleanly without garbled characters.
+        out.write(0xEF);
+        out.write(0xBB);
+        out.write(0xBF);
+        BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(out, StandardCharsets.UTF_8), 8192);
+        if ("summary".equals(plan.getType())) {
+            streamSummaryCsv(plan, writer);
+        } else {
+            streamUsersCsv(plan, writer);
+        }
+        writer.flush();
+    }
+
+    private void streamSummaryCsv(ExportPlan plan, BufferedWriter writer) throws IOException {
+        HistoryResponse history = getHistory(formatDate(plan.getStartDate()), formatDate(plan.getEndDate()));
+        writeCsvRow(writer, Arrays.asList(
                 "日期", "星期", "日活人数(DAU)", "最高同时在线人数", "峰值时刻",
                 "最高在线终端数", "当日活跃终端数", "Windows占比", "macOS占比", "Linux占比", "其他/未知占比"
         ));
@@ -1121,7 +1308,7 @@ public class OnlineUsersArchiveService {
             int other = Math.max(0, totalDist - knownTotal);
             int denom = totalDist > 0 ? totalDist : day.getDauUsers();
 
-            rows.add(Arrays.asList(
+            writeCsvRow(writer, Arrays.asList(
                     day.getDate(),
                     formatChineseWeekday(date.getDayOfWeek()),
                     String.valueOf(day.getDauUsers()),
@@ -1135,111 +1322,93 @@ public class OnlineUsersArchiveService {
                     formatPercent(other, denom)
             ));
         }
-
-        String suffix = history.getStartDate() + "_" + history.getEndDate();
-        return new CsvExportResult(
-                "online-users-summary-" + suffix + ".csv",
-                "skillhub-在线每日汇总_" + suffix + ".csv",
-                renderCsvWithBom(rows)
-        );
     }
 
-    private CsvExportResult exportDailyUsersCsv(String rawDate, String rawSearch, String rawDepartment, String rawPlatform) {
-        LocalDate today = toBusinessDate(clock.millis());
-        LocalDate targetDate = isBlank(rawDate) ? today : parseStrictDate(rawDate, "日期格式无效，应为 YYYY-MM-DD");
-        String dateStr = formatDate(targetDate);
-        String search = validateTextParam(rawSearch, 200, "搜索关键字过长");
-        String department = validateTextParam(rawDepartment, 128, "部门筛选参数过长");
-        String platform = normalizePlatformFilter(validateTextParam(rawPlatform, 64, "平台筛选参数过长"));
-
-        StringBuilder where = new StringBuilder(" WHERE d.`stat_date` = ?");
-        List<Object> params = new ArrayList<>();
-        params.add(dateStr);
-        appendDailyUserFilters(where, params, search, department, platform);
-
-        List<JoinedDailyUserRow> records = jdbc.query(
-                "SELECT d.`stat_date`, d.`user_id`, d.`username`, d.`source`, d.`app_version`, d.`platform`, " +
-                        "d.`arch`, d.`client_ip`, d.`device_ids_json`, d.`device_count`, d.`first_seen_at`, " +
-                        "d.`last_seen_at`, d.`heartbeat_count`, u.`display_name`, u.`department`, u.`role`" +
-                        " FROM `cowork_daily_active_users` d LEFT JOIN `users` u ON u.`id` = d.`user_id`" +
-                        where + " ORDER BY d.`last_seen_at` DESC, d.`user_id` ASC",
-                JOINED_DAILY_USER_MAPPER,
-                params.toArray()
-        );
-        return new CsvExportResult(
-                "online-users-" + dateStr + ".csv",
-                "skillhub-活跃名单_" + dateStr + ".csv",
-                renderCsvWithBom(buildUserExportRows(records))
-        );
-    }
-
-    private CsvExportResult exportRangeUsersCsv(String rawStartDate, String rawEndDate,
-                                                String rawSearch, String rawDepartment, String rawPlatform) {
-        LocalDate today = toBusinessDate(clock.millis());
-        LocalDate[] range = resolveDateRange(rawStartDate, rawEndDate, today, DEFAULT_HISTORY_DAYS, MAX_RANGE_EXPORT_DAYS);
-        String startStr = formatDate(range[0]);
-        String endStr = formatDate(range[1]);
-        String search = validateTextParam(rawSearch, 200, "搜索关键字过长");
-        String department = validateTextParam(rawDepartment, 128, "部门筛选参数过长");
-        String platform = normalizePlatformFilter(validateTextParam(rawPlatform, 64, "平台筛选参数过长"));
-
-        StringBuilder where = new StringBuilder(" WHERE d.`stat_date` >= ? AND d.`stat_date` <= ?");
-        List<Object> params = new ArrayList<>();
-        params.add(startStr);
-        params.add(endStr);
-        appendDailyUserFilters(where, params, search, department, platform);
-
-        List<JoinedDailyUserRow> records = jdbc.query(
-                "SELECT d.`stat_date`, d.`user_id`, d.`username`, d.`source`, d.`app_version`, d.`platform`, " +
-                        "d.`arch`, d.`client_ip`, d.`device_ids_json`, d.`device_count`, d.`first_seen_at`, " +
-                        "d.`last_seen_at`, d.`heartbeat_count`, u.`display_name`, u.`department`, u.`role`" +
-                        " FROM `cowork_daily_active_users` d LEFT JOIN `users` u ON u.`id` = d.`user_id`" +
-                        where + " ORDER BY d.`stat_date` DESC, d.`last_seen_at` DESC, d.`user_id` ASC",
-                JOINED_DAILY_USER_MAPPER,
-                params.toArray()
-        );
-        String suffix = startStr + "_" + endStr;
-        return new CsvExportResult(
-                "online-users-detail-" + suffix + ".csv",
-                "skillhub-区间活跃明细_" + suffix + ".csv",
-                renderCsvWithBom(buildUserExportRows(records))
-        );
-    }
-
-    private List<List<String>> buildUserExportRows(List<JoinedDailyUserRow> records) {
-        List<List<String>> rows = new ArrayList<>((records == null ? 0 : records.size()) + 1);
-        rows.add(Arrays.asList(
+    private void streamUsersCsv(ExportPlan plan, BufferedWriter writer) throws IOException {
+        writeCsvRow(writer, Arrays.asList(
                 "日期", "账号", "姓名", "部门", "角色", "活跃终端数",
                 "平台与架构", "客户端版本", "接入方式", "当日首次活跃", "当日最后活跃"
         ));
-        if (records == null) {
-            return rows;
+
+        StringBuilder baseWhere = new StringBuilder();
+        List<Object> baseParams = new ArrayList<>();
+        if ("daily-users".equals(plan.getType())) {
+            baseWhere.append(" WHERE d.`stat_date` = ?");
+            baseParams.add(formatDate(plan.getSingleDate()));
+        } else {
+            baseWhere.append(" WHERE d.`stat_date` >= ? AND d.`stat_date` <= ?");
+            baseParams.add(formatDate(plan.getStartDate()));
+            baseParams.add(formatDate(plan.getEndDate()));
         }
-        for (JoinedDailyUserRow r : records) {
-            String displayName = isBlank(r.displayName) ? "" : r.displayName.trim();
-            String department = isBlank(r.department) ? "" : r.department.trim();
-            String roleLabel = "admin".equalsIgnoreCase(r.role) ? "管理员" : "普通用户";
-            String platformArch = formatPlatformArchLabel(r.platform, r.arch);
-            String ver = ClientPresenceService.normalizeVersion(r.appVersion);
-            String versionLabel = ver == null ? "未上报" : "v" + ver;
-            String sourceLabel = ClientPresenceService.SOURCE_HEARTBEAT.equals(r.source) ? "实时心跳" : "配置兼容";
-            String firstSeen = Instant.ofEpochMilli(r.firstSeenAt).atZone(BUSINESS_ZONE).format(DATETIME_FORMATTER);
-            String lastSeen = Instant.ofEpochMilli(r.lastSeenAt).atZone(BUSINESS_ZONE).format(DATETIME_FORMATTER);
-            rows.add(Arrays.asList(
-                    r.statDate,
-                    r.username == null ? "" : r.username,
-                    displayName,
-                    department,
-                    roleLabel,
-                    String.valueOf(Math.max(1, r.deviceCount)),
-                    platformArch,
-                    versionLabel,
-                    sourceLabel,
-                    firstSeen,
-                    lastSeen
-            ));
+        appendDailyUserFilters(baseWhere, baseParams, plan.getSearch(), plan.getDepartment(), plan.getPlatform());
+
+        String cursorDate = null;
+        Long cursorLastSeen = null;
+        String cursorUserId = null;
+
+        while (true) {
+            StringBuilder sql = new StringBuilder(
+                    "SELECT d.`stat_date`, d.`user_id`, d.`username`, d.`source`, d.`app_version`, d.`platform`, " +
+                            "d.`arch`, d.`client_ip`, d.`device_ids_json`, d.`device_count`, d.`first_seen_at`, " +
+                            "d.`last_seen_at`, d.`heartbeat_count`, u.`display_name`, u.`department`, u.`role`" +
+                            " FROM `cowork_daily_active_users` d LEFT JOIN `users` u ON u.`id` = d.`user_id`"
+            );
+            sql.append(baseWhere);
+            List<Object> params = new ArrayList<>(baseParams);
+            if (cursorDate != null) {
+                sql.append(" AND (d.`stat_date` < ? OR (d.`stat_date` = ? AND d.`last_seen_at` < ?) " +
+                        "OR (d.`stat_date` = ? AND d.`last_seen_at` = ? AND d.`user_id` > ?))");
+                params.add(cursorDate);
+                params.add(cursorDate);
+                params.add(cursorLastSeen);
+                params.add(cursorDate);
+                params.add(cursorLastSeen);
+                params.add(cursorUserId);
+            }
+            sql.append(" ORDER BY d.`stat_date` DESC, d.`last_seen_at` DESC, d.`user_id` ASC LIMIT ?");
+            params.add(Integer.valueOf(EXPORT_BATCH_SIZE));
+
+            List<JoinedDailyUserRow> batch = jdbc.query(sql.toString(), JOINED_DAILY_USER_MAPPER, params.toArray());
+            if (batch == null || batch.isEmpty()) {
+                break;
+            }
+            for (JoinedDailyUserRow r : batch) {
+                writeCsvRow(writer, formatUserExportRow(r));
+            }
+            writer.flush();
+            if (batch.size() < EXPORT_BATCH_SIZE) {
+                break;
+            }
+            JoinedDailyUserRow last = batch.get(batch.size() - 1);
+            cursorDate = last.statDate;
+            cursorLastSeen = Long.valueOf(last.lastSeenAt);
+            cursorUserId = last.userId;
         }
-        return rows;
+    }
+
+    private List<String> formatUserExportRow(JoinedDailyUserRow r) {
+        String displayName = isBlank(r.displayName) ? "" : r.displayName.trim();
+        String department = isBlank(r.department) ? "" : r.department.trim();
+        String roleLabel = "admin".equalsIgnoreCase(r.role) ? "管理员" : "普通用户";
+        String platformArch = formatPlatformArchLabel(r.platform, r.arch);
+        String ver = ClientPresenceService.normalizeVersion(r.appVersion);
+        String versionLabel = ver == null ? "未上报" : "v" + ver;
+        String sourceLabel = ClientPresenceService.SOURCE_HEARTBEAT.equals(r.source) ? "实时心跳" : "配置兼容";
+        String firstSeen = Instant.ofEpochMilli(r.firstSeenAt).atZone(BUSINESS_ZONE).format(DATETIME_FORMATTER);
+        String lastSeen = Instant.ofEpochMilli(r.lastSeenAt).atZone(BUSINESS_ZONE).format(DATETIME_FORMATTER);
+        return Arrays.asList(
+                r.statDate,
+                r.username == null ? "" : r.username,
+                displayName,
+                department,
+                roleLabel,
+                String.valueOf(Math.max(1, r.deviceCount)),
+                platformArch,
+                versionLabel,
+                sourceLabel,
+                firstSeen,
+                lastSeen
+        );
     }
 
     private DailyStatItem buildMergedTodayStat(LocalDate today, DailyStatsRow stored, long now) {
@@ -1296,6 +1465,11 @@ public class OnlineUsersArchiveService {
                 ? agg.versionDist
                 : parseJsonIntMap(stored == null ? null : stored.versionDistJson);
 
+        if (liveOnlineUsers > storedPeakUsers || liveOnlineDevices > storedPeakDevices) {
+            persistObservedPeakSafely(todayStr, dauUsers, activeDevices, liveOnlineUsers, liveOnlineDevices,
+                    now, writeJsonMap(platformDist), writeJsonMap(versionDist));
+        }
+
         return new DailyStatItem(
                 todayStr,
                 dauUsers,
@@ -1308,6 +1482,37 @@ public class OnlineUsersArchiveService {
                 versionDist,
                 stored != null && stored.reconciledAt != null
         );
+    }
+
+    private void persistObservedPeakSafely(String statDate, int dauUsers, int activeDevices,
+                                           int liveOnlineUsers, int liveOnlineDevices,
+                                           long nowMs, DailyStatsRow stored) {
+        String platJson = stored != null && !isBlank(stored.platformDistJson) ? stored.platformDistJson : "{}";
+        String verJson = stored != null && !isBlank(stored.versionDistJson) ? stored.versionDistJson : "{}";
+        persistObservedPeakSafely(statDate, dauUsers, activeDevices, liveOnlineUsers, liveOnlineDevices,
+                nowMs, platJson, verJson);
+    }
+
+    private void persistObservedPeakSafely(String statDate, int dauUsers, int activeDevices,
+                                           int liveOnlineUsers, int liveOnlineDevices,
+                                           long nowMs, String platJson, String verJson) {
+        try {
+            jdbc.update(
+                    UPSERT_DAILY_STATS_SAMPLE_SQL,
+                    statDate,
+                    Integer.valueOf(dauUsers),
+                    Integer.valueOf(activeDevices),
+                    Integer.valueOf(liveOnlineUsers),
+                    liveOnlineUsers > 0 ? Long.valueOf(nowMs) : null,
+                    Integer.valueOf(liveOnlineDevices),
+                    liveOnlineDevices > 0 ? Long.valueOf(nowMs) : null,
+                    platJson,
+                    verJson,
+                    Long.valueOf(nowMs)
+            );
+        } catch (Exception e) {
+            log.warn("Failed to persist observed intraday peak for {}: {}", statDate, e.getMessage());
+        }
     }
 
     private List<CoworkClientSession> loadEffectiveTodayOnlineSessions(long todayStartMs, long now) {
@@ -1440,22 +1645,6 @@ public class OnlineUsersArchiveService {
         return result;
     }
 
-    private static final class ExistingDailyRow {
-        final Set<String> deviceIds;
-        final String source;
-        final String appVersion;
-        final String platform;
-        final String arch;
-
-        ExistingDailyRow(Set<String> deviceIds, String source, String appVersion, String platform, String arch) {
-            this.deviceIds = deviceIds;
-            this.source = source;
-            this.appVersion = appVersion;
-            this.platform = platform;
-            this.arch = arch;
-        }
-    }
-
     private ExistingDailyRow loadExistingDailyRow(String statDate, String userId) {
         List<ExistingDailyRow> rows = jdbc.query(
                 "SELECT `device_ids_json`, `source`, `app_version`, `platform`, `arch` " +
@@ -1530,19 +1719,111 @@ public class OnlineUsersArchiveService {
         );
     }
 
-    private void evictStaleThrottleKeysIfDayChanged(String currentDate) {
-        String prevDate = throttleDate;
-        if (!currentDate.equals(prevDate) || throttleCache.size() > MAX_THROTTLE_ENTRIES) {
+    private void flushAndEvictPastDayEntriesIfDayChanged(String currentDate) {
+        if (currentDate.equals(throttleDate)) {
+            return;
+        }
+        synchronized (rolloverLock) {
+            if (currentDate.equals(throttleDate)) {
+                return;
+            }
             String prefix = currentDate + "|";
-            Iterator<Map.Entry<String, ThrottleEntry>> it = throttleCache.entrySet().iterator();
-            while (it.hasNext()) {
-                Map.Entry<String, ThrottleEntry> entry = it.next();
-                if (!entry.getKey().startsWith(prefix)) {
-                    it.remove();
+            List<String> staleKeys = new ArrayList<>();
+            for (String key : throttleCache.keySet()) {
+                if (!key.startsWith(prefix)) {
+                    staleKeys.add(key);
+                }
+            }
+            for (String key : staleKeys) {
+                ThrottleEntry snapshot = throttleCache.get(key);
+                if (snapshot == null) {
+                    continue;
+                }
+                synchronized (userLock(snapshot.userId)) {
+                    ThrottleEntry current = throttleCache.get(key);
+                    if (current != null && !current.statDate.equals(currentDate)) {
+                        if (current.pendingHeartbeats > 0) {
+                            try {
+                                persistPendingEntry(key, current);
+                            } catch (Exception e) {
+                                log.warn("Failed to flush previous-day activity for {}: {}", current.userId, e.getMessage());
+                            }
+                        }
+                        throttleCache.remove(key);
+                    }
                 }
             }
             throttleDate = currentDate;
         }
+    }
+
+    private void flushPendingEntries(boolean flushAll) {
+        if (jdbc == null) {
+            return;
+        }
+        long now = clock.millis();
+        String todayStr = formatStatDate(now);
+        for (String key : new ArrayList<>(throttleCache.keySet())) {
+            ThrottleEntry snapshot = throttleCache.get(key);
+            if (snapshot == null) {
+                continue;
+            }
+            boolean isPastDay = !todayStr.equals(snapshot.statDate);
+            if (!flushAll && !isPastDay && snapshot.pendingHeartbeats <= 0) {
+                continue;
+            }
+            if (!flushAll && !isPastDay && now - snapshot.lastWriteMs < ACTIVITY_THROTTLE_MS) {
+                continue;
+            }
+            synchronized (userLock(snapshot.userId)) {
+                ThrottleEntry current = throttleCache.get(key);
+                if (current == null) {
+                    continue;
+                }
+                boolean currentPastDay = !todayStr.equals(current.statDate);
+                if (current.pendingHeartbeats > 0
+                        && (flushAll || currentPastDay || now - current.lastWriteMs >= ACTIVITY_THROTTLE_MS)) {
+                    try {
+                        persistPendingEntry(key, current);
+                    } catch (Exception e) {
+                        log.warn("Failed to flush pending daily activity for {}: {}", current.userId, e.getMessage());
+                    }
+                }
+                if (currentPastDay) {
+                    throttleCache.remove(key);
+                }
+            }
+        }
+    }
+
+    /** Caller must hold {@code userLock(entry.userId)}. */
+    private void persistPendingEntry(String cacheKey, ThrottleEntry entry) {
+        if (entry.pendingHeartbeats <= 0) {
+            return;
+        }
+        long flushSeenAt = entry.pendingLastSeenAt > 0L ? entry.pendingLastSeenAt : entry.lastWriteMs;
+        int count = entry.pendingHeartbeats;
+        jdbc.update(
+                UPSERT_DAILY_ACTIVE_SQL,
+                entry.statDate,
+                entry.userId,
+                entry.username,
+                entry.source,
+                entry.appVersion,
+                entry.platform,
+                entry.arch,
+                entry.pendingClientIp,
+                writeJsonList(entry.deviceIds),
+                Integer.valueOf(Math.max(1, entry.deviceIds.size())),
+                Long.valueOf(flushSeenAt),
+                Long.valueOf(flushSeenAt),
+                Long.valueOf(flushSeenAt),
+                Integer.valueOf(count)
+        );
+        throttleCache.put(cacheKey, new ThrottleEntry(
+                entry.statDate, entry.userId, entry.username, flushSeenAt,
+                entry.source, entry.appVersion, entry.platform, entry.arch,
+                entry.pendingClientIp, entry.deviceIds));
     }
 
     private Object userLock(String userId) {
@@ -1596,27 +1877,14 @@ public class OnlineUsersArchiveService {
         return result;
     }
 
-    public static byte[] renderCsvWithBom(List<List<String>> rows) {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        // UTF-8 BOM so Microsoft Excel opens Chinese CSV cleanly without garbled characters.
-        baos.write(0xEF);
-        baos.write(0xBB);
-        baos.write(0xBF);
-        try (OutputStreamWriter writer = new OutputStreamWriter(baos, StandardCharsets.UTF_8)) {
-            for (List<String> row : rows) {
-                for (int i = 0; i < row.size(); i++) {
-                    if (i > 0) {
-                        writer.write(',');
-                    }
-                    writer.write(escapeCsvCell(row.get(i)));
-                }
-                writer.write("\r\n");
+    private static void writeCsvRow(BufferedWriter writer, List<String> cells) throws IOException {
+        for (int i = 0; i < cells.size(); i++) {
+            if (i > 0) {
+                writer.write(',');
             }
-            writer.flush();
-        } catch (IOException e) {
-            throw new IllegalStateException("Failed to render CSV", e);
+            writer.write(escapeCsvCell(cells.get(i)));
         }
-        return baos.toByteArray();
+        writer.write("\r\n");
     }
 
     /**
@@ -1644,7 +1912,6 @@ public class OnlineUsersArchiveService {
         if (first == '=' || first == '+' || first == '-' || first == '@' || first == '\t' || first == '\r' || first == '\n') {
             return true;
         }
-        // Guard against leading ASCII/Unicode spaces before a formula trigger character.
         int idx = 0;
         while (idx < value.length() && Character.isWhitespace(value.charAt(idx))) {
             idx++;
