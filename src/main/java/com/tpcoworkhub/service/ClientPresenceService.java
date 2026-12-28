@@ -63,22 +63,24 @@ public class ClientPresenceService {
     private final CoworkClientSessionMapper sessionMapper;
     private final UsersService usersService;
     private final ClientReleaseService releaseService;
+    private final OnlineUsersArchiveService archiveService;
     private final Clock clock;
 
     public ClientPresenceService(CoworkClientSessionMapper sessionMapper, UsersService usersService) {
-        this(sessionMapper, usersService, null, Clock.system(BUSINESS_ZONE));
+        this(sessionMapper, usersService, null, null, Clock.system(BUSINESS_ZONE));
     }
 
     public ClientPresenceService(CoworkClientSessionMapper sessionMapper, UsersService usersService, Clock clock) {
-        this(sessionMapper, usersService, null, clock);
+        this(sessionMapper, usersService, null, null, clock);
     }
 
     @Autowired
     public ClientPresenceService(
             CoworkClientSessionMapper sessionMapper,
             UsersService usersService,
-            @Autowired(required = false) ClientReleaseService releaseService) {
-        this(sessionMapper, usersService, releaseService, Clock.system(BUSINESS_ZONE));
+            @Autowired(required = false) ClientReleaseService releaseService,
+            @Autowired(required = false) OnlineUsersArchiveService archiveService) {
+        this(sessionMapper, usersService, releaseService, archiveService, Clock.system(BUSINESS_ZONE));
     }
 
     public ClientPresenceService(
@@ -86,9 +88,19 @@ public class ClientPresenceService {
             UsersService usersService,
             ClientReleaseService releaseService,
             Clock clock) {
+        this(sessionMapper, usersService, releaseService, null, clock);
+    }
+
+    public ClientPresenceService(
+            CoworkClientSessionMapper sessionMapper,
+            UsersService usersService,
+            ClientReleaseService releaseService,
+            OnlineUsersArchiveService archiveService,
+            Clock clock) {
         this.sessionMapper = sessionMapper;
         this.usersService = usersService;
         this.releaseService = releaseService;
+        this.archiveService = archiveService;
         this.clock = clock == null ? Clock.system(BUSINESS_ZONE) : clock;
     }
 
@@ -144,6 +156,9 @@ public class ClientPresenceService {
         long onlineUsers;
         long onlineDevices;
         long todayActiveUsers;
+        long todayPeakOnlineUsers;
+        @JsonInclude(JsonInclude.Include.ALWAYS)
+        Long todayPeakOnlineAt;
         List<CountBucket> platforms;
         List<CountBucket> versions;
     }
@@ -200,6 +215,8 @@ public class ClientPresenceService {
         upsertOnline(principal.getId(), principal.getUsername(), deviceId, SOURCE_HEARTBEAT,
                 appVersion, platform, arch, clientIp, userAgent, now);
         markLegacyOffline(principal.getId(), now);
+        recordDailyArchiveSafely(principal.getId(), principal.getUsername(), deviceId, SOURCE_HEARTBEAT,
+                appVersion, platform, arch, clientIp, now);
         UpdateSignal updateSignal = null;
         if (releaseService != null) {
             try {
@@ -225,6 +242,14 @@ public class ClientPresenceService {
                 .set(CoworkClientSession::getUpdatedAt, now));
         if (!LEGACY_DEVICE_ID.equalsIgnoreCase(deviceId) && !hasActiveHeartbeat(principal.getId(), now)) {
             markLegacyOffline(principal.getId(), now);
+        }
+        if (archiveService != null) {
+            try {
+                archiveService.flushPendingUserActivity(principal.getId());
+            } catch (Exception e) {
+                log.warn("Failed to flush daily archive activity on offline for user {}: {}",
+                        principal.getId(), e.getMessage());
+            }
         }
     }
 
@@ -254,6 +279,8 @@ public class ClientPresenceService {
             String clientIp = extractClientIp(request);
             upsertOnline(user.getId(), user.getUsername(), LEGACY_DEVICE_ID, SOURCE_CLIENT_CONFIG,
                     appVersion, platform, arch, clientIp, userAgent, now);
+            recordDailyArchiveSafely(user.getId(), user.getUsername(), LEGACY_DEVICE_ID, SOURCE_CLIENT_CONFIG,
+                    appVersion, platform, arch, clientIp, now);
         } catch (Exception e) {
             log.warn("Failed to record cowork presence from client-config for user {}: {}", user.getId(), e.getMessage());
         }
@@ -282,19 +309,7 @@ public class ClientPresenceService {
                 .distinct()
                 .count();
 
-        List<CoworkClientSession> activeRaw = recent.stream()
-                .filter(s -> isCurrentlyOnline(s, now))
-                .collect(Collectors.toList());
-
-        // When a user already sends modern heartbeat signals, suppress the legacy client-config placeholder.
-        Set<String> usersWithHeartbeat = activeRaw.stream()
-                .filter(s -> SOURCE_HEARTBEAT.equals(s.getSource()))
-                .map(CoworkClientSession::getUserId)
-                .collect(Collectors.toSet());
-
-        List<CoworkClientSession> effectiveOnline = activeRaw.stream()
-                .filter(s -> !(SOURCE_CLIENT_CONFIG.equals(s.getSource()) && usersWithHeartbeat.contains(s.getUserId())))
-                .collect(Collectors.toList());
+        List<CoworkClientSession> effectiveOnline = filterEffectiveOnlineSessions(recent, now);
 
         Map<String, List<CoworkClientSession>> byUser = effectiveOnline.stream()
                 .collect(Collectors.groupingBy(CoworkClientSession::getUserId));
@@ -309,10 +324,33 @@ public class ClientPresenceService {
                     return normalized == null ? "unknown" : normalized;
                 });
 
+        List<CoworkClientSession> todayOnlineSessions = effectiveOnline.stream()
+                .filter(s -> s.getLastSeenAt() != null && s.getLastSeenAt().longValue() >= todayStartMs)
+                .collect(Collectors.toList());
+        long todayOnlineUsers = todayOnlineSessions.stream()
+                .map(CoworkClientSession::getUserId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .count();
+        long todayOnlineDevices = todayOnlineSessions.size();
+
+        long effectiveTodayActive = todayActiveUsers;
+        long todayPeakOnlineUsers = todayOnlineUsers;
+        Long todayPeakOnlineAt = todayPeakOnlineUsers > 0 ? Long.valueOf(now) : null;
+        if (archiveService != null) {
+            OnlineUsersArchiveService.TodayPeakSnapshot snap =
+                    archiveService.resolveTodaySnapshot(todayActiveUsers, todayOnlineUsers, todayOnlineDevices, now);
+            effectiveTodayActive = snap.getTodayActiveUsers();
+            todayPeakOnlineUsers = snap.getTodayPeakOnlineUsers();
+            todayPeakOnlineAt = snap.getTodayPeakOnlineAt();
+        }
+
         Summary summary = new Summary(
                 byUser.size(),
                 effectiveOnline.size(),
-                todayActiveUsers,
+                effectiveTodayActive,
+                todayPeakOnlineUsers,
+                todayPeakOnlineAt,
                 platforms,
                 versions
         );
@@ -530,7 +568,39 @@ public class ClientPresenceService {
         return true;
     }
 
-    private static boolean isCurrentlyOnline(CoworkClientSession session, long now) {
+    private void recordDailyArchiveSafely(String userId, String username, String deviceId, String source,
+                                          String appVersion, String platform, String arch, String clientIp, long now) {
+        if (archiveService == null) {
+            return;
+        }
+        try {
+            archiveService.recordActivity(userId, username, deviceId, source, appVersion, platform, arch, clientIp, now);
+        } catch (Exception e) {
+            log.warn("Failed to archive daily activity for user {}: {}", userId, e.getMessage());
+        }
+    }
+
+    public static List<CoworkClientSession> filterEffectiveOnlineSessions(List<CoworkClientSession> sessions, long now) {
+        if (sessions == null || sessions.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<CoworkClientSession> activeRaw = sessions.stream()
+                .filter(s -> isCurrentlyOnline(s, now))
+                .collect(Collectors.toList());
+        if (activeRaw.isEmpty()) {
+            return Collections.emptyList();
+        }
+        // When a user already sends modern heartbeat signals, suppress the legacy client-config placeholder.
+        Set<String> usersWithHeartbeat = activeRaw.stream()
+                .filter(s -> SOURCE_HEARTBEAT.equals(s.getSource()))
+                .map(CoworkClientSession::getUserId)
+                .collect(Collectors.toSet());
+        return activeRaw.stream()
+                .filter(s -> !(SOURCE_CLIENT_CONFIG.equals(s.getSource()) && usersWithHeartbeat.contains(s.getUserId())))
+                .collect(Collectors.toList());
+    }
+
+    public static boolean isCurrentlyOnline(CoworkClientSession session, long now) {
         if (session == null || !STATUS_ONLINE.equals(session.getStatus()) || session.getLastSeenAt() == null) {
             return false;
         }

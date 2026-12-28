@@ -42,6 +42,8 @@ tpcoworkhub:
     heartbeat-cache-ttl-seconds: ${TPCOWORKHUB_RELEASE_HEARTBEAT_CACHE_TTL_SECONDS:30}
   diagnostics:
     retention-days: ${TPCOWORKHUB_DIAGNOSTIC_RETENTION_DAYS:14}
+  online-archive:
+    retention-days: ${TPCOWORKHUB_DAILY_ACTIVE_RETENTION_DAYS:365}
 
 logging:
   pattern:

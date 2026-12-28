@@ -84,6 +84,15 @@ class DatabaseMigrationTest {
         verify(jdbc).execute(contains("CREATE TABLE IF NOT EXISTS `client_releases`"));
         verify(jdbc).execute(contains("CREATE TABLE IF NOT EXISTS `client_release_gray_users`"));
         verify(jdbc).execute(argThat((String sql) -> sql != null
+                && sql.contains("CREATE TABLE IF NOT EXISTS `cowork_daily_active_users`")
+                && sql.contains("PRIMARY KEY (`stat_date`, `user_id`)")
+                && sql.contains("idx_daily_active_user_date")
+                && sql.contains("idx_daily_active_date_last")));
+        verify(jdbc).execute(argThat((String sql) -> sql != null
+                && sql.contains("CREATE TABLE IF NOT EXISTS `cowork_daily_online_stats`")
+                && sql.contains("PRIMARY KEY (`stat_date`)")
+                && sql.contains("`reconciled_at`")));
+        verify(jdbc).execute(argThat((String sql) -> sql != null
                 && sql.contains("CREATE TABLE IF NOT EXISTS `server_diagnostic_events`")
                 && sql.contains("idx_sde_user_created")
                 && sql.contains("idx_sde_request_id")

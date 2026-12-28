@@ -44,9 +44,12 @@
 | --- | --- | --- |
 | POST | `/tpcoworkapi/client/heartbeat` | 桌面端心跳上报：`deviceId`（必填，1–128 字符，不可为 `legacy`）、`appVersion`（自动剥离可选前导 `v`）、`platform`（`macos`/`windows`/`linux`）、`arch`（`arm64`/`x64`）。返回 `{ serverTime, nextIntervalSec, updateSignal }`（始终包含 `updateSignal` 键；有更新且允许放行时返回 `{ hasUpdate, version, forceUpdate, isGray }`，无更新或处于正式版分批等待窗口时返回 `{ hasUpdate: false, version: null, forceUpdate: false, isGray: false }`，缺少合法 `platform`/`arch`/`appVersion` 或计算异常降级时返回 `null`） |
 | POST | `/tpcoworkapi/client/offline` | 桌面端退出/关闭/切换账号时上报下线：`deviceId`（必填），立即标记离线并在无其他活跃心跳设备时联动下线残留 `legacy` |
-| GET | `/tpcoworkapi/admin/online-users` | 仅管理员可访问。参数 `search`（用户名/设备 ID/IP）、`platform`、`version`。返回 `serverTime`、`summary`（`onlineUsers`、`onlineDevices`、`todayActiveUsers`、平台与版本分布）及按上线时间稳定排序的在线用户座位列表 `items` |
+| GET | `/tpcoworkapi/admin/online-users` | 仅管理员可访问。参数 `search`（用户名/设备 ID/IP）、`platform`、`version`。返回 `serverTime`、`summary`（`onlineUsers`、`onlineDevices`、`todayActiveUsers`、`todayPeakOnlineUsers`、`todayPeakOnlineAt`、平台与版本分布）及按上线时间稳定排序的在线用户座位列表 `items` |
+| GET | `/tpcoworkapi/admin/online-users/history` | 仅管理员可访问。参数 `startDate`、`endDate`（默认近 30 天含今日，格式 `YYYY-MM-DD`，最大跨度 366 天）。返回区间 KPI（`avgDau`、`dauChangePct` 对比上一等长周期、`maxDau`、`maxDauDate`、`peakOnlineUsers`、`peakOnlineDate`、`peakOnlineAt`、区间独立最大 `peakOnlineDevices`、`totalUniqueUsers` 与 `totalUniqueUsersComplete`，当查询起点早于明细保留期时 `totalUniqueUsers` 返回 `null`）与按天连续零值补齐的 `days[]`（今日实时合并并原子持久化新高） |
+| GET | `/tpcoworkapi/admin/online-users/daily-users` | 仅管理员可访问。参数 `date`（默认今日）、`search`（账号/姓名/部门）、`department`、`platform`、`page`（默认 1）、`pageSize`（1–100，默认 20）。关联 `users` 补充 `displayName`、`department`、`role`，返回当日 `summary`、可选 `departments[]`、`recent7dDates[]` 及含 `recent7dActive` 打卡标记的分页列表 `items` |
+| GET | `/tpcoworkapi/admin/online-users/export` | 仅管理员可访问。参数 `type`（`summary` / `daily-users` / `range-users`，其中 `range-users` 最大跨度 90 天，超限返回 400）、`startDate`、`endDate`、`date`、`search`、`department`、`platform`。输出 UTF-8 带 BOM CSV（防公式注入转义，`Content-Type: text/csv; charset=UTF-8`，`Content-Disposition` 同时携带 ASCII `filename` 与 UTF-8 `filename*`） |
 
-在线窗口判定：实时心跳（`heartbeat`）为 3 分钟内活跃；老版本配置刷新兜底（`client_config`）为 7 分钟内活跃。详见[桌面端在线状态接入指南](doc/desktop-presence-integration.md)。
+在线窗口判定：实时心跳（`heartbeat`）为 3 分钟内活跃；老版本配置刷新兜底（`client_config`）为 7 分钟内活跃。每日活跃归档（`cowork_daily_active_users`）按北京时间 00:00 切日，默认保留 `TPCOWORKHUB_DAILY_ACTIVE_RETENTION_DAYS=365` 天（`<= 0` 表示永久保留），每日汇总表（`cowork_daily_online_stats`）永久保留并在每 60 秒采样实时并发峰值、次日 00:01 后自动终态封账。详见[桌面端在线状态接入指南](doc/desktop-presence-integration.md)。
 
 ## 登录
 
