@@ -123,3 +123,7 @@ curl -sS -X POST "$HUB_ORIGIN/tpcoworkapi/client/offline" \
   -H "Content-Type: application/json" \
   -d '{"deviceId":"dev-demo-001"}'
 ```
+
+## 5. 每日活跃归档与趋势统计
+
+SkillHub 服务端会在接收心跳与老版本配置拉取时自动按北京时间（`Asia/Shanghai`）归档每日活跃用户（`cowork_daily_active_users`），并每 60 秒采样实时并发峰值写入永久保存的每日汇总表（`cowork_daily_online_stats`），次日 00:01 后自动终态封账。每日活跃名单的保留期通过 `TPCOWORKHUB_DAILY_ACTIVE_RETENTION_DAYS` 独立控制（默认 `365` 天，`<= 0` 表示永久保留），与 `cowork_client_sessions` 的 30 天清理任务完全解耦。管理员可在 `/tp-cowork/admin/online-users` 页头切换「实时在线 / 历史归档」查看趋势曲线、单日活跃名单并导出 UTF-8 带 BOM CSV 报表。

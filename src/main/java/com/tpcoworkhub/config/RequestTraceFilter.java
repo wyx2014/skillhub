@@ -249,7 +249,8 @@ public class RequestTraceFilter extends OncePerRequestFilter {
         }
         return "/tpcoworkapi/convex/upload".equals(path)
                 || "/tpcoworkapi/convex/skill-version-download".equals(path)
-                || "/tpcoworkapi/skills/publish".equals(path);
+                || "/tpcoworkapi/skills/publish".equals(path)
+                || "/tpcoworkapi/admin/online-users/export".equals(path);
     }
 
     static boolean isClientDisconnect(Throwable error) {

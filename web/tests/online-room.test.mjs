@@ -5,18 +5,28 @@ import { parse } from '@vue/compiler-sfc'
 import { baseParse } from '@vue/compiler-dom'
 import ts from 'typescript'
 import {
+  buildTrendChartGeometry,
+  dateSpanDays,
   emptyDeskCount,
+  extractFilenameFromDisposition,
+  formatChangePct,
   formatClientPlatform,
   formatClientVersion,
   formatFocusDuration,
   formatHeartbeatAgo,
   formatSeatMeta,
+  formatShanghaiTime,
+  formatWeekday,
   isKnownPlatform,
+  isWeekendDate,
   maskDeviceId,
   normalizeDisplayVersion,
   platformLabel,
   seatAvatarPalette,
   seatInitials,
+  shiftDateString,
+  shortMonthDay,
+  todayInShanghai,
 } from '../src/lib/online-room.ts'
 import { englishMessages } from '../src/lib/messages.ts'
 
@@ -156,4 +166,83 @@ test('admin study room views have complete English translations', async () => {
     visit(baseParse(descriptor.template.content))
   }
   assert.deepEqual([...missing], [], 'Missing English translations in admin study room views')
+})
+
+test('formats Asia/Shanghai archive dates, weekdays, times, change percentages, and CSV filenames', () => {
+  // 2026-12-27T16:30:00Z is 2026-12-28 00:30 Asia/Shanghai (Monday).
+  const shanghaiMorning = Date.parse('2026-12-27T16:30:00Z')
+  assert.equal(todayInShanghai(shanghaiMorning), '2026-12-28')
+  assert.equal(formatShanghaiTime(shanghaiMorning), '00:30')
+  assert.equal(formatShanghaiTime(shanghaiMorning, true), '00:30:00')
+  assert.equal(formatShanghaiTime(null), '—')
+
+  assert.equal(shiftDateString('2026-12-28', -29), '2026-11-29')
+  assert.equal(shiftDateString('2026-12-28', 1), '2026-12-29')
+  assert.equal(dateSpanDays('2026-11-29', '2026-12-28'), 30)
+  assert.equal(shortMonthDay('2026-12-28'), '12-28')
+
+  assert.equal(isWeekendDate('2026-12-26'), true) // Saturday
+  assert.equal(isWeekendDate('2026-12-27'), true) // Sunday
+  assert.equal(isWeekendDate('2026-12-28'), false) // Monday
+  assert.equal(formatWeekday('2026-12-28', 'zh-CN'), '周一')
+  assert.equal(formatWeekday('2026-12-28', 'en-US'), 'Mon')
+
+  assert.equal(formatChangePct(11.44), '+11.4%')
+  assert.equal(formatChangePct(-3.26), '-3.3%')
+  assert.equal(formatChangePct(0), '0.0%')
+  assert.equal(formatChangePct(null), null)
+
+  assert.equal(
+    extractFilenameFromDisposition(
+      'attachment; filename="online-users-2026-12-28.csv"; filename*=UTF-8\'\'skillhub-%E6%B4%BB%E8%B7%83%E5%90%8D%E5%8D%95_2026-12-28.csv',
+      'fallback.csv'
+    ),
+    'skillhub-活跃名单_2026-12-28.csv'
+  )
+  assert.equal(
+    extractFilenameFromDisposition('attachment; filename="online-users-2026-12-28.csv"', 'fallback.csv'),
+    'online-users-2026-12-28.csv'
+  )
+  assert.equal(
+    extractFilenameFromDisposition('attachment; filename*=UTF-8\'\'%E0%A4%A', 'fallback.csv'),
+    'fallback.csv'
+  )
+  assert.equal(extractFilenameFromDisposition(null, 'fallback.csv'), 'fallback.csv')
+})
+
+test('builds responsive dual-curve trend chart geometry without aspect distortion or invalid coordinates', () => {
+  const days = [
+    {
+      date: '2026-12-26', dauUsers: 32, activeDevices: 36, peakOnlineUsers: 18, peakOnlineAt: 1798250400000,
+      peakOnlineDevices: 20, peakDevicesAt: 1798250400000, platformDist: { windows: 20, macos: 12 }, versionDist: {}, reconciled: true,
+    },
+    {
+      date: '2026-12-27', dauUsers: 28, activeDevices: 30, peakOnlineUsers: 14, peakOnlineAt: 1798336800000,
+      peakOnlineDevices: 15, peakDevicesAt: 1798336800000, platformDist: { windows: 18, macos: 10 }, versionDist: {}, reconciled: true,
+    },
+    {
+      date: '2026-12-28', dauUsers: 186, activeDevices: 210, peakOnlineUsers: 124, peakOnlineAt: 1798423200000,
+      peakOnlineDevices: 138, peakDevicesAt: 1798423200000, platformDist: { windows: 110, macos: 60, linux: 16 }, versionDist: {}, reconciled: false,
+    },
+  ]
+  const wide = buildTrendChartGeometry(days, 1180, 248)
+  assert.equal(wide.width, 1180)
+  assert.equal(wide.height, 248)
+  assert.equal(wide.points.length, 3)
+  assert.equal(wide.weekendBands.length, 2)
+  assert.equal(wide.yTicks.length, 5)
+  assert.ok(wide.maxVal >= 186)
+  assert.ok(wide.points[2].yDau < wide.points[0].yDau)
+  assert.ok(wide.points[2].yPeak > wide.points[2].yDau)
+  assert.ok(wide.dauAreaPath.startsWith('M ') && wide.dauAreaPath.endsWith(' Z'))
+  assert.equal(wide.hitZones.length, 3)
+
+  const single = buildTrendChartGeometry([days[2]], 320, 248)
+  assert.equal(single.points.length, 1)
+  assert.equal(Number.isFinite(single.points[0].x), true)
+  assert.equal(Number.isFinite(single.points[0].yDau), true)
+  assert.deepEqual(single.xLabelIndices, [0])
+
+  const narrow = buildTrendChartGeometry(days, 120, 248)
+  assert.equal(narrow.width, 300)
 })

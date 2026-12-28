@@ -185,6 +185,41 @@ CREATE TABLE IF NOT EXISTS `cowork_client_sessions` (
   KEY `idx_cowork_sessions_last_seen` (`last_seen_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS `cowork_daily_active_users` (
+  `stat_date` CHAR(10) NOT NULL,
+  `user_id` VARCHAR(64) NOT NULL,
+  `username` VARCHAR(128) NOT NULL,
+  `source` VARCHAR(24) NOT NULL,
+  `app_version` VARCHAR(64),
+  `platform` VARCHAR(32),
+  `arch` VARCHAR(32),
+  `client_ip` VARCHAR(64),
+  `device_ids_json` TEXT,
+  `device_count` INT NOT NULL DEFAULT 1,
+  `first_seen_at` BIGINT NOT NULL,
+  `last_seen_at` BIGINT NOT NULL,
+  `heartbeat_count` INT NOT NULL DEFAULT 1,
+  `updated_at` BIGINT NOT NULL,
+  PRIMARY KEY (`stat_date`, `user_id`),
+  KEY `idx_daily_active_user_date` (`user_id`, `stat_date`),
+  KEY `idx_daily_active_date_last` (`stat_date`, `last_seen_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `cowork_daily_online_stats` (
+  `stat_date` CHAR(10) NOT NULL,
+  `dau_users` INT NOT NULL DEFAULT 0,
+  `active_devices` INT NOT NULL DEFAULT 0,
+  `peak_online_users` INT NOT NULL DEFAULT 0,
+  `peak_online_at` BIGINT NULL,
+  `peak_online_devices` INT NOT NULL DEFAULT 0,
+  `peak_devices_at` BIGINT NULL,
+  `platform_dist_json` TEXT,
+  `version_dist_json` TEXT,
+  `reconciled_at` BIGINT NULL,
+  `updated_at` BIGINT NOT NULL,
+  PRIMARY KEY (`stat_date`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS `skill_auth_policy` (
   `id` BIGINT PRIMARY KEY,
   `policy_json` MEDIUMTEXT NOT NULL,
